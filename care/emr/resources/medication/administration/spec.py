@@ -108,7 +108,8 @@ class BaseMedicationAdministrationSpec(EMRResource):
     encounter: UUID4 = Field(
         description="The encounter where the administration was noted",
     )
-    request: UUID4 = Field(
+    request: UUID4 | None = Field(
+        None,
         description="The medication request under which the administration was made",
     )
 
@@ -138,7 +139,10 @@ class MedicationAdministrationSpec(BaseMedicationAdministrationSpec):
     @field_validator("request")
     @classmethod
     def validate_request(cls, request):
-        if not MedicationRequest.objects.filter(external_id=request).exists():
+        if (
+            request
+            and not MedicationRequest.objects.filter(external_id=request).exists()
+        ):
             err = "Medication Request not found"
             raise ValueError(err)
         return request
@@ -156,7 +160,8 @@ class MedicationAdministrationSpec(BaseMedicationAdministrationSpec):
                 external_id=self.encounter
             )  # Needs more validation
             obj.patient = obj.encounter.patient
-            obj.request = MedicationRequest.objects.get(external_id=self.request)
+            if self.request:
+                obj.request = MedicationRequest.objects.get(external_id=self.request)
             if self.administered_product:
                 obj.administered_product = ProductKnowledge.objects.get(
                     external_id=self.administered_product
@@ -184,7 +189,7 @@ class MedicationAdministrationReadSpec(BaseMedicationAdministrationSpec):
     def perform_extra_serialization(cls, mapping, obj):
         mapping["id"] = obj.external_id
         mapping["encounter"] = obj.encounter.external_id
-        mapping["request"] = obj.request.external_id
+        mapping["request"] = obj.request.external_id if obj.request else None
 
         if obj.administered_product:
             mapping["administered_product"] = ProductKnowledgeReadSpec.serialize(
