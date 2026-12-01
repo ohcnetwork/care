@@ -261,7 +261,9 @@ class ServiceRequestViewSet(
                 "show_all" in self.request.GET
                 and self.request.GET.get("show_all").lower() == "true"
             ):
-                return queryset.filter(patient=encounter.patient, facility=facility)
+                return queryset.filter(
+                    patient=encounter.patient, facility=encounter.facility
+                )
             return queryset.filter(encounter=encounter)
         raise ValidationError("Location or encounter is required")
 
