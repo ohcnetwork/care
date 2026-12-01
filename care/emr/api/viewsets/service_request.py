@@ -56,7 +56,7 @@ from care.emr.resources.tag.config_spec import TagResource
 from care.emr.tagging.filters import SingleFacilityTagFilter
 from care.facility.models.facility import Facility
 from care.security.authorization.base import AuthorizationController
-from care.utils.filters.dummy_filter import DummyBooleanFilter
+from care.utils.filters.dummy_filter import DummyBooleanFilter, DummyUUIDFilter
 from care.utils.shortcuts import get_object_or_404
 
 
@@ -67,7 +67,7 @@ class ServiceRequestFilters(filters.FilterSet):
     priority = filters.CharFilter(lookup_expr="iexact")
     intent = filters.CharFilter(lookup_expr="iexact")
     do_not_perform = filters.BooleanFilter()
-    encounter = filters.UUIDFilter(field_name="encounter__external_id")
+    encounter = DummyUUIDFilter()
     encounter_class = filters.CharFilter(
         field_name="encounter__encounter_class", lookup_expr="iexact"
     )

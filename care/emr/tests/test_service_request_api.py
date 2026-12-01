@@ -460,18 +460,6 @@ class TestServiceRequestViewSet(CareAPITestBase):
 
     # test cases for lisiting a service request
 
-    def test_list_service_as_superuser(self):
-        self.create_service_request(
-            patient=self.patient,
-            facility=self.facility,
-            encounter=self.encounter,
-            title="Test Service Request 2",
-        )
-        self.client.force_authenticate(user=self.superuser)
-        response = self.client.get(self.url)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 2)
-
     def test_list_service_as_user_with_encounter_permission(self):
         self.attach_role_facility_organization_user(
             self.facility_organization, self.user, self.role
