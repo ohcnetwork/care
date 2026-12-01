@@ -123,7 +123,7 @@ class ConditionReadSpec(BaseConditionSpec):
     category: str
     severity: str
     code: Coding
-    body_site: Coding
+    body_site: Coding | None = None
     encounter: UUID4
     onset: ConditionOnSetSpec = {}
     abatement: ConditionAbatementSpec = {}
