@@ -50,18 +50,12 @@ class DetectedIssueScopeSpec(BaseModel):
 
 
 class DetectedIssueFilters(filters.FilterSet):
-    # The required ?encounter scope is applied in get_queryset, not here.
     status = filters.CharFilter()
     category = filters.CharFilter()
     severity = filters.CharFilter()
 
 
 class DetectedIssueAuthorizationMixin:
-    """
-    Detected issues are encounter-level only for now. Every read and write is
-    authorized against the issue's encounter; there are no patient-level grants.
-    """
-
     @property
     def patient(self):
         return get_object_or_404(
