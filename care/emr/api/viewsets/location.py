@@ -59,6 +59,8 @@ class FacilityLocationFilter(filters.FilterSet):
     )
     status = filters.CharFilter(field_name="status", lookup_expr="iexact")
     available = AvailabilityFilter(field_name="available")
+    has_beds = filters.BooleanFilter(field_name="has_beds")
+    has_sub_locations = filters.BooleanFilter(field_name="has_sub_locations")
 
 
 class FacilityLocationViewSet(EMRModelViewSet, EMRTagMixin):
@@ -85,7 +87,15 @@ class FacilityLocationViewSet(EMRModelViewSet, EMRTagMixin):
         # Validate that there is no children if exists
         if FacilityLocation.objects.filter(parent=instance).exists():
             raise ValidationError("Location has active children")
-        # TODO Add validation to check if patient association exists
+        if FacilityLocationEncounter.objects.filter(
+            location=instance,
+            status__in=[
+                LocationEncounterAvailabilityStatusChoices.planned.value,
+                LocationEncounterAvailabilityStatusChoices.active.value,
+                LocationEncounterAvailabilityStatusChoices.reserved.value,
+            ],
+        ).exists():
+            raise ValidationError("Location has patients assigned to it")
 
     def perform_destroy(self, instance):
         with transaction.atomic():

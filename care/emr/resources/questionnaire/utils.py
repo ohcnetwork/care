@@ -182,20 +182,20 @@ def is_question_enabled(question, responses, questionnaire_obj):  # noqa PLR0912
             continue
 
         condition_question_id = question_link_id_to_id[link_id]
-
-        if (
-            condition_question_id not in responses
-            or not responses[condition_question_id].values
-        ):
-            all_values = []
-        else:
-            all_values = [
-                normalize_boolean_value(v.value)
-                for v in responses[condition_question_id].values
-            ]
+        values = (
+            responses[condition_question_id].values
+            if condition_question_id in responses
+            else []
+        )
 
         operator = condition["operator"]
-        expected_answer = normalize_boolean_value(condition["answer"])
+        answer = condition["answer"]
+        if isinstance(answer, dict):
+            expected_answer = (answer.get("system"), answer.get("code"))
+            all_values = [(v.coding.system, v.coding.code) for v in values if v.coding]
+        else:
+            expected_answer = normalize_boolean_value(answer)
+            all_values = [normalize_boolean_value(v.value) for v in values]
 
         # Evaluate the condition across all values
         if operator == "exists":
@@ -210,7 +210,7 @@ def is_question_enabled(question, responses, questionnaire_obj):  # noqa PLR0912
                     convert_to_decimal(v) > convert_to_decimal(expected_answer)
                     for v in all_values
                 )
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, InvalidOperation):
                 result = False
         elif operator == "less":
             try:
@@ -218,7 +218,7 @@ def is_question_enabled(question, responses, questionnaire_obj):  # noqa PLR0912
                     convert_to_decimal(v) < convert_to_decimal(expected_answer)
                     for v in all_values
                 )
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, InvalidOperation):
                 result = False
         elif operator == "greater_or_equals":
             try:
@@ -226,7 +226,7 @@ def is_question_enabled(question, responses, questionnaire_obj):  # noqa PLR0912
                     convert_to_decimal(v) >= convert_to_decimal(expected_answer)
                     for v in all_values
                 )
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, InvalidOperation):
                 result = False
         elif operator == "less_or_equals":
             try:
@@ -234,7 +234,7 @@ def is_question_enabled(question, responses, questionnaire_obj):  # noqa PLR0912
                     convert_to_decimal(v) <= convert_to_decimal(expected_answer)
                     for v in all_values
                 )
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, InvalidOperation):
                 result = False
         else:
             result = False
