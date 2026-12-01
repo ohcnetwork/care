@@ -9,7 +9,7 @@ class Condition(EMRBaseModel):
     category = models.CharField(max_length=100, null=True, blank=True)
     severity = models.CharField(max_length=100, null=True, blank=True)
     code = models.JSONField(default=dict, null=False, blank=False)
-    body_site = models.JSONField(default=dict, null=False, blank=False)
+    body_site = models.JSONField(default=list, null=False, blank=True)
     patient = models.ForeignKey("emr.Patient", on_delete=models.CASCADE)
     encounter = models.ForeignKey(
         "emr.Encounter", on_delete=models.CASCADE, null=True, blank=True

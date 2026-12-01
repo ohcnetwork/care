@@ -2,7 +2,8 @@ import datetime
 from enum import Enum
 
 from django.utils.timezone import is_aware, make_aware
-from pydantic import UUID4, field_validator
+from pydantic import UUID4, Field, field_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from care.emr.models.condition import Condition
 from care.emr.models.encounter import Encounter
@@ -12,6 +13,7 @@ from care.emr.resources.condition.valueset import (
     CARE_CODITION_CODE_VALUESET,
     CARE_SYMPTOM_CODE_VALUESET,
 )
+from care.emr.resources.medication.valueset.body_site import CARE_BODY_SITE_VALUESET
 from care.emr.utils.valueset_coding_type import ValueSetBoundCoding
 from care.utils.shortcuts import get_object_or_404
 from care.utils.time_util import care_now
@@ -83,6 +85,9 @@ class ConditionSpec(BaseConditionSpec):
     verification_status: VerificationStatusChoices
     severity: SeverityChoices | None = None
     code: ValueSetBoundCoding[CARE_CODITION_CODE_VALUESET.slug]
+    body_site: list[ValueSetBoundCoding[CARE_BODY_SITE_VALUESET.slug]] = Field(
+        default_factory=list
+    )
     encounter: UUID4
     onset: ConditionOnSetSpec = {}
     abatement: ConditionAbatementSpec = {}
@@ -121,6 +126,7 @@ class ConditionReadSpec(BaseConditionSpec):
     category: str
     severity: str
     code: Coding
+    body_site: list[Coding] = Field(default_factory=list)
     encounter: UUID4
     onset: ConditionOnSetSpec = {}
     abatement: ConditionAbatementSpec = {}
@@ -133,6 +139,8 @@ class ConditionReadSpec(BaseConditionSpec):
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
         mapping["id"] = obj.external_id
+        # Rows created before body_site was exposed hold the old `{}` default.
+        mapping["body_site"] = obj.body_site or []
         if obj.encounter:
             mapping["encounter"] = obj.encounter.external_id
         cls.serialize_audit_users(mapping, obj)
@@ -143,6 +151,10 @@ class ConditionUpdateSpec(BaseConditionSpec):
     verification_status: VerificationStatusChoices
     severity: SeverityChoices | None = None
     code: ValueSetBoundCoding[CARE_CODITION_CODE_VALUESET.slug]
+    # MISSING keeps an omitted body_site untouched while `[]` still clears it.
+    body_site: list[ValueSetBoundCoding[CARE_BODY_SITE_VALUESET.slug]] | MISSING = (
+        MISSING
+    )
     onset: ConditionOnSetSpec = {}
     abatement: ConditionAbatementSpec = {}
     note: str | None = None

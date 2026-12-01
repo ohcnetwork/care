@@ -708,3 +708,84 @@ class TestSymptomViewSet(CareAPITestBase):
         url = self._get_symptom_url(symptom.external_id)
         delete_response = self.client.delete(url, {}, format="json")
         self.assertEqual(delete_response.status_code, 403)
+
+    # BODY SITE TESTS
+    def _grant_body_site_access(self):
+        permissions = [
+            EncounterPermissions.can_write_encounter_clinical_data.name,
+            PatientPermissions.can_view_clinical_data.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        return self.create_encounter(
+            patient=self.patient,
+            facility=self.facility,
+            organization=self.organization,
+        )
+
+    def test_create_symptom_with_body_site(self):
+        encounter = self._grant_body_site_access()
+        body_site = [
+            {
+                "system": "http://snomed.info/sct",
+                "code": "72696002",
+                "display": "Knee region structure",
+            }
+        ]
+        data = self.generate_data_for_symptom(encounter, body_site=body_site)
+
+        response = self.client.post(self.base_url, data, format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["body_site"], body_site)
+        symptom = Condition.objects.get(external_id=response.json()["id"])
+        self.assertEqual(symptom.body_site, body_site)
+
+    def test_create_symptom_without_body_site_returns_empty_list(self):
+        encounter = self._grant_body_site_access()
+        data = self.generate_data_for_symptom(encounter)
+
+        response = self.client.post(self.base_url, data, format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["body_site"], [])
+
+    def test_update_symptom_keeps_body_site_when_omitted_and_clears_on_empty(self):
+        encounter = self._grant_body_site_access()
+        body_site = [
+            {
+                "system": "http://snomed.info/sct",
+                "code": "72696002",
+                "display": "Knee region structure",
+            }
+        ]
+        symptom = self.create_symptom(
+            encounter=encounter, patient=self.patient, body_site=body_site
+        )
+        url = self._get_symptom_url(symptom.external_id)
+        payload = {
+            "verification_status": symptom.verification_status,
+            "code": self.valid_code,
+            "severity": "mild",
+        }
+
+        response = self.client.put(url, payload, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["body_site"], body_site)
+
+        response = self.client.put(url, {**payload, "body_site": []}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["body_site"], [])
+        symptom.refresh_from_db()
+        self.assertEqual(symptom.body_site, [])
+
+    def test_retrieve_symptom_with_legacy_empty_body_site(self):
+        encounter = self._grant_body_site_access()
+        symptom = self.create_symptom(
+            encounter=encounter, patient=self.patient, body_site={}
+        )
+
+        response = self.client.get(self._get_symptom_url(symptom.external_id))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["body_site"], [])
