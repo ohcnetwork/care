@@ -3,6 +3,7 @@ from enum import Enum
 
 from django.utils.timezone import is_aware, make_aware
 from pydantic import UUID4, field_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from care.emr.models.condition import Condition
 from care.emr.models.encounter import Encounter
@@ -12,6 +13,7 @@ from care.emr.resources.condition.valueset import (
     CARE_CODITION_CODE_VALUESET,
     CARE_SYMPTOM_CODE_VALUESET,
 )
+from care.emr.resources.medication.valueset.body_site import CARE_BODY_SITE_VALUESET
 from care.emr.utils.valueset_coding_type import ValueSetBoundCoding
 from care.utils.shortcuts import get_object_or_404
 from care.utils.time_util import care_now
@@ -78,7 +80,26 @@ class BaseConditionSpec(EMRResource):
     id: UUID4 = None
 
 
-class ConditionSpec(BaseConditionSpec):
+class ConditionWriteSpec(BaseConditionSpec):
+    body_site: ValueSetBoundCoding[CARE_BODY_SITE_VALUESET.slug] | MISSING | None = (
+        MISSING
+    )
+
+    @field_validator("body_site", mode="before")
+    @classmethod
+    def normalize_empty_body_site(cls, value):
+        # An empty object is the legacy storage representation, not a clear.
+        return MISSING if value == {} else value
+
+    def de_serialize(self, obj=None, partial=False):
+        obj = super().de_serialize(obj=obj, partial=partial)
+        # Store a cleared site using the existing empty-object convention.
+        if self.body_site is None:
+            obj.body_site = {}
+        return obj
+
+
+class ConditionSpec(ConditionWriteSpec):
     clinical_status: ClinicalStatusChoices | None = None
     verification_status: VerificationStatusChoices
     severity: SeverityChoices | None = None
@@ -121,6 +142,7 @@ class ConditionReadSpec(BaseConditionSpec):
     category: str
     severity: str
     code: Coding
+    body_site: Coding | None = None
     encounter: UUID4
     onset: ConditionOnSetSpec = {}
     abatement: ConditionAbatementSpec = {}
@@ -133,12 +155,13 @@ class ConditionReadSpec(BaseConditionSpec):
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
         mapping["id"] = obj.external_id
+        mapping["body_site"] = obj.body_site or None
         if obj.encounter:
             mapping["encounter"] = obj.encounter.external_id
         cls.serialize_audit_users(mapping, obj)
 
 
-class ConditionUpdateSpec(BaseConditionSpec):
+class ConditionUpdateSpec(ConditionWriteSpec):
     clinical_status: ClinicalStatusChoices | None = None
     verification_status: VerificationStatusChoices
     severity: SeverityChoices | None = None
