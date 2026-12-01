@@ -470,13 +470,10 @@ class ChargeItemViewSet(
         account_ids = {target_account.id, *original_accounts.values()}
         accounts = list(Account.objects.filter(id__in=account_ids))
         with AccountLock(accounts):
-            closed_account_ids = set(
-                Account.objects.filter(
-                    id__in=account_ids,
-                    billing_status=AccountBillingStatusOptions.closed_completed.value,
-                ).values_list("id", flat=True)
-            )
-            if closed_account_ids:
+            if Account.objects.filter(
+                id__in=account_ids,
+                billing_status=AccountBillingStatusOptions.closed_completed.value,
+            ).exists():
                 raise ValidationError(
                     "Cannot transfer charge items from closed and completed accounts"
                 )
