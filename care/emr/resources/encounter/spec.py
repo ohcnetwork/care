@@ -2,10 +2,14 @@ import datetime
 
 from django.contrib.auth import get_user_model
 from django.utils import timezone
-from pydantic import UUID4, BaseModel
+from pydantic import UUID4, BaseModel, Field
 
 from care.emr.extensions.base import ExtensionResource
-from care.emr.extensions.validator import ExtensionValidator
+from care.emr.extensions.validator import (
+    ExtensionListRenderer,
+    ExtensionRetrieveRenderer,
+    ExtensionValidator,
+)
 from care.emr.models import (
     Encounter,
     EncounterOrganization,
@@ -107,7 +111,7 @@ class EncounterUpdateSpec(ExtensionValidator, EncounterSpecBase):
             obj.discharge_summary_advice = None
 
 
-class EncounterListSpec(EncounterSpecBase):
+class EncounterListSpec(ExtensionListRenderer, EncounterSpecBase):
     patient: dict
     facility: dict
     status_history: dict
@@ -120,7 +124,7 @@ class EncounterListSpec(EncounterSpecBase):
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
-        mapping["id"] = obj.external_id
+        super().perform_extra_serialization(mapping, obj)
         mapping["patient"] = PatientListSpec.serialize(obj.patient).to_json()
         mapping["facility"] = FacilityBareMinimumSpec.serialize(obj.facility).to_json()
         mapping["tags"] = SingleFacilityTagManager().render_tags(obj)
@@ -144,23 +148,22 @@ class EncounterListSpec(EncounterSpecBase):
         mapping["care_team"] = care_team
 
 
-class EncounterRetrieveSpec(EncounterListSpec, EncounterPermissionsMixin):
+class EncounterRetrieveSpec(
+    ExtensionRetrieveRenderer, EncounterListSpec, EncounterPermissionsMixin
+):
     appointment: dict = {}
     created_by: dict = {}
     updated_by: dict = {}
     organizations: list[dict] = []
     location_history: list[dict] = []
-    care_team: list[dict] = []
-    extensions: dict
+    extensions: dict = Field()
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
-        mapping["id"] = obj.external_id
+        super().perform_extra_serialization(mapping, obj)
         mapping["patient"] = PatientRetrieveSpec.serialize(
             obj.patient, facility=obj.facility
         ).to_json()
-        mapping["facility"] = FacilityBareMinimumSpec.serialize(obj.facility).to_json()
-        mapping["tags"] = SingleFacilityTagManager().render_tags(obj)
         if obj.appointment:
             mapping["appointment"] = TokenBookingReadSpec.serialize(
                 obj.appointment
@@ -176,26 +179,6 @@ class EncounterRetrieveSpec(EncounterListSpec, EncounterPermissionsMixin):
                 "-created_date"
             )
         ]
-        mapping["current_location"] = None
-        if obj.current_location:
-            mapping["current_location"] = FacilityLocationMinimalListSpec.serialize(
-                obj.current_location
-            ).to_json()
-
-        care_team = []
-        user_mapping = {x["user_id"]: x for x in obj.care_team}
-        user_ids = list(user_mapping.keys())
-
-        for user_id in user_ids:
-            care_team.append(
-                {
-                    "member": model_from_cache(UserSpec, id=user_id),
-                    "role": user_mapping[user_id]["role"],
-                }
-            )
-
-        mapping["care_team"] = care_team
-
         cls.serialize_audit_users(mapping, obj)
 
 

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.conf import settings
@@ -243,6 +244,58 @@ class TestScheduleViewSet(CareAPITestBase):
         schedule_data = self.generate_schedule_data()
         response = self.client.post(self.base_url, schedule_data, format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    @patch.dict(
+        "os.environ",
+        {
+            "CORE_EXTENSIONS_SCHEDULE_WRITE": (
+                '{"type": "object", "properties": {"label": {"type": "string"}}, '
+                '"required": ["label"]}'
+            )
+        },
+    )
+    def test_schedule_extensions(self):
+        self._grant_schedule_defaults_permissions()
+        extensions = {"core": {"label": "Morning clinic"}}
+        data = self.generate_schedule_data(
+            valid_from=(timezone.localdate() + timedelta(days=1)).isoformat(),
+            valid_to=(timezone.localdate() + timedelta(days=2)).isoformat(),
+        )
+        response = self.client.post(
+            self.base_url, {**data, "extensions": extensions}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["extensions"], extensions)
+        schedule = Schedule.objects.get(external_id=response.data["id"])
+        self.assertEqual(schedule.extensions, extensions)
+
+        url = self._get_schedule_url(schedule.external_id)
+        updated = {"core": {"label": "Afternoon clinic"}}
+        for changes, code in [
+            ({"extensions": updated}, status.HTTP_200_OK),
+            ({}, status.HTTP_200_OK),
+            ({"extensions": {"core": {"label": 5}}}, status.HTTP_400_BAD_REQUEST),
+        ]:
+            with self.subTest(changes=changes):
+                response = self.client.put(url, {**data, **changes}, format="json")
+                self.assertEqual(response.status_code, code)
+                schedule.refresh_from_db()
+                self.assertEqual(schedule.extensions, updated)
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["extensions"], updated)
+
+        response = self.client.get(
+            self.base_url,
+            {
+                "resource_type": self.resource.resource_type,
+                "resource_id": str(self.user.external_id),
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        schedules = {item["id"]: item for item in response.data["results"]}
+        self.assertEqual(schedules[str(schedule.external_id)]["extensions"], updated)
 
     def _grant_schedule_defaults_permissions(self):
         role = self.create_role_with_permissions(
