@@ -5,6 +5,7 @@ from .booking import *  # noqa
 from .charge_item import *  # noqa
 from .charge_item_definition import *  # noqa
 from .device import *  # noqa
+from .detected_issue import *  # noqa
 from .encounter import *  # noqa
 from .facility import *  # noqa
 from .facility_location import *  # noqa

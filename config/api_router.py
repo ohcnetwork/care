@@ -15,6 +15,11 @@ from care.emr.api.viewsets.charge_item import ChargeItemViewSet
 from care.emr.api.viewsets.charge_item_definition import ChargeItemDefinitionViewSet
 from care.emr.api.viewsets.condition import DiagnosisViewSet, SymptomViewSet
 from care.emr.api.viewsets.consent import ConsentViewSet
+from care.emr.api.viewsets.detected_issue import (
+    DetectedIssueMitigationViewSet,
+    DetectedIssueResourceViewSet,
+    DetectedIssueViewSet,
+)
 from care.emr.api.viewsets.device import (
     DeviceEncounterHistoryViewSet,
     DeviceLocationHistoryViewSet,
@@ -506,6 +511,19 @@ patient_nested_router.register(
 patient_nested_router.register(r"consent", ConsentViewSet, basename="consent")
 
 patient_nested_router.register(
+    r"detected_issue", DetectedIssueViewSet, basename="detected-issue"
+)
+detected_issue_nested_router = NestedSimpleRouter(
+    patient_nested_router, r"detected_issue", lookup="detected_issue"
+)
+detected_issue_nested_router.register(
+    r"resources", DetectedIssueResourceViewSet, basename="detected-issue-resource"
+)
+detected_issue_nested_router.register(
+    r"mitigations", DetectedIssueMitigationViewSet, basename="detected-issue-mitigation"
+)
+
+patient_nested_router.register(
     "observation", ObservationViewSet, basename="observation"
 )
 
@@ -593,6 +611,7 @@ urlpatterns = [
     path("", include(schedule_nested_router.urls)),
     path("", include(queue_nested_router.urls)),
     path("", include(patient_nested_router.urls)),
+    path("", include(detected_issue_nested_router.urls)),
     path("", include(thread_nested_router.urls)),
     path("", include(referral_nested_router.urls)),
     path("", include(resource_nested_router.urls)),

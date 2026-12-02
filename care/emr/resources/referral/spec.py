@@ -29,6 +29,7 @@ from care.utils.shortcuts import get_object_or_404
 
 
 class ReferralStatus(str, Enum):
+    draft = "draft"
     pending = "pending"
     in_progress = "in_progress"
     completed = "completed"
@@ -226,6 +227,7 @@ class ReferralResourceType(str, Enum):
     questionnaire_response = "questionnaire_response"
     file_upload = "file_upload"
     immunization = "immunization"
+    medication_request = "medication_request"
     appointment = "appointment"
     referral = "referral"
 

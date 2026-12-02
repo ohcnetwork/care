@@ -44,6 +44,7 @@ class TagResource(str, Enum):
     supply_delivery_order = "supply_delivery_order"
     account = "account"
     location = "location"
+    product_knowledge = "product_knowledge"
 
 
 def tag_resource_to_model(resource_type: TagResource):
@@ -55,6 +56,7 @@ def tag_resource_to_model(resource_type: TagResource):
     from care.emr.models.location import FacilityLocation
     from care.emr.models.medication_request import MedicationRequestPrescription
     from care.emr.models.patient import Patient
+    from care.emr.models.product_knowledge import ProductKnowledge
     from care.emr.models.scheduling.booking import TokenBooking
     from care.emr.models.service_request import ServiceRequest
     from care.emr.models.supply_delivery import DeliveryOrder
@@ -73,6 +75,7 @@ def tag_resource_to_model(resource_type: TagResource):
         TagResource.supply_delivery_order: DeliveryOrder,
         TagResource.account: Account,
         TagResource.location: FacilityLocation,
+        TagResource.product_knowledge: ProductKnowledge,
     }
     return resource_models.get(resource_type)
 
