@@ -17,6 +17,7 @@ from care.emr.models.scheduling.schedule import (
     SchedulableResource,
     Schedule,
 )
+from care.emr.models.tag_config import TagConfig
 from care.emr.registries.extensions.registry import ExtensionRegistry
 from care.emr.resources.encounter.constants import (
     ClassChoices,
@@ -432,6 +433,64 @@ class EncounterAPITests(CareAPITestBase):
         self.assertEqual(response.status_code, 403)
         self.assertIn(
             "You do not have permission to view this patient", response.data["detail"]
+        )
+
+    def test_retrieve_encounter_includes_patient_identifiers_and_facility_tags(self):
+        self.client.force_authenticate(user=self.superuser)
+        instance_config = self._create_identifier_config(None, system="instance-id")
+        facility_config = self._create_identifier_config(
+            self.facility, system="facility-id"
+        )
+        PatientIdentifier.objects.create(
+            patient=self.patient, config=instance_config, value="INSTANCE-123"
+        )
+        PatientIdentifier.objects.create(
+            facility=self.facility,
+            patient=self.patient,
+            config=facility_config,
+            value="FACILITY-123",
+        )
+        tag = TagConfig.objects.create(
+            facility=self.facility,
+            status="active",
+            display="Facility Tag",
+            category="clinical",
+            resource="patient",
+        )
+        self.patient.build_instance_identifiers()
+        self.patient.build_facility_identifiers(self.facility.id)
+        self.patient.facility_tags = {str(self.facility.id): [tag.id]}
+        self.patient.save(
+            update_fields=[
+                "instance_identifiers",
+                "facility_identifiers",
+                "facility_tags",
+            ]
+        )
+
+        response = self.client.get(
+            self._get_detail_url(self.facility.external_id, self.patient.external_id)
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        patient = response.data["patient"]
+        self.assertIn(
+            (str(instance_config.external_id), "INSTANCE-123"),
+            [
+                (identifier["config"]["id"], identifier["value"])
+                for identifier in patient["instance_identifiers"]
+            ],
+        )
+        self.assertIn(
+            (str(facility_config.external_id), "FACILITY-123"),
+            [
+                (identifier["config"]["id"], identifier["value"])
+                for identifier in patient["facility_identifiers"]
+            ],
+        )
+        self.assertIn(
+            str(tag.external_id),
+            [facility_tag["id"] for facility_tag in patient["facility_tags"]],
         )
 
     def test_encounter_extension_rendering(self):

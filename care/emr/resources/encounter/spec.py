@@ -33,7 +33,7 @@ from care.emr.resources.location.spec import (
     FacilityLocationEncounterListSpecWithLocation,
     FacilityLocationMinimalListSpec,
 )
-from care.emr.resources.patient.spec import PatientListSpec
+from care.emr.resources.patient.spec import PatientListSpec, PatientRetrieveSpec
 from care.emr.resources.permissions import EncounterPermissionsMixin
 from care.emr.resources.scheduling.slot.spec import TokenBookingReadSpec
 from care.emr.resources.user.spec import UserSpec
@@ -161,6 +161,9 @@ class EncounterRetrieveSpec(
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
         super().perform_extra_serialization(mapping, obj)
+        mapping["patient"] = PatientRetrieveSpec.serialize(
+            obj.patient, facility=obj.facility
+        ).to_json()
         if obj.appointment:
             mapping["appointment"] = TokenBookingReadSpec.serialize(
                 obj.appointment
