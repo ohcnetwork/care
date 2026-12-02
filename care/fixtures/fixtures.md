@@ -1,57 +1,64 @@
 # CARE Fixture System
 
-The fixture system seeds development and test data through Django REST
-Framework's `APIClient`, so all viewset side-effects (slug generation,
-auto-created records, validations, audit logs) run exactly as they would
-for a real API call.
+The default fixture builds a connected local hospital dataset for development and testing. It uses the existing CARE facilities, staff, patients and billing records alongside additional fictional patient histories, referral handovers, workspaces, immunizations, laboratory work, pharmacy, stock transfers and appointments.
 
-## Architecture
+## Load the default data
 
-```
-care/fixtures/
-├── __init__.py
-├── base.py              # CareFixtureBase — API helper class
-├── billing.py           # load_billing orchestrator
-├── constants.py         # Medical codes, builder helpers, data arrays
-├── context.py           # care_fixture_context() — setup/teardown
-├── scripts/
-│   ├── __init__.py
-│   └── default_fixtures.py   # Default seed file (loaded by manage.py)
-└── fixtures.md          # This file
-```
-
-The system has three layers:
-
-| Layer | What it does                                                                                                                                                                                                                                                         | Stable API? |
-| --- |----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------| --- |
-| `CareFixtureBase` (in `base.py`) | One Python method per resource — wraps `APIClient`, returns an `AttrDict`.                                                                                                                                                                                           | Yes — write your fixtures against this. |
-| `constants.py` | Reusable data: medical code constants (LOINC, SNOMED, UCUM, HL7), builder helpers (`build_price_components`, `simple_ranges`, `make_container`), data arrays (`LAB_TESTS`, `INVENTORY_ITEMS`, `MANAGING_ORG_USERS`, `FACILITY_DEPARTMENTS`, `DEFAULT_AVAILABILITY`). | Yes — import what you need. |
-| `care/fixtures/scripts/*.py` | Standalone fixture files. The default is `default_fixtures.py`. You can author your own and load them via `--path`.                                                                                                                                                  | This is *your* code; structure it however you like. |
-
----
-
-## Running fixtures
-
-The [CARE 3.1 demo hospital](demo_3_1/README.md) is an optional fixture with a reproducible patient cohort, referrals, scheduling, pharmacy, billing and generated documents. Its guide includes setup and authenticated API checks.
-
-The `load_fixtures` management command is a generic file runner. It uses
-`runpy.run_path(...)` under the hood, which means it can execute **any
-Python file on disk** that opens its own `care_fixture_context()`.
+With the standard development stack running and migrations applied:
 
 ```bash
-# Default — runs care/fixtures/scripts/default_fixtures.py
-python manage.py load_fixtures
-
-# Or via the Makefile
 make load-fixtures
-
-# Run a custom file
-python manage.py load_fixtures --path care/fixtures/scripts/his.py
 ```
 
-The command refuses to run unless `DEBUG=True`.
+From a configured backend Python environment, the equivalent command is `python manage.py load_fixtures`. It uses the configured development database and runs the permission, role and valueset setup. The default fixture requires `DEBUG=True` and a non-production configuration.
 
----
+Sign in with the standard fixture accounts. A fresh installation creates the local `admin` account with password `admin`. An existing fixture administrator keeps their password. Open **FACILITY WITH PATIENTS** for the primary site and **SECONDARY FACILITY** for its referral destination. Search for **Maya Nair** to follow a visit through clinical findings, a documented issue and its referral. The ten original stock charts retain their identities and encounter links, including the existing billing history.
+
+| Optional first-run setting | Effect |
+| --- | --- |
+| `CARE_DEMO_PATIENTS` | Number of patients across all three facilities, including the ten original fixture patients. Defaults to 144, with 24–600 supported. |
+| `CARE_DEMO_DATE` | Clinic day in `YYYY-MM-DD` format. Defaults to the local date in CARE’s configured timezone. |
+
+For example, to load a smaller cohort in a fresh development database:
+
+```bash
+docker compose exec -e CARE_DEMO_PATIENTS=24 backend python manage.py load_fixtures
+```
+
+Run the ordinary command again to replay the same cohort. The fixture retains the date, patient count and links chosen on its first run. Explicitly choosing a different date or population on an existing cohort raises an error. Use a separate development database to try a different cohort. An installation that already contains the original default dataset can run the same command to add the new records to those facilities and patients.
+
+On an upgrade, CARE identifies the original two facilities and ten visits together. A partial or ambiguous match stops the transaction and leaves the database untouched. A database previously filled by the standalone Care 3.1 demo seed also keeps its existing hospital. Use a separate development database to load this default fixture in that case.
+
+To include downloadable synthetic PDFs, configure local MinIO or LocalStack patient and report buckets, then run the same command with `CARE_DEMO_FILES=1`. You can enable files on a later run. The default run seeds the clinical and operational records without requiring object storage.
+
+### Walk through the seeded records
+
+| In CARE | What to open |
+| --- | --- |
+| Patient chart and referrals | Search for **Maya Nair** at **FACILITY WITH PATIENTS**. Open **Mobility and rehabilitation review** to read the referring note, linked diagnostic report and reply from **SECONDARY FACILITY**. |
+| Questionnaires | In the facility’s questionnaire settings, open **Shift handover** to inspect its questions and revisions. |
+| Appointments | Choose the seeded clinic day and open **Outpatient clinic** or **Specialty review**. Compare the day’s appointments with future bookings. |
+| Billing | At the primary facility, open numbered invoices for the original patients. Follow a balanced invoice to its account and payment, then compare it with a draft or cancelled invoice. |
+
+## Fixture system
+
+| Component | Responsibility |
+| --- | --- |
+| `care/fixtures/scripts/default_fixtures.py` | Coordinates the bundled dataset and links its clinical and operational records. |
+| `care/fixtures/base.py` | Provides `CareFixtureBase` API helpers and fixture-owned record helpers. |
+| `care/fixtures/context.py` | Provides an authenticated development client and transaction boundaries. |
+| `care/fixtures/constants.py` | Contains reusable codes, price and container builders, and stock catalogue definitions. |
+| `care/fixtures/billing.py` | Creates stock accounts, charge items, invoices and reconciled payments through the API. |
+
+The resource creation helpers use Django REST Framework’s `APIClient`, invoking normal viewset validation and side effects. The default fixture also writes related historical records with stable identifiers through the ORM, so records and links can be found again on replay.
+
+## Run a custom fixture
+
+Pass the path to your Python script to run it in place of the bundled dataset. The loader executes the file as `__main__` via `runpy.run_path`. Both relative and absolute paths are supported. The production guard also applies to custom scripts.
+
+```bash
+python manage.py load_fixtures --path /path/to/your_fixture.py
+```
 
 ## Authoring a new fixture file
 
@@ -104,7 +111,7 @@ No changes to the loader, no registration, no manifest.
 
 A class that wraps `APIClient` with named methods for every resource.
 Each method builds the request payload, calls the API, and returns an
-`AttrDict` — a dict subclass that supports both attribute access
+`AttributeDict` that supports both attribute access
 (`org.id`) and key access (`org["id"]`).
 
 ### Core resources
@@ -142,7 +149,7 @@ Each method builds the request payload, calls the API, and returns an
 - `set_invoice_expression(facility_id, expression)` — sets the facility's invoice-number expression (e.g. `"f'#INV-{invoice_count + 100}-{current_year_yy}'"`, evaluated as a Python f-string) so generated invoices get numbers.
 - `create_payment_reconciliation(facility_id, account_id, tendered_amount, returned_amount=0, target_invoice=None, **kwargs)` — records a payment against an account (and optionally a specific invoice); the net `amount` is computed server-side as `tendered − returned`.
 
-The `load_billing(base, facility_id, patients, encounters=None)` orchestrator in `care/fixtures/billing.py` composes these into a comprehensive billing picture — accounts named `"<FirstName> <YYYY-MM-DD>"` tied to their primary encounter, charge items built from catalogue definitions (lab tests, medicines, consumables) performed by the seeding user, numbered invoices spread across known dates covering every status (draft, issued, balanced, cancelled, entered_in_error), and payments against the balanced invoices. It is called from `default_fixtures.py` after the lab and inventory definitions exist.
+The default fixture uses `load_catalogue_invoices(base, facility_id, patients, encounters)` to create the original billing examples. Accounts link to primary encounters, catalogue charge items cover lab tests, medicines and consumables, and numbered invoices cover draft, issued, balanced, cancelled and entered-in-error states. Balanced invoices have payments. The subsequent `load_billing(base)` step populates the rest of the cohort and retains the original accounts and payments. Custom scripts can continue to call `load_billing(base, facility_id, patients, encounters=None)` for the catalogue examples.
 
 ### Inventory
 
@@ -257,17 +264,17 @@ Add a new template by appending an entry to the JSON file.
 
 ---
 
-## context.py — `care_fixture_context()`
+## Fixture context
 
 ```python
-care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase)
+care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase, *, default_cohort=False)
 ```
 
 A context manager that handles all setup and teardown:
 
-- Creates / authenticates a superuser (`admin` / `admin`) via `APIClient.force_authenticate()`.
+- Authenticates the fixture administrator via `APIClient.force_authenticate()`. The bundled cohort preserves an existing administrator’s password.
 - Wraps everything in `transaction.atomic()` — if any `create_*` call raises, **everything rolls back**.
-- Patches `PatientCreateLock` so patient creation works without Redis.
+- Replaces the patient and facility encounter creation locks while the fixture transaction runs.
 - Bypasses valueset validation (so fixtures aren't blocked by external code-system lookups).
 - Suppresses naive-datetime warnings emitted by internal scheduling code.
 - Runs `sync_permissions_roles` and `sync_valueset` before yielding `base`.
@@ -282,7 +289,7 @@ with care_fixture_context() as base:
 ```
 
 Pass `base_cls=YourSubclass` when you want `base` to be an instance of
-a subclass. Can we used for loading fixtures from a plugin:
+a subclass. This can be used for loading fixtures from a plugin:
 
 ```python
 from care.fixtures.base import CareFixtureBase

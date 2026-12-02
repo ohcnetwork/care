@@ -1,3 +1,4 @@
+import os
 from datetime import timedelta
 
 from django.utils import timezone
@@ -8,7 +9,13 @@ from care.emr.resources.location.spec import (
     FacilityLocationModeChoices,
 )
 from care.emr.resources.organization.spec import OrganizationTypeChoices
-from care.fixtures.billing import load_billing
+from care.fixtures.billing import load_billing, load_catalogue_invoices
+from care.fixtures.clinical import (
+    seed_clinical,
+    seed_history_and_medicines,
+    seed_referrals,
+)
+from care.fixtures.configuration import load_configuration
 from care.fixtures.constants import (
     DEFAULT_AVAILABILITY,
     FACILITY_DEPARTMENTS,
@@ -18,13 +25,26 @@ from care.fixtures.constants import (
     HealthcareServiceInternalType,
 )
 from care.fixtures.context import care_fixture_context
+from care.fixtures.diagnostics import load_specimens
+from care.fixtures.foundation import (
+    DEFAULT_USERS,
+    PRIMARY_FACILITY,
+    SECONDARY_FACILITY,
+    existing_foundation,
+    materialize_foundation,
+    remember_foundation,
+)
+from care.fixtures.network import seed_network
+from care.fixtures.operations import load_clinic_sessions, load_stock_movements
+from care.fixtures.questionnaires import load_questionnaires
+from care.fixtures.reports import load_documents
 
 
 def log(message):
     print(message)  # noqa: T201
 
 
-def load_fixtures(base):  # noqa: PLR0915, PLR0912
+def create_foundation(base):  # noqa: PLR0915, PLR0912
     password = "Ohcn@123"
 
     geo_organization = base.create_organization(
@@ -60,7 +80,7 @@ def load_fixtures(base):  # noqa: PLR0915, PLR0912
 
     facility = base.create_facility(
         geo_organization.id,
-        name="FACILITY WITH PATIENTS",
+        name=PRIMARY_FACILITY,
         facility_type="Private Hospital",
     )
     facility_id = facility.id
@@ -100,16 +120,8 @@ def load_fixtures(base):  # noqa: PLR0915, PLR0912
     log("Loading devices completed")
 
     roles = base.get_roles()
-    default_users = [
-        ("Doctor", "care-doctor"),
-        ("Staff", "care-staff"),
-        ("Nurse", "care-nurse"),
-        ("Administrator", "care-admin"),
-        ("Volunteer", "care-volunteer"),
-        ("Facility Admin", "care-fac-admin"),
-    ]
     created_users = {}
-    for role_name, username in default_users:
+    for role_name, username in DEFAULT_USERS.items():
         if role_name not in roles or role_name not in role_orgs:
             continue
         user = base.create_user(
@@ -153,16 +165,13 @@ def load_fixtures(base):  # noqa: PLR0915, PLR0912
                 )
     log("Loading facility organization memberships completed")
 
-    base.create_facility(
+    secondary = base.create_facility(
         geo_organization.id,
-        name="SECONDARY FACILITY",
+        name=SECONDARY_FACILITY,
         facility_type="Private Hospital",
         is_public=True,
     )
     log("Loading secondary facility completed")
-
-    base.load_questionnaires_from_file([geo_organization.id])
-    log("Loading questionnaires completed")
 
     base.load_templates_from_file(facility=facility_id)
     log("Loading report templates completed")
@@ -173,7 +182,7 @@ def load_fixtures(base):  # noqa: PLR0915, PLR0912
     load_inventory(base, facility_id, departments, suppliers, ward)
     log("Loading inventory completed")
 
-    load_billing(base, facility_id, patients, encounters)
+    load_catalogue_invoices(base, facility_id, patients, encounters)
     log("Loading billing (accounts, charge items, invoices) completed")
 
     load_scheduling(base, facility_id, created_users, patients, departments, roles)
@@ -182,16 +191,38 @@ def load_fixtures(base):  # noqa: PLR0915, PLR0912
     setup_managing_organization(base, role_orgs, geo_organization.id, password)
     log("Loading managing organization completed")
 
-    log("\n" + "=" * 55)
-    log(f"  {'Username':<25} {'Password':<15} {'Role'}")
-    log("-" * 55)
-    log(f"  {'admin':<25} {'admin':<15} {'Superuser'}")
-    for role_name, username in default_users:
-        log(f"  {username:<25} {password:<15} {role_name}")
-    for user_def in MANAGING_ORG_USERS:
-        if user_def["action"] == "create":
-            log(f"  {user_def['username']:<25} {password:<15} {user_def['role']}")
-    log("=" * 55 + "\n")
+    return remember_foundation(
+        [facility.id, secondary.id], [encounters[p.id].id for p in patients]
+    )
+
+
+def load_fixtures(base):
+    """Extend the standard fixture's facilities, staff, patients and catalogues."""
+    with base.initialize_cohort():
+        identities = base.cohort_metadata
+        if not base.cohort_exists:
+            identities.update(existing_foundation(base) or create_foundation(base))
+        base.anchors = materialize_foundation(identities)
+        base.load_questionnaires_from_file([str(base.anchors["geo"].external_id)])
+        seed_network(base)
+        seed_clinical(base)
+        load_questionnaires(base)
+        load_specimens(base)
+        seed_referrals(base)
+        for site in range(len(base.facilities)):
+            load_stock_movements(base, site)
+        load_billing(base)
+        for site in range(len(base.facilities)):
+            load_clinic_sessions(base, site)
+        seed_history_and_medicines(base)
+        load_configuration(base)
+        if os.environ.get("CARE_DEMO_FILES") == "1":
+            load_documents(base)
+        log(
+            f"Loaded {len(base.patients)} patients across {len(base.facilities)} "
+            f"facilities for {base.at.date()}. Open {base.patients[0].name} at "
+            f"{base.facilities[0].name} to follow the referral and billing walkthrough."
+        )
 
 
 def load_lab_definitions(base, facility_id, departments):
@@ -455,5 +486,5 @@ def load_scheduling(base, facility_id, created_users, patients, departments, rol
 
 
 if __name__ == "__main__":
-    with care_fixture_context() as base:
+    with care_fixture_context(default_cohort=True) as base:
         load_fixtures(base)

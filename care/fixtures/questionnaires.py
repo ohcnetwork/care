@@ -1,10 +1,13 @@
-"""Display-ready CARE 3.1 forms, workspaces, terminology and resource history."""
+"""Questionnaires, revisions, workspaces, terminology and resource observations."""
 
 import hashlib
 import json
+from copy import deepcopy
 from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, uuid5
 
+from care.emr.models.device import Device
+from care.emr.models.questionnaire import Questionnaire
 from care.emr.resources.common import Coding
 from care.emr.resources.questionnaire.spec import QuestionnaireCreateSpec
 from care.emr.resources.questionnaire.utils import validate_questionnaire_response
@@ -20,22 +23,24 @@ ROOM_TEMPERATURE = {
 
 
 def question(form, link, label, kind="text", **options):
-    question_id = uuid5(NAMESPACE_URL, f"https://example.invalid/care31/{form}/{link}")
+    question_id = uuid5(
+        NAMESPACE_URL, f"https://example.invalid/care/fixtures/questions/{form}/{link}"
+    )
     return dict(id=str(question_id), link_id=link, text=label, type=kind, **options)
 
 
 def form(
-    ctx, site, slug, title, subject, items, scope="facility", team=None, actions=()
+    base, site, slug, title, subject, items, scope="facility", team=None, actions=()
 ):
-    facility = ctx.facilities[site] if site is not None else None
+    facility = base.facilities[site] if site is not None else None
     fields = {
         "auth_context": scope,
-        "slug": f"demo31-{slug}",
+        "slug": slug,
         "title": title,
         "subject_type": subject,
         "version": "1.0",
         "status": "active",
-        "description": title + " for the demonstration network.",
+        "description": title + ".",
         "questions": items,
         "actions": list(actions),
     }
@@ -55,14 +60,14 @@ def form(
     fields["questions_hash"] = hashlib.sha256(
         json.dumps(items, sort_keys=True).encode()
     ).hexdigest()
-    record = ctx.put(
+    record = base.put(
         "emr.Questionnaire",
         f"form-{site}-{scope}-{slug}",
         **fields,
         facility=facility,
         facility_organization=team,
-        created_by=ctx.staff[0],
-        updated_by=ctx.staff[0],
+        created_by=base.staff[0],
+        updated_by=base.staff[0],
     )
     if facility:
         record.sync_facility_org_cache()
@@ -146,8 +151,8 @@ def encounter_workspace():
     }
 
 
-def seed_configuration(ctx):
-    actor = ctx.staff[0]
+def load_questionnaires(base):
+    actor = base.staff[0]
     audit = {"created_by": actor, "updated_by": actor}
     choices = ["Phone", "In person", "Patient portal"]
     q = question
@@ -206,7 +211,7 @@ def seed_configuration(ctx):
         q("patient", "language", "Preferred language for discussions", "string"),
     ]
     intake = form(
-        ctx,
+        base,
         None,
         "contact-preferences",
         "Patient contact preferences",
@@ -242,25 +247,28 @@ def seed_configuration(ctx):
             ]
         }
 
-    valueset = ctx.put(
+    valueset = base.put(
         "emr.ValueSet",
         "valueset-rounds-network",
         name="Vitals recorded on rounds",
-        slug="demo31-rounds-vitals",
+        slug="rounds-vitals",
         description="Standard observations across the network.",
         auth_context="instance",
         status="active",
         compose=compose(("8867-4", "Heart rate"), ("8310-5", "Body temperature")),
         **audit,
     )
-    ctx.referral_questionnaires = []
-    ctx.referral_response_questionnaires = []
-    visits = {}
-    for site, facility in enumerate(ctx.facilities):
-        team = ctx.teams[site][0]
+    base.referral_questionnaires = []
+    base.referral_response_questionnaires = []
+    visits = base.visit_questionnaires = {}
+    doctor_notes = Questionnaire.objects.filter(
+        slug="ncgdoctornotes", auth_context="instance", latest_revision__isnull=True
+    ).first()
+    for site, facility in enumerate(base.facilities):
+        team = base.teams[site][0]
         site_audit = audit | {"facility": facility}
         visits[facility.pk] = form(
-            ctx,
+            base,
             site,
             "ambulatory-review",
             "Ambulatory review",
@@ -268,9 +276,9 @@ def seed_configuration(ctx):
             review,
             actions=notification,
         )
-        ctx.referral_questionnaires.append(
+        base.referral_questionnaires.append(
             form(
-                ctx,
+                base,
                 site,
                 "referral-handover",
                 "Referral handover",
@@ -281,9 +289,9 @@ def seed_configuration(ctx):
                 ],
             )
         )
-        ctx.referral_response_questionnaires.append(
+        base.referral_response_questionnaires.append(
             form(
-                ctx,
+                base,
                 site,
                 "referral-outcome",
                 "Specialist feedback",
@@ -295,7 +303,7 @@ def seed_configuration(ctx):
             )
         )
         form(
-            ctx,
+            base,
             site,
             "handover-notes",
             "Department handover checklist",
@@ -311,7 +319,7 @@ def seed_configuration(ctx):
             scope="facility_organization",
             team=team,
         )
-        local = ctx.put(
+        local = base.put(
             "emr.ValueSet",
             f"valueset-rounds-{site}",
             name="Vitals recorded on rounds",
@@ -327,7 +335,7 @@ def seed_configuration(ctx):
             ),
             **site_audit,
         )
-        ctx.put(
+        base.put(
             "emr.ValueSetFacilityOrganization",
             f"valueset-team-{site}",
             valueset=local,
@@ -335,7 +343,7 @@ def seed_configuration(ctx):
             **audit,
         )
         local.sync_facility_org_cache()
-        ctx.put(
+        base.put(
             "emr.UserFacilityValueSetPreference",
             f"vitals-preference-{site}",
             user=actor,
@@ -344,7 +352,7 @@ def seed_configuration(ctx):
             valueset=local,
             **audit,
         )
-        ctx.put(
+        base.put(
             "emr.UserValueSetPreference",
             f"vitals-favourites-{site}",
             user=actor,
@@ -359,7 +367,7 @@ def seed_configuration(ctx):
             ],
             **audit,
         )
-        workspace = ctx.put(
+        workspace = base.put(
             "emr.Workspace",
             f"workspace-handover-{site}",
             name="Visit and handover",
@@ -369,7 +377,7 @@ def seed_configuration(ctx):
             status="active",
             **site_audit,
         )
-        ctx.put(
+        base.put(
             "emr.WorkspaceFacilityOrganization",
             f"workspace-team-{site}",
             workspace=workspace,
@@ -378,7 +386,7 @@ def seed_configuration(ctx):
         )
         workspace.sync_facility_org_cache()
         if site == 0:
-            ctx.put(
+            base.put(
                 "emr.WorkSpaceUserDefault",
                 "presenter-workspace",
                 user=actor,
@@ -387,9 +395,16 @@ def seed_configuration(ctx):
                 value="all",
                 **audit,
             )
-        seed_resource_forms(ctx, site, facility, team, audit)
+        seed_resource_forms(base, site, facility, team, audit)
+        encounters = [enc for enc in base.encounters if enc.facility_id == facility.pk]
+        seed_handover_revisions(base, site, facility, encounters)
 
-    for i, encounter in enumerate(ctx.encounters):
+    load_form_responses(base, visits, choices, intake, doctor_notes, audit)
+
+
+def load_form_responses(base, visits, choices, intake, doctor_notes, audit):
+    actor = base.staff[0]
+    for i, encounter in enumerate(base.encounters):
         visit = visits[encounter.facility_id]
         contact = choices[i % len(choices)]
         callback = contact != "Patient portal"
@@ -405,22 +420,40 @@ def seed_configuration(ctx):
         }
         if callback:
             values["window"] = ("After 15:00", "Before noon")[i % 2]
-        response = ctx.put(
+        response = base.put(
             "emr.QuestionnaireResponse",
             f"visit-review-{i}",
             **answers(visit, values),
             patient=encounter.patient,
             encounter=encounter,
             subject_id=encounter.external_id,
-            created_by=ctx.staff[0 if i == 0 else 1 + i % 18],
-            updated_by=ctx.staff[0 if i == 0 else 1 + i % 18],
+            created_by=encounter.created_by or actor,
+            updated_by=encounter.created_by or actor,
         )
         when = datetime.fromisoformat(encounter.period["start"]) + timedelta(minutes=7)
-        ctx.stamp(response, when)
+        base.stamp(response, when)
+        if doctor_notes and i % 4 == 0:
+            note = base.put(
+                "emr.QuestionnaireResponse",
+                f"discussion-note-{i}",
+                **answers(
+                    doctor_notes,
+                    {
+                        "2": "Reviewed the available findings and follow-up plan with the patient.",
+                        "3": "Return with the requested investigation results for review.",
+                    },
+                ),
+                patient=encounter.patient,
+                encounter=encounter,
+                subject_id=encounter.external_id,
+                created_by=encounter.created_by or actor,
+                updated_by=encounter.created_by or actor,
+            )
+            base.stamp(note, when + timedelta(minutes=5))
         if i % 8 == 0:
             # Format used by the web client's server draft restore path.
             item = visit.questions[0]
-            draft = ctx.put(
+            draft = base.put(
                 "emr.FormSubmission",
                 f"visit-draft-{i}",
                 status="draft",
@@ -452,9 +485,9 @@ def seed_configuration(ctx):
                 },
                 **audit,
             )
-            ctx.stamp(draft, when + timedelta(minutes=2))
-    for i, patient in enumerate(ctx.patients):
-        ctx.put(
+            base.stamp(draft, when + timedelta(minutes=2))
+    for i, patient in enumerate(base.patients):
+        base.put(
             "emr.QuestionnaireResponse",
             f"contact-pref-{i}",
             **answers(
@@ -472,31 +505,35 @@ def seed_configuration(ctx):
         )
 
 
-def seed_resource_forms(ctx, site, facility, team, audit):
+def seed_resource_forms(base, site, facility, team, audit):
     """Provide actual facility, location and device records for the three resource timelines."""
-    model = ctx.put(
-        "emr.Device",
-        f"device-handover-{site}",
-        facility=facility,
-        managing_organization=team,
-        current_location=ctx.locations[site][0],
-        identifier=f"SIM-MON-{site + 1:03d}",
-        user_friendly_name="Mobile observations monitor",
-        registered_name="Observations monitor",
-        manufacturer="Demo Instruments",
-        model_number="SIM-31",
-        status="active",
-        availability_status="available",
-        contact=[],
-        **audit,
+    model = (
+        Device.objects.filter(facility=facility, deleted=False).order_by("pk").first()
     )
+    if model is None:
+        model = base.put(
+            "emr.Device",
+            f"device-handover-{site}",
+            facility=facility,
+            managing_organization=team,
+            current_location=base.locations[site][0],
+            identifier=f"MON-{site + 1:03d}",
+            user_friendly_name="Mobile observations monitor",
+            registered_name="Observations monitor",
+            manufacturer="Horizon Medical",
+            model_number="M200",
+            status="active",
+            availability_status="available",
+            contact=[],
+            **audit,
+        )
     for subject, resource, title in [
         ("facility", facility, "Facility opening checklist"),
-        ("location", ctx.locations[site][0], "Room readiness"),
+        ("location", base.locations[site][0], "Room readiness"),
         ("device", model, "Monitor readiness"),
     ]:
         record = form(
-            ctx,
+            base,
             site,
             f"{subject}-readiness",
             title,
@@ -520,10 +557,10 @@ def seed_resource_forms(ctx, site, facility, team, audit):
             ],
         )
         for day in range(7):
-            time = ctx.at - timedelta(days=day, minutes=30 + site * 5)
+            time = base.at - timedelta(days=day, minutes=30 + site * 5)
             item_count = 6 + (day + site) % 4
             temperature = round(21.8 + ((day * 7 + site * 3) % 18) / 10, 1)
-            check = ctx.put(
+            check = base.put(
                 "emr.FacilityResourceQuestionnaireResponse",
                 f"readiness-{site}-{subject}-{day}",
                 facility=facility,
@@ -544,7 +581,7 @@ def seed_resource_forms(ctx, site, facility, team, audit):
                 **audit,
             )
             # Save a coded operational observation on the matching subject.
-            obs = ctx.put(
+            obs = base.put(
                 "emr.FacilityResourceObservation",
                 f"readiness-obs-{site}-{subject}-{day}",
                 facility=facility,
@@ -556,167 +593,89 @@ def seed_resource_forms(ctx, site, facility, team, audit):
                 main_code=ROOM_TEMPERATURE,
                 value_type="decimal",
                 value={"value": str(temperature)},
-                data_entered_by=ctx.staff[0],
+                data_entered_by=base.staff[0],
                 note="Opening checklist",
                 **audit,
             )
             for row in (check, obs):
-                ctx.stamp(row, time)
+                base.stamp(row, time)
 
 
-def seed_specimens(ctx):
-    """Give the lab queue paired open tubes and a separate history of collected tubes."""
-    codes = "http://snomed.info/sct"
-    specimen_system = "http://terminology.hl7.org/CodeSystem/v2-0487"
-    cap_system = "http://terminology.hl7.org/CodeSystem/container-cap"
-    definitions = [
-        (
-            "cbc",
-            "Complete blood count",
-            "26604007",
-            "BLD",
-            "Whole blood",
-            "lavender",
-            3,
-        ),
-        ("glucose", "Blood glucose", "33747003", "PLAS", "Plasma", "grey", 2),
+def seed_handover_revisions(base, site, facility, encounters):
+    old = [
+        question(
+            "shift-handover",
+            "next",
+            "What should the next shift review?",
+            required=True,
+        )
     ]
-    for site, facility in enumerate(ctx.facilities):
-        fslug = f"f-{facility.external_id}-demo31-"
-        location = ctx.locations[site][2]
-        lab = ctx.put(
-            "emr.HealthcareService",
-            f"phlebotomy-{site}",
-            name="Specimen collection",
-            internal_type="lab",
-            facility=facility,
-            locations=[location.pk],
-            managing_organization=ctx.teams[site][2],
-            styling_metadata={},
-            service_type={},
-            extra_details="Morning collection and afternoon review.",
+    items = deepcopy(old)
+    items[0]["text"] = "What needs attention at the next handover?"
+    items[0]["templates"] = [
+        {
+            "name": "Pending investigations",
+            "content": "Review the pending laboratory reports with the receiving team.",
+        },
+        {
+            "name": "Follow-up",
+            "content": "Confirm the next follow-up appointment with the patient.",
+        },
+    ]
+    items.append(
+        question(
+            "shift-handover",
+            "checks",
+            "Additional check",
+            "group",
+            repeats=True,
+            questions=[
+                question("shift-handover", "detail", "Check to complete", "string")
+            ],
         )
-        root = ctx.put(
-            "emr.ResourceCategory",
-            f"lab-menu-{site}",
-            title="Laboratory",
-            slug=fslug + "lab",
-            resource_type="activity_definition",
-            resource_sub_type="laboratory",
-            facility=facility,
-        )
-        group = ctx.put(
-            "emr.ResourceCategory",
-            f"lab-blood-{site}",
-            title="Blood studies",
-            slug=fslug + "blood",
-            resource_type="activity_definition",
-            resource_sub_type="laboratory",
-            facility=facility,
-            parent=root,
-            is_child=True,
-        )
-        # Include the protagonist and multiple further patients across several shifts.
-        candidates = [enc for enc in ctx.encounters if enc.facility_id == facility.pk][
-            :18
-        ]
-        for slug, title, code, type_code, specimen_label, cap, amount in definitions:
-            specimen_type = {
-                "system": specimen_system,
-                "code": type_code,
-                "display": specimen_label,
-            }
-            quantity = {
-                "value": amount,
-                "unit": {
-                    "system": "http://unitsofmeasure.org",
-                    "code": "mL",
-                    "display": "mL",
-                },
-            }
-            tube = ctx.put(
-                "emr.SpecimenDefinition",
-                f"tube-{site}-{slug}",
-                facility=facility,
-                slug=fslug + slug + "-tube",
-                title=specimen_label + " collection tube",
-                description="Standard collection for " + title.lower() + ".",
-                status="active",
-                type_collected=specimen_type,
-                collection={"quantity": quantity},
-                type_tested={
-                    "is_derived": False,
-                    "preference": "preferred",
-                    "container": {
-                        "description": cap.title() + "-top tube",
-                        "cap": {
-                            "system": cap_system,
-                            "code": cap,
-                            "display": cap.title(),
-                        },
-                    },
-                },
+    )
+    latest = form(base, site, "shift-handover", "Shift handover", "encounter", items)
+    Questionnaire.objects.filter(pk=latest.pk).update(internal_revision=2)
+    latest.internal_revision = 2
+    historical = base.put(
+        "emr.Questionnaire",
+        f"shift-handover-revision-{site}",
+        version=latest.version,
+        title=latest.title,
+        slug=latest.slug,
+        subject_type=latest.subject_type,
+        status=latest.status,
+        facility=facility,
+        auth_context=latest.auth_context,
+        description=latest.description,
+        latest_revision=latest,
+        internal_revision=1,
+        questions=old,
+        questions_hash=hashlib.sha256(
+            json.dumps(old, sort_keys=True).encode()
+        ).hexdigest(),
+    )
+    revised_at = base.at - timedelta(days=6)
+    base.stamp(historical, base.at - timedelta(days=100))
+    base.stamp(latest, revised_at)
+    for index, encounter in enumerate(encounters[:18]):
+        at = datetime.fromisoformat(encounter.period["start"]) + timedelta(minutes=19)
+        snapshot = historical if at < revised_at else latest
+        values = {
+            "next": (
+                "Check whether the laboratory report has returned."
+                if snapshot == historical
+                else "Confirm the next follow-up appointment with the patient."
             )
-            activity = ctx.put(
-                "emr.ActivityDefinition",
-                f"lab-activity-{site}-{slug}",
-                facility=facility,
-                slug=fslug + slug,
-                title=title,
-                classification="laboratory",
-                status="active",
-                kind="service_request",
-                category=group,
-                locations=[location.pk],
-                code={"system": codes, "code": code, "display": title},
-                healthcare_service=lab,
-                description=title + " with a specimen requirement.",
-                diagnostic_report_codes=[],
-                specimen_requirements=[tube.pk],
-            )
-            for j, encounter in enumerate(candidates):
-                # Keep the first five active orders open for the collection queue.
-                finished = encounter.status == "completed" or (j >= 5 and j % 3 == 0)  # noqa: PLR2004
-                at = datetime.fromisoformat(encounter.period["start"]) + timedelta(
-                    minutes=3
-                )
-                request = ctx.put(
-                    "emr.ServiceRequest",
-                    f"tube-order-{site}-{slug}-{j}",
-                    facility=facility,
-                    patient=encounter.patient,
-                    encounter=encounter,
-                    title=title,
-                    category="laboratory",
-                    intent="order",
-                    priority="urgent" if j % 7 == 1 else "routine",
-                    status="completed" if finished else "active",
-                    occurance=at,
-                    code=activity.code,
-                    locations=[location.pk],
-                    healthcare_service=lab,
-                    activity_definition=activity,
-                    requester=ctx.staff[0],
-                )
-                ctx.stamp(request, at)
-                sample = ctx.put(
-                    "emr.Specimen",
-                    f"tube-sample-{site}-{slug}-{j}",
-                    facility=facility,
-                    patient=encounter.patient,
-                    encounter=encounter,
-                    service_request=request,
-                    specimen_definition=tube,
-                    specimen_type=specimen_type,
-                    status="available" if finished else "draft",
-                    accession_identifier=f"CG-{site + 1}-{slug.upper()}-{j + 1:03d}",
-                    received_time=at + timedelta(minutes=12) if finished else None,
-                    collection={
-                        "quantity": quantity,
-                        "collector": str(ctx.staff[0].external_id),
-                        "collected_date_time": (at + timedelta(minutes=8)).isoformat(),
-                    }
-                    if finished
-                    else {},
-                )
-                ctx.stamp(sample, at + timedelta(minutes=12 if finished else 1))
+        }
+        validated = answers(snapshot, values)
+        validated.update(questionnaire=latest, revision=snapshot.internal_revision)
+        response = base.put(
+            "emr.QuestionnaireResponse",
+            f"shift-{site}-{index}",
+            **validated,
+            patient=encounter.patient,
+            encounter=encounter,
+            subject_id=encounter.external_id,
+        )
+        base.stamp(response, at)

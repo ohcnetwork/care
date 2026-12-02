@@ -1,8 +1,15 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
+from decimal import Decimal
 
 from django.utils import timezone
 
+from care.emr.models.account import Account
 from care.emr.models.charge_item_definition import ChargeItemDefinition
+from care.emr.resources.account.sync_items import sync_account_items
+from care.emr.resources.charge_item.sync_charge_item_costs import sync_charge_item_costs
+from care.emr.resources.invoice.sync_items import sync_invoice_items
+from care.fixtures.cohort import stable_id
+from care.fixtures.constants import build_price_components
 
 # Number of patients (and accounts) the billing seed spreads invoices across.
 BILLING_ACCOUNTS = 2
@@ -37,7 +44,7 @@ INVOICE_PLAN = [
 ]
 
 
-def load_billing(base, facility_id, patients, encounters=None):
+def load_catalogue_invoices(base, facility_id, patients, encounters=None):
     """Seed a comprehensive billing picture.
 
     For a couple of patients this creates:
@@ -57,7 +64,7 @@ def load_billing(base, facility_id, patients, encounters=None):
     if len(patients) < BILLING_ACCOUNTS:
         return
 
-    now = timezone.now()
+    now = getattr(base, "at", None) or timezone.now()
     encounters = encounters or {}
 
     base.set_invoice_expression(facility_id, INVOICE_NUMBER_EXPRESSION)
@@ -137,3 +144,201 @@ def load_billing(base, facility_id, patients, encounters=None):
                 payment_datetime=created.isoformat(),
             )
             base.balance_invoice(facility_id, invoice)
+
+
+GST = {
+    "system": "http://ohc.network/codes/monetary/tax",
+    "code": "gst",
+    "display": "GST",
+}
+TARIFFS = (
+    ("outpatient-consultation", "Outpatient consultation", 550),
+    ("specialty-review", "Specialist review", 850),
+    ("sample-processing", "Sample collection and processing", 175),
+    ("follow-up", "Follow-up consultation", 300),
+)
+
+
+def _visit_tariffs(base, fi):
+    facility = base.facilities[fi]
+    definitions = []
+    for slug, title, amount in TARIFFS:
+        definitions.append(
+            base.put(
+                "emr.ChargeItemDefinition",
+                f"tariff-{fi}-{slug}",
+                facility=facility,
+                slug=f"f-{facility.external_id}-demo-{slug}",
+                title=title,
+                status="active",
+                price_components=build_price_components(
+                    amount,
+                    extra=[
+                        {"monetary_component_type": "tax", "factor": "0", "code": GST}
+                    ],
+                ),
+            )
+        )
+    return definitions
+
+
+def _load_patient_accounts(base, fi, definitions, billed_visits):
+    facility = base.facilities[fi]
+    for i, encounter in enumerate(base.encounters):
+        if encounter.facility_id != facility.pk or encounter.pk in billed_visits:
+            continue
+        patient = base.patients[i]
+        start = datetime.fromisoformat(encounter.period["start"])
+        account_state = i % 5
+        # Five common states: a partially paid invoice, paid/closed, draft, issued, and accrued charges.
+        invoice_status = ("issued", "balanced", "draft", "issued", None)[account_state]
+        closed = account_state == 1
+        account = base.put(
+            "emr.Account",
+            f"account-{i}",
+            facility=facility,
+            patient=patient,
+            primary_encounter=encounter,
+            name=f"Visit account · {patient.name}",
+            status="inactive" if closed else "active",
+            billing_status="closed_completed"
+            if closed
+            else ("billing" if invoice_status else "open"),
+            service_period={
+                "start": start.isoformat(),
+                **({"end": (start + timedelta(hours=2)).isoformat()} if closed else {}),
+            },
+            cached_items=[],
+            calculated_at=start,
+        )
+        base.stamp(account, start)
+        invoice = None
+        if invoice_status:
+            invoice = base.put(
+                "emr.Invoice",
+                f"invoice-{i}",
+                facility=facility,
+                patient=patient,
+                account=account,
+                number=f"D31-{fi + 1}-{i + 1001:05d}",
+                title=f"Visit {i + 1001} · Clinical services",
+                note="Itemized services for this visit.",
+                status=invoice_status,
+                issue_date=None
+                if invoice_status == "draft"
+                else start + timedelta(minutes=35),
+                charge_items=[],
+                total_price_components=[],
+                charge_items_copy=[],
+                total_net=0,
+                total_gross=0,
+            )
+            base.stamp(invoice, start + timedelta(minutes=35))
+        attached = []
+        for j, tariff in enumerate(
+            (definitions[0 if i % 4 else 1], definitions[2], definitions[3])
+        ):
+            # The draft account has both attached and unattached items for the live attach action.
+            assigned = (
+                None
+                if invoice_status == "draft" and tariff == definitions[3]
+                else invoice
+            )
+            charge = base.put(
+                "emr.ChargeItem",
+                f"charge-{i}-{j}",
+                facility=facility,
+                patient=patient,
+                account=account,
+                encounter=encounter,
+                title=tariff.title,
+                performer_actor=base.user,
+                charge_item_definition=tariff,
+                quantity=1,
+                unit_price_components=tariff.price_components,
+                total_price_components=[],
+                total_price=0,
+                status=("paid" if closed else "billed") if assigned else "billable",
+                paid_invoice=assigned,
+                paid_on=start + timedelta(hours=1) if closed else None,
+            )
+            sync_charge_item_costs(charge)
+            charge.save(update_fields=["total_price", "total_price_components"])
+            base.stamp(charge, start + timedelta(minutes=10 + j * 5))
+            if assigned:
+                attached.append(charge.pk)
+        if invoice:
+            invoice.charge_items = attached
+            sync_invoice_items(invoice)
+            invoice.save(
+                update_fields=[
+                    "charge_items",
+                    "total_price_components",
+                    "charge_items_copy",
+                    "total_net",
+                    "total_gross",
+                ]
+            )
+            if account_state in (0, 1):
+                amount = (
+                    invoice.total_gross
+                    if closed
+                    else (invoice.total_gross / 2).quantize(Decimal("0.01"))
+                )
+                payment = base.put(
+                    "emr.PaymentReconciliation",
+                    f"payment-{i}",
+                    facility=facility,
+                    target_invoice=invoice,
+                    account=account,
+                    reconciliation_type="payment",
+                    status="active",
+                    kind="deposit",
+                    issuer_type="patient",
+                    outcome="complete",
+                    tendered_amount=amount,
+                    returned_amount=0,
+                    amount=amount,
+                    reference_number=f"DEMO-RCT-{i + 1001}",
+                    method="cash" if i % 2 else "debc",
+                    location=base.locations[fi][0],
+                    payment_datetime=start + timedelta(hours=1),
+                )
+                base.stamp(payment, start + timedelta(hours=1))
+        sync_account_items(account)
+        account.calculated_at = start + timedelta(hours=2)
+        account.save(
+            update_fields=[
+                "total_billable_charge_items",
+                "total_gross",
+                "total_paid",
+                "total_balance",
+                "calculated_at",
+            ]
+        )
+
+
+def load_billing(base, facility_id=None, patients=None, encounters=None):
+    """Bill the shared fixture cohort, or populate the standalone catalogue example."""
+    if facility_id is not None:
+        load_catalogue_invoices(base, facility_id, patients, encounters)
+        return
+
+    # The stock setup has real accounts, invoices in all five statuses and their
+    # payments. Never replace these or open a second primary account for the same visit.
+    original_encounters = [encounter.pk for _, encounter in base.anchors["visits"]]
+    generated_accounts = [
+        stable_id("emr.Account", f"account-{i}")
+        for i, encounter in enumerate(base.encounters)
+        if encounter.pk in original_encounters
+    ]
+    billed_visits = set(
+        Account.objects.filter(primary_encounter_id__in=original_encounters)
+        .exclude(external_id__in=generated_accounts)
+        .values_list("primary_encounter_id", flat=True)
+    )
+    base.visit_tariffs = {}
+    for site, facility in enumerate(base.facilities):
+        tariffs = _visit_tariffs(base, site)
+        base.visit_tariffs[facility.pk] = tariffs
+        _load_patient_accounts(base, site, tariffs, billed_visits)

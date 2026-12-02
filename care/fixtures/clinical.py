@@ -2,6 +2,8 @@ from datetime import date, datetime, timedelta
 
 from care.emr.api.viewsets.referral import prepare_referral_questionnaire_response
 from care.emr.models.referral import ReferralAvailabilityQuestionnaire
+from care.fixtures.cohort import stable_id
+from care.fixtures.network import site_for_encounter
 
 ACTIVE_CASES = range(18)
 INPATIENT_CASES = range(9, ACTIVE_CASES.stop)
@@ -164,7 +166,7 @@ def observation(
     return row
 
 
-def seed_visit(ctx, i, fi, identifier, clinician, nurse):
+def seed_visit(ctx, i, fi, clinician, nurse):
     facility, teams = ctx.facilities[fi], ctx.teams[fi]
     name = FIRST[i % 30] + " " + LAST[(i // 30 + (i % 30) * 7) % 20]
     dob = (
@@ -182,30 +184,11 @@ def seed_visit(ctx, i, fi, identifier, clinician, nurse):
         blood_group=("O_positive", "A_positive", "B_positive", "AB_negative")[i % 4],
         phone_number=f"+447700900{i:03}",
         geo_organization=ctx.geo,
-        address=f"{4 + (i * 7) % 301} {('Lake Road', 'Cedar Lane', 'Park Walk', 'Orchard Street')[i % 4]}, Greenwater",
+        address=f"{4 + (i * 7) % 301} {('Lake Road', 'Cedar Lane', 'Park Walk', 'Orchard Street')[i % 4]}, {ctx.geo.name}",
         pincode=682000 + fi,
         created_by=clinician,
         updated_by=nurse,
-        meta={
-            "care31_fixture": {
-                "day": str(ctx.at.date()),
-                "population": ctx.population,
-            }
-        }
-        if i == 0
-        else {},
     )
-    ctx.patients.append(patient)
-    ctx.put(
-        "emr.PatientIdentifier",
-        f"mrn-{i}",
-        facility=facility,
-        patient=patient,
-        config=identifier,
-        value=f"CG-{i + 1:05}",
-    )
-    patient.build_facility_identifiers(facility.pk)
-    patient.save(update_fields=["facility_identifiers"])
     # Simulate recent encounters alongside the past three months. Keep appointments on the show date.
     active = i in ACTIVE_CASES
     inpatient = i in INPATIENT_CASES
@@ -222,33 +205,37 @@ def seed_visit(ctx, i, fi, identifier, clinician, nurse):
         if inpatient
         else None
     )
-    encounter = ctx.put(
+    encounter, created = ctx.put_with_status(
         "emr.Encounter",
         f"encounter-{i}",
         patient=patient,
         facility=facility,
-        status=state,
-        encounter_class="imp" if inpatient else "amb",
         priority="urgent" if i % 13 == 2 else "routine",  # noqa: PLR2004 -- one urgent visit in each group of thirteen.
         care_team=[team_member(clinician)],
         external_identifier=f"VIS-{i + 1:04}",
-        period={
-            "start": start.isoformat(),
-            "end": end.isoformat() if end else None,
+        initial_fields={
+            "status": state,
+            "encounter_class": "imp" if inpatient else "amb",
+            "period": {
+                "start": start.isoformat(),
+                "end": end.isoformat() if end else None,
+            },
+            "status_history": {"history": timeline},
         },
-        status_history={"history": timeline},
-        current_location=location,
         created_by=nurse,
         updated_by=clinician,
     )
-    ctx.encounters.append(encounter)
     ctx.put(
         "emr.EncounterOrganization",
         f"enc-team-{i}",
         encounter=encounter,
         organization=teams[1 if inpatient else 0],
     )
-    if location:
+    # Bed placements belong to the running workflow after the first admission.
+    # Only rows created together in this transaction are eligible. A replay or an
+    # existing, occupied bed cannot reopen a completed association or displace its occupant.
+    if created and location and location.pk in ctx.new_admission_beds:
+        ctx.new_admission_beds.remove(location.pk)
         ctx.put(
             "emr.FacilityLocationEncounter",
             f"bed-assignment-{i}",
@@ -256,16 +243,63 @@ def seed_visit(ctx, i, fi, identifier, clinician, nurse):
             location=location,
             status="active",
             start_datetime=start,
+            end_datetime=None,
         )
+        encounter.current_location = location
+        encounter.save(update_fields=["current_location"])
         location.current_encounter = encounter
-        location.system_availability_status, location.operational_status = (
-            "reserved",
-            "O",
+        location.system_availability_status = "reserved"
+        location.operational_status = "O"
+        location.save(
+            update_fields=[
+                "current_encounter",
+                "system_availability_status",
+                "operational_status",
+            ]
         )
-        location.save()
     ctx.stamp(patient, start - timedelta(days=40 + i % 100))
-    ctx.stamp(encounter, start)
-    return patient, encounter, start
+    if created:
+        ctx.stamp(encounter, start)
+    return patient, encounter, datetime.fromisoformat(encounter.period["start"])
+
+
+def primary_visits(ctx, identifiers):
+    # The first three charts deliberately introduce one patient at each hospital.
+    # The ten pairs from the original loader follow them in the recorded bootstrap order.
+    anchored_visits = dict(enumerate(ctx.anchors["visits"], start=len(ctx.facilities)))
+    for i in range(ctx.population):
+        original = anchored_visits.get(i)
+        fi = (
+            site_for_encounter(ctx, original[1])
+            if original
+            else i % len(ctx.facilities)
+        )
+        facility, locations = ctx.facilities[fi], ctx.locations[fi]
+        clinician, nurse = ctx.staff[1 + 6 * fi], ctx.staff[2 + 6 * fi]
+        if original:
+            patient, encounter = original
+            if not encounter.period.get("start"):
+                encounter.period = {
+                    **encounter.period,
+                    "start": encounter.created_date.isoformat(),
+                }
+                encounter.save(update_fields=["period"])
+            start = datetime.fromisoformat(encounter.period["start"])
+        else:
+            patient, encounter, start = seed_visit(ctx, i, fi, clinician, nurse)
+        ctx.patients.append(patient)
+        ctx.encounters.append(encounter)
+        ctx.put(
+            "emr.PatientIdentifier",
+            f"mrn-{i}",
+            facility=facility,
+            patient=patient,
+            config=identifiers[fi],
+            value=f"CG-{i + 1:05}",
+        )
+        patient.build_facility_identifiers(facility.pk)
+        patient.save(update_fields=["facility_identifiers"])
+        yield i, patient, encounter, start, locations, clinician, nurse
 
 
 def seed_clinical(ctx):
@@ -311,13 +345,10 @@ def seed_clinical(ctx):
         )
         for fi, fac in enumerate(ctx.facilities)
     ]
-    for i in range(ctx.population):
-        fi = i % len(ctx.facilities)
-        facility, locations = ctx.facilities[fi], ctx.locations[fi]
-        clinician, nurse = ctx.staff[1 + 6 * fi], ctx.staff[2 + 6 * fi]
-        patient, encounter, start = seed_visit(
-            ctx, i, fi, identifiers[fi], clinician, nurse
-        )
+    for i, patient, encounter, start, locations, clinician, nurse in primary_visits(
+        ctx, identifiers
+    ):
+        facility = encounter.facility
         active = encounter.status == "in_progress"
         cond_code, label, site_code, site, note, _ = PRESENTATIONS[i % 6]
         condition = ctx.put(
@@ -565,7 +596,8 @@ def seed_referrals(ctx):
         ) % 5 == 0:  # Every fifth patient completes care at the first facility.
             continue
         encounter = ctx.encounters[i]
-        fi, dest = i % 3, (i + 1) % 3
+        fi = site_for_encounter(ctx, encounter)
+        dest = (fi + 1) % len(ctx.facilities)
         sending, receiving = ctx.staff[1 + 6 * fi], ctx.staff[1 + 6 * dest]
         start = datetime.fromisoformat(encounter.period["start"]) + timedelta(
             minutes=110
@@ -637,7 +669,7 @@ def seed_referrals(ctx):
         responses = [(ctx.referral_questionnaires[dest], "request", note, sending)]
         if state in ("completed", "in_progress"):
             response_note = (
-                "Meridian has accepted the case for review."
+                f"{ctx.facilities[dest].name} has accepted the case for review."
                 if i == 0
                 else "The receiving service reviewed the handover and contacted the referring team."
             )
@@ -688,15 +720,16 @@ def seed_referrals(ctx):
 
 def seed_history_and_medicines(ctx):
     from care.emr.models.medication_dispense import MedicationDispense
-    from care.emr.models.product_knowledge import ProductKnowledge
     from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
         sync_inventory_item,
     )
+    from care.fixtures.operations import paracetamol_for_facility
 
+    ctx.prior_encounters = {}
     for i, (patient, encounter) in enumerate(
         zip(ctx.patients, ctx.encounters, strict=True)
     ):
-        fi = i % 3
+        fi = site_for_encounter(ctx, encounter)
         site, doctor, nurse = (
             ctx.facilities[fi],
             ctx.staff[1 + 6 * fi],
@@ -733,6 +766,7 @@ def seed_history_and_medicines(ctx):
                 encounter=prior,
                 organization=ctx.teams[fi][0],
             )
+            ctx.prior_encounters[i] = prior
             ctx.stamp(prior, earlier)
             prior_vital = ctx.put(
                 "emr.Observation",
@@ -755,7 +789,10 @@ def seed_history_and_medicines(ctx):
             )
             ctx.stamp(prior_vital, earlier + timedelta(minutes=6))
         dispense = (
-            MedicationDispense.objects.filter(encounter=encounter)
+            MedicationDispense.objects.filter(
+                encounter=encounter,
+                external_id=stable_id("emr.MedicationDispense", f"dispense-{i}"),
+            )
             .select_related("item__product__product_knowledge")
             .first()
         )
@@ -765,9 +802,7 @@ def seed_history_and_medicines(ctx):
         product = (
             dispense.item.product.product_knowledge
             if dispense
-            else ProductKnowledge.objects.get(
-                facility=site, name="Paracetamol 500 mg tablet"
-            )
+            else paracetamol_for_facility(site)
         )
         at = start + timedelta(minutes=14)
         if dispense and dispense.when_prepared < at:
