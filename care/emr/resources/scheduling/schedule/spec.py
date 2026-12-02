@@ -145,6 +145,7 @@ class ScheduleBaseSpec(EMRResource):
     id: UUID4 | None = None
     is_public: bool
     encounter_type: ClassChoices | None = None
+    questionnaire_id: str | None = None
 
 
 class ScheduleWriteSpec(ExtensionValidator, ScheduleBaseSpec):
@@ -153,6 +154,7 @@ class ScheduleWriteSpec(ExtensionValidator, ScheduleBaseSpec):
     organizations: list[UUID4] = Field(default_factory=list)
     care_team: list[EncounterCareTeamMemberSpec] = Field(default_factory=list)
     encounter_type: ClassChoices | None | MISSING = MISSING
+    questionnaire_id: str | None | MISSING = MISSING
 
     def perform_extra_deserialization(self, is_update, obj):
         facility_id = obj.resource.facility_id if is_update else obj.facility.id
@@ -289,6 +291,7 @@ def serialize_schedule_metadata(obj):
         ],
         "care_team": serialize_care_team(obj.care_team),
         "encounter_type": obj.encounter_type,
+        "questionnaire_id": obj.questionnaire_id,
     }
 
 

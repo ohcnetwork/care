@@ -327,14 +327,22 @@ class TestBookingViewSet(CareAPITestBase):
         self.schedule.save(update_fields=["organizations", "care_team"])
         booking = self.create_booking()
 
-        for encounter_type in (ClassChoices.amb.value, ClassChoices.imp.value, None):
-            with self.subTest(encounter_type=encounter_type):
+        for encounter_type, questionnaire_id in (
+            (ClassChoices.amb.value, str(uuid4())),
+            (ClassChoices.imp.value, "allergy_intolerance"),
+            (None, None),
+        ):
+            with self.subTest(
+                encounter_type=encounter_type, questionnaire_id=questionnaire_id
+            ):
                 self.schedule.encounter_type = encounter_type
-                self.schedule.save(update_fields=["encounter_type"])
+                self.schedule.questionnaire_id = questionnaire_id
+                self.schedule.save(update_fields=["encounter_type", "questionnaire_id"])
                 response = self.client.get(self._get_booking_url(booking.external_id))
                 self.assertEqual(response.status_code, 200, response.data)
                 schedule = response.data["token_slot"]["availability"]["schedule"]
                 self.assertEqual(schedule["encounter_type"], encounter_type)
+                self.assertEqual(schedule["questionnaire_id"], questionnaire_id)
                 self.assertEqual(
                     [organization["id"] for organization in schedule["organizations"]],
                     [str(self.organization.external_id)],
