@@ -17,6 +17,7 @@ class ExtensionResource(str, Enum):
     product = "product"
     resource_request = "resource_request"
     facility = "facility"
+    schedule = "schedule"
 
 
 class ExtensionOwners(str, Enum):
