@@ -318,15 +318,24 @@ class FacilityOrganizationUsersViewSet(EMRModelViewSet):
             raise ValidationError("User has association to some child organization")
 
     def validate_destroy(self, instance):
-        if (
-            instance.organization.org_type == "root"
-            and FacilityOrganizationUser.objects.filter(
-                organization=self.get_organization_obj()
-            ).count()
-            <= 1
-        ):
+        if instance.organization.org_type != "root":
+            return
+        root_users = FacilityOrganizationUser.objects.filter(
+            organization=self.get_organization_obj()
+        )
+        if root_users.count() <= 1:
             raise ValidationError(
                 "Cannot delete the last user from the root organization"
+            )
+        # Keep at least one facility admin, as validate_data does for role changes
+        if (
+            instance.role.name == FACILITY_ADMIN_ROLE.name
+            and not root_users.filter(role=instance.role)
+            .exclude(id=instance.id)
+            .exists()
+        ):
+            raise ValidationError(
+                "Cannot delete the last admin user in the root organization"
             )
 
     def authorize_destroy(self, instance):

@@ -196,3 +196,100 @@ class FacilityOrganizationUserApiTestCases(CareAPITestBase):
 
         response = self.client.put(url, data={"role": role_to_update.external_id})
         self.assertEqual(response.status_code, 200, response.data)
+
+    def _root_user_detail_url(self, facility, organization, org_user):
+        return reverse(
+            "facility-organization-users-detail",
+            kwargs={
+                "facility_external_id": facility.external_id,
+                "facility_organizations_external_id": organization.external_id,
+                "external_id": org_user.external_id,
+            },
+        )
+
+    def test_delete_last_admin_when_other_users_remain(self):
+        """
+        The only facility admin of the root organization cannot be removed,
+        even when other (non-admin) users remain in it.
+        """
+
+        user = self.create_user()
+        facility = self.create_facility(user=user)
+        facility_root_organization = facility.default_internal_organization
+        admin_org_user = FacilityOrganizationUser.objects.get(
+            organization=facility_root_organization, user=user
+        )
+
+        staff_role = self.create_role_with_permissions(
+            permissions=[
+                FacilityOrganizationPermissions.can_view_facility_organization.name,
+            ],
+        )
+        self.attach_role_facility_organization_user(
+            facility_root_organization, self.create_user(), staff_role
+        )
+
+        self.client.force_authenticate(user)
+        response = self.client.delete(
+            self._root_user_detail_url(
+                facility, facility_root_organization, admin_org_user
+            )
+        )
+        self.assertContains(
+            response,
+            "Cannot delete the last admin user in the root organization",
+            status_code=400,
+        )
+        self.assertTrue(
+            FacilityOrganizationUser.objects.filter(id=admin_org_user.id).exists()
+        )
+
+    def test_delete_admin_when_another_admin_remains(self):
+        """
+        A facility admin can be removed while another facility admin remains.
+        """
+
+        user = self.create_user()
+        facility = self.create_facility(user=user)
+        facility_root_organization = facility.default_internal_organization
+        admin_role = FacilityOrganizationUser.objects.get(
+            organization=facility_root_organization, user=user
+        ).role
+        other_admin_org_user = self.attach_role_facility_organization_user(
+            facility_root_organization, self.create_user(), admin_role
+        )
+
+        self.client.force_authenticate(user)
+        response = self.client.delete(
+            self._root_user_detail_url(
+                facility, facility_root_organization, other_admin_org_user
+            )
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(
+            FacilityOrganizationUser.objects.filter(id=other_admin_org_user.id).exists()
+        )
+
+    def test_delete_last_user_of_root_organization(self):
+        """
+        The last user of the root organization cannot be removed.
+        """
+
+        user = self.create_user()
+        facility = self.create_facility(user=user)
+        facility_root_organization = facility.default_internal_organization
+        admin_org_user = FacilityOrganizationUser.objects.get(
+            organization=facility_root_organization, user=user
+        )
+
+        self.client.force_authenticate(user)
+        response = self.client.delete(
+            self._root_user_detail_url(
+                facility, facility_root_organization, admin_org_user
+            )
+        )
+        self.assertContains(
+            response,
+            "Cannot delete the last user from the root organization",
+            status_code=400,
+        )
