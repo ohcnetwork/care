@@ -28,6 +28,7 @@ from care.facility.models import Facility
 from care.security.authorization import AuthorizationController
 from care.users.models import User
 from care.utils.file_uploads.cover_image import delete_cover_image, upload_cover_image
+from care.utils.filters.default_filter import DefaultBooleanFilter
 from care.utils.models.validators import (
     cover_image_validator,
     custom_image_extension_validator,
@@ -200,6 +201,9 @@ class FacilitySchedulableUsersViewSet(EMRModelReadOnlyViewSet):
 
 class FacilityUserFilter(FilterSet):
     username = CharFilter(field_name="username", lookup_expr="icontains")
+    is_service_account = DefaultBooleanFilter(
+        field_name="is_service_account", default=False
+    )
 
 
 class FacilityUsersViewSet(EMRModelReadOnlyViewSet):
