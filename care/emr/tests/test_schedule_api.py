@@ -238,6 +238,7 @@ class TestScheduleViewSet(CareAPITestBase):
         self.assertEqual(response.data["organizations"], [])
         self.assertEqual(response.data["care_team"], [])
         self.assertIsNone(response.data["encounter_type"])
+        self.assertIsNone(response.data["questionnaire_id"])
 
     def test_create_schedule_without_permissions(self):
         """Users without can_write_user_schedule permission cannot create schedules."""
@@ -320,22 +321,27 @@ class TestScheduleViewSet(CareAPITestBase):
             },
         }
 
-    def test_schedule_encounter_type_is_stored_and_returned(self):
+    def test_schedule_encounter_type_and_questionnaire_are_stored_and_returned(self):
         self._grant_schedule_defaults_permissions()
+        questionnaire_id = "test-appointment-intake"
         data = self.generate_schedule_data(
             valid_from=(timezone.localdate() + timedelta(days=1)).isoformat(),
             valid_to=(timezone.localdate() + timedelta(days=2)).isoformat(),
             encounter_type="amb",
+            questionnaire_id=questionnaire_id,
         )
         response = self.client.post(self.base_url, data, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         schedule = Schedule.objects.get(external_id=response.data["id"])
         self.assertEqual(schedule.encounter_type, "amb")
+        self.assertEqual(schedule.questionnaire_id, questionnaire_id)
         self.assertEqual(response.data["encounter_type"], "amb")
+        self.assertEqual(response.data["questionnaire_id"], questionnaire_id)
 
         response = self.client.get(self._get_schedule_url(schedule.external_id))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["encounter_type"], "amb")
+        self.assertEqual(response.data["questionnaire_id"], questionnaire_id)
 
         response = self.client.get(
             self.base_url,
@@ -346,9 +352,11 @@ class TestScheduleViewSet(CareAPITestBase):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         schedules = {item["id"]: item for item in response.data["results"]}
-        self.assertEqual(schedules[str(schedule.external_id)]["encounter_type"], "amb")
+        listed_schedule = schedules[str(schedule.external_id)]
+        self.assertEqual(listed_schedule["encounter_type"], "amb")
+        self.assertEqual(listed_schedule["questionnaire_id"], questionnaire_id)
 
-    def test_update_schedule_encounter_type_preserves_replaces_and_clears(self):
+    def test_update_schedule_encounter_type_and_questionnaire(self):
         self._grant_schedule_defaults_permissions()
         data = {
             "name": self.schedule.name,
@@ -356,11 +364,22 @@ class TestScheduleViewSet(CareAPITestBase):
             "valid_from": self.schedule.valid_from,
             "valid_to": self.schedule.valid_to,
         }
-        for changes, expected in [
-            ({"encounter_type": "amb"}, "amb"),
-            ({}, "amb"),
-            ({"encounter_type": "imp"}, "imp"),
-            ({"encounter_type": None}, None),
+        questionnaire_id = "test-appointment-intake"
+        updated_questionnaire_id = str(uuid4())
+        for changes, expected_encounter_type, expected_questionnaire_id in [
+            (
+                {"encounter_type": "amb", "questionnaire_id": questionnaire_id},
+                "amb",
+                questionnaire_id,
+            ),
+            ({}, "amb", questionnaire_id),
+            ({"encounter_type": "imp"}, "imp", questionnaire_id),
+            (
+                {"questionnaire_id": updated_questionnaire_id},
+                "imp",
+                updated_questionnaire_id,
+            ),
+            ({"encounter_type": None, "questionnaire_id": None}, None, None),
         ]:
             with self.subTest(changes=changes):
                 response = self.client.put(
@@ -370,8 +389,16 @@ class TestScheduleViewSet(CareAPITestBase):
                 )
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
                 self.schedule.refresh_from_db()
-                self.assertEqual(self.schedule.encounter_type, expected)
-                self.assertEqual(response.data["encounter_type"], expected)
+                self.assertEqual(self.schedule.encounter_type, expected_encounter_type)
+                self.assertEqual(
+                    response.data["encounter_type"], expected_encounter_type
+                )
+                self.assertEqual(
+                    self.schedule.questionnaire_id, expected_questionnaire_id
+                )
+                self.assertEqual(
+                    response.data["questionnaire_id"], expected_questionnaire_id
+                )
 
     def test_schedule_rejects_invalid_encounter_type(self):
         self._grant_schedule_defaults_permissions()
