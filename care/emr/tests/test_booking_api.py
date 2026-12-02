@@ -403,6 +403,38 @@ class TestBookingViewSet(CareAPITestBase):
             text="Cannot cancel a booking. Use the cancel endpoint",
         )
 
+    def test_update_cancelled_booking(self):
+        """Users cannot move a cancelled booking back to an active status via update."""
+        permissions = [
+            SchedulePermissions.can_write_booking.name,
+            SchedulePermissions.can_list_booking.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        for status in CANCELLED_STATUS_CHOICES:
+            with self.subTest(status=status):
+                booking = self.create_booking(status=status)
+                allocated_before = booking.token_slot.allocated
+                update_data = {
+                    "status": BookingStatusChoices.booked.value,
+                    "note": "Booked again via update",
+                }
+                response = self.client.put(
+                    self._get_booking_url(booking.external_id),
+                    update_data,
+                    format="json",
+                )
+                self.assertContains(
+                    response,
+                    status_code=400,
+                    text="Cannot update a cancelled booking",
+                )
+                booking.refresh_from_db()
+                booking.token_slot.refresh_from_db()
+                self.assertEqual(booking.status, status)
+                self.assertEqual(booking.token_slot.allocated, allocated_before)
+
     def test_cancel_booking_with_permission(self):
         """Users with proper permissions can cancel bookings via the cancel endpoint."""
         permissions = [
