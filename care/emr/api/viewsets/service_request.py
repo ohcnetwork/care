@@ -56,6 +56,7 @@ from care.emr.resources.tag.config_spec import TagResource
 from care.emr.tagging.filters import SingleFacilityTagFilter
 from care.facility.models.facility import Facility
 from care.security.authorization.base import AuthorizationController
+from care.utils.filters.dummy_filter import DummyBooleanFilter, DummyUUIDFilter
 from care.utils.shortcuts import get_object_or_404
 
 
@@ -66,7 +67,7 @@ class ServiceRequestFilters(filters.FilterSet):
     priority = filters.CharFilter(lookup_expr="iexact")
     intent = filters.CharFilter(lookup_expr="iexact")
     do_not_perform = filters.BooleanFilter()
-    encounter = filters.UUIDFilter(field_name="encounter__external_id")
+    encounter = DummyUUIDFilter()
     encounter_class = filters.CharFilter(
         field_name="encounter__encounter_class", lookup_expr="iexact"
     )
@@ -79,6 +80,7 @@ class ServiceRequestFilters(filters.FilterSet):
         lookup_expr="iexact", field_name="activity_definition__slug"
     )
     created_date = filters.DateTimeFromToRangeFilter(field_name="created_date")
+    show_all = DummyBooleanFilter()
 
 
 class ApplyActivityDefinitionRequest(BaseModel):
@@ -221,16 +223,15 @@ class ServiceRequestViewSet(
             )
 
     def get_queryset(self):
+        facility = self.get_facility_obj()
         queryset = (
             super()
             .get_queryset()
-            .filter(facility=self.get_facility_obj())
+            .filter(facility=facility)
             .select_related("encounter", "encounter__patient")
         )
         if self.action != "list":
             return queryset  # Authz is handled separately
-        if self.request.user.is_superuser:
-            return queryset
         if "location" in self.request.GET:
             location = get_object_or_404(
                 FacilityLocation, external_id=self.request.GET["location"]
@@ -255,6 +256,13 @@ class ServiceRequestViewSet(
             ):
                 raise PermissionDenied(
                     "You do not have permission to view service requests for this encounter"
+                )
+            if (
+                "show_all" in self.request.GET
+                and self.request.GET.get("show_all").lower() == "true"
+            ):
+                return queryset.filter(
+                    patient=encounter.patient, facility=encounter.facility
                 )
             return queryset.filter(encounter=encounter)
         raise ValidationError("Location or encounter is required")
