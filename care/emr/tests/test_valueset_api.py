@@ -358,6 +358,44 @@ class TestValueSetPreviewSearch(ValueSetTestBase):
         mock_search.assert_called_once_with(search="", count=10)
         self.assertEqual(len(response.json()["results"]), 0)
 
+    def _preview_payload(self):
+        return {
+            "slug": "preview-count",
+            "name": "Preview Count",
+            "description": "desc",
+            "status": "active",
+            "disable_composition": False,
+            "compose": {
+                "include": [
+                    {
+                        "system": "http://snomed.info/sct",
+                        "filter": [
+                            {"property": "concept", "op": "is-a", "value": "100"}
+                        ],
+                    }
+                ]
+            },
+        }
+
+    @patch.object(ValueSet, "search")
+    def test_preview_search_invalid_count(self, mock_search):
+        mock_search.return_value = []
+        for count in ["abc", "0", "-1", "100", "100000"]:
+            with self.subTest(count=count):
+                url = reverse("value-set-preview-search") + f"?count={count}"
+                response = self.client.post(url, self._preview_payload(), format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["errors"][0]["loc"], ["count"])
+        mock_search.assert_not_called()
+
+    @patch.object(ValueSet, "search")
+    def test_preview_search_largest_count(self, mock_search):
+        mock_search.return_value = []
+        url = reverse("value-set-preview-search") + "?search=fever&count=99"
+        response = self.client.post(url, self._preview_payload(), format="json")
+        self.assertEqual(response.status_code, 200)
+        mock_search.assert_called_once_with(search="fever", count=99)
+
 
 class TestValueSetValidateCode(ValueSetTestBase):
     """Tests for the validate_code action."""
