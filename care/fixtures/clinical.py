@@ -166,6 +166,18 @@ def observation(
     return row
 
 
+def visit_start(encounter):
+    if start := encounter.period.get("start"):
+        return datetime.fromisoformat(start)
+    # CARE also accepts periods with only an end. Preserve that discharge bound.
+    start = encounter.created_date
+    if end := encounter.period.get("end"):
+        start = min(start, datetime.fromisoformat(end))
+    encounter.period = {**encounter.period, "start": start.isoformat()}
+    encounter.save(update_fields=["period"])
+    return start
+
+
 def seed_visit(ctx, i, fi, clinician, nurse):
     facility, teams = ctx.facilities[fi], ctx.teams[fi]
     name = FIRST[i % 30] + " " + LAST[(i // 30 + (i % 30) * 7) % 20]
@@ -260,7 +272,7 @@ def seed_visit(ctx, i, fi, clinician, nurse):
     ctx.stamp(patient, start - timedelta(days=40 + i % 100))
     if created:
         ctx.stamp(encounter, start)
-    return patient, encounter, datetime.fromisoformat(encounter.period["start"])
+    return patient, encounter, visit_start(encounter)
 
 
 def primary_visits(ctx, identifiers):
@@ -278,13 +290,7 @@ def primary_visits(ctx, identifiers):
         clinician, nurse = ctx.staff[1 + 6 * fi], ctx.staff[2 + 6 * fi]
         if original:
             patient, encounter = original
-            if not encounter.period.get("start"):
-                encounter.period = {
-                    **encounter.period,
-                    "start": encounter.created_date.isoformat(),
-                }
-                encounter.save(update_fields=["period"])
-            start = datetime.fromisoformat(encounter.period["start"])
+            start = visit_start(encounter)
         else:
             patient, encounter, start = seed_visit(ctx, i, fi, clinician, nurse)
         ctx.patients.append(patient)

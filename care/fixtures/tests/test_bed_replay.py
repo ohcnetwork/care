@@ -97,7 +97,7 @@ class AdmissionReplayTests(CareAPITestBase):
         first.status, first.end_datetime = "completed", end
         first.save()
         encounter.status, encounter.current_location = "discharged", None
-        encounter.period["end"] = end.isoformat()
+        encounter.period = {"end": end.isoformat()}
         encounter.status_history["history"].append(
             {"status": "discharged", "moved_at": end.isoformat()}
         )
