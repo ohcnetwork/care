@@ -43,6 +43,7 @@ from care.emr.resources.detected_issue.spec import (
 )
 from care.emr.utils.resource_reference import get_resource_handler
 from care.security.authorization import AuthorizationController
+from care.utils.filters.multiselect import MultiSelectFilter
 from care.utils.shortcuts import get_object_or_404
 from care.utils.time_util import care_now
 
@@ -52,7 +53,7 @@ class DetectedIssueScopeSpec(BaseModel):
 
 
 class DetectedIssueFilters(filters.FilterSet):
-    status = filters.CharFilter()
+    status = MultiSelectFilter(field_name="status")
     category = filters.CharFilter()
     severity = filters.CharFilter()
 

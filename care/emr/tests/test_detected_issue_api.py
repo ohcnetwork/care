@@ -635,6 +635,19 @@ class DetectedIssueAPITestCase(CareAPITestBase):
             response.data["results"][0]["encounter"], str(self.encounter.external_id)
         )
 
+    def test_list_filters_by_multiple_statuses(self):
+        active = self.create_issue()
+        inactive = self.create_issue(status="inactive")
+        self.create_issue(status="draft")
+
+        response = self.list_issues(status="active,inactive")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertCountEqual(
+            [issue["id"] for issue in response.data["results"]],
+            [str(active.external_id), str(inactive.external_id)],
+        )
+
     def test_only_retrieve_returns_mitigation_and_resources(self):
         issue = self.create_issue()
         mitigation = DetectedIssueMitigation.objects.create(
@@ -872,6 +885,10 @@ class DetectedIssueAPITestCase(CareAPITestBase):
         self.link(inactive, condition)
         self.assertEqual(
             self.lookup_ids(self.lookup([condition], status="active")),
+            {str(active.external_id)},
+        )
+        self.assertEqual(
+            self.lookup_ids(self.lookup([condition], status="active,draft")),
             {str(active.external_id)},
         )
         self.assertEqual(
