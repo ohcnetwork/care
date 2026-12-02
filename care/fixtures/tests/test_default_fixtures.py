@@ -11,11 +11,14 @@ from django.utils import timezone
 
 from care.emr.models.account import Account
 from care.emr.models.activity_definition import ActivityDefinition
+from care.emr.models.allergy_intolerance import AllergyIntolerance
 from care.emr.models.charge_item import ChargeItem
 from care.emr.models.diagnostic_report import DiagnosticReport
 from care.emr.models.encounter import Encounter
 from care.emr.models.invoice import Invoice
 from care.emr.models.medication_dispense import MedicationDispense
+from care.emr.models.medication_request import MedicationRequest
+from care.emr.models.notes import NoteMessage
 from care.emr.models.observation import Observation
 from care.emr.models.observation_definition import ObservationDefinition
 from care.emr.models.patient import Patient
@@ -24,6 +27,7 @@ from care.emr.models.procedure import Procedure
 from care.emr.models.product import Product
 from care.emr.models.questionnaire import Questionnaire
 from care.emr.models.referral import Referral
+from care.emr.models.scheduling.booking import TokenBooking
 from care.emr.models.specimen import Specimen
 from care.emr.resources.charge_item.apply_charge_item_definition import (
     apply_charge_item_definition,
@@ -262,6 +266,8 @@ class DefaultFixtureUpgradeTests(TestCase):
         self.assert_catalogue_upgraded_in_place(facility, stock_labs, lot_ids)
         self.assert_laboratory_results(maya, original_visits)
         self.assert_pharmacy_orders(maya)
+        self.assert_occupied_wards()
+        self.assert_safe_prescribing_and_clinic_day()
 
         self.assert_replay_keeps_public_ids()
         first_chart.refresh_from_db()
@@ -477,6 +483,62 @@ class DefaultFixtureUpgradeTests(TestCase):
             diagnostic_report__status="final",
         ).values_list("patient_id", "encounter_id")
         self.assertSetEqual(set(measured_visits), original_visits)
+
+    def assert_occupied_wards(self):
+        for site in Facility.objects.exclude(name="Harborview Family Clinic"):
+            admitted = Encounter.objects.filter(
+                facility=site, encounter_class="imp", status="in_progress"
+            ).select_related("current_location__parent", "patient")
+            self.assertTrue(admitted.exists())
+            for stay in admitted:
+                with self.subTest(site=site.name, patient=stay.patient.name):
+                    bed = stay.current_location
+                    self.assertEqual(bed.current_encounter_id, stay.pk)
+                    self.assertEqual(bed.parent.form, "wa")
+                    temperatures = Observation.objects.filter(
+                        encounter=stay, main_code__code="8310-5"
+                    )
+                    self.assertGreater(temperatures.count(), 1)
+                    self.assertTrue(
+                        NoteMessage.objects.filter(
+                            thread__encounter=stay, thread__thread_type="patient"
+                        ).exists()
+                    )
+        # The dengue admission carries its positive antigen and a daily platelet count.
+        dengue = Encounter.objects.get(patient__name="Nila George")
+        results = Observation.objects.filter(
+            encounter=dengue, diagnostic_report__status="final"
+        )
+        self.assertEqual(
+            results.get(main_code__code="75377-2").value["value"], "Positive"
+        )
+        platelets = results.filter(main_code__code="777-3").order_by(
+            "effective_datetime"
+        )
+        self.assertEqual(
+            [reading.value["value"] for reading in platelets], ["118", "74", "52", "86"]
+        )
+
+    def assert_safe_prescribing_and_clinic_day(self):
+        self.assertTrue(AllergyIntolerance.objects.exists())
+        penicillin_allergic = AllergyIntolerance.objects.filter(
+            code__code="764146007"
+        ).values("patient_id")
+        self.assertFalse(
+            MedicationRequest.objects.filter(
+                patient_id__in=penicillin_allergic,
+                requested_product__alternate_identifier__in=[
+                    "AMX500-CAP",
+                    "AMC625-TAB",
+                    "CEF1G-INJ",
+                ],
+            ).exists()
+        )
+        seen_today = TokenBooking.objects.filter(
+            status="fulfilled", token_slot__start_datetime__date=date(2025, 6, 9)
+        )
+        self.assertTrue(seen_today.exists())
+        self.assertFalse(seen_today.filter(associated_encounter__isnull=True).exists())
 
     def assert_pharmacy_orders(self, maya):
         dispense = MedicationDispense.objects.select_related(

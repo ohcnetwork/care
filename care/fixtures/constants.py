@@ -1212,3 +1212,546 @@ DEFAULT_AVAILABILITY = {
         for day in range(7)
     ],
 }
+
+
+# Further routine investigations ordered from the wards and specialty clinics.
+LFT_ANALYTES = (
+    LabAnalyte(
+        "1975-2", "Total bilirubin", "mg/dL", 0.2, 1.2, (0.7, 0.9, 0.6, 1.4, 0.8, 1.0)
+    ),
+    LabAnalyte(
+        "1742-6", "Alanine aminotransferase", "U/L", 7, 56, (24, 38, 31, 72, 22, 45)
+    ),
+    LabAnalyte(
+        "1920-8", "Aspartate aminotransferase", "U/L", 10, 40, (22, 31, 27, 58, 19, 36)
+    ),
+    LabAnalyte(
+        "6768-6", "Alkaline phosphatase", "U/L", 44, 147, (78, 96, 84, 132, 69, 110)
+    ),
+    LabAnalyte("1751-7", "Albumin", "g/dL", 3.5, 5.0, (4.2, 4.0, 4.4, 3.6, 4.3, 3.9)),
+)
+TSH_ANALYTES = (
+    LabAnalyte(
+        "3016-3",
+        "Thyroid stimulating hormone",
+        "m[IU]/L",
+        0.4,
+        4.0,
+        (2.1, 3.4, 5.8, 1.6, 2.9, 7.2),
+    ),
+)
+CRP_ANALYTES = (
+    LabAnalyte("1988-5", "C-reactive protein", "mg/L", 0, 5, (3, 12, 4, 28, 2, 8)),
+)
+DENGUE_ANALYTES = (
+    LabAnalyte(
+        "75377-2",
+        "Dengue virus NS1 antigen",
+        "",
+        None,
+        None,
+        ("Negative", "Negative", "Positive", "Negative", "Negative", "Negative"),
+    ),
+)
+TROPONIN_ANALYTES = (
+    LabAnalyte(
+        "89579-7",
+        "Troponin I, high sensitivity",
+        "ng/L",
+        0,
+        14,
+        (6, 9, 4, 18, 7, 11),
+    ),
+)
+COAGULATION_ANALYTES = (
+    LabAnalyte(
+        "5902-2",
+        "Prothrombin time",
+        "s",
+        11,
+        13.5,
+        (12.1, 12.8, 11.9, 13.9, 12.4, 12.0),
+    ),
+    LabAnalyte(
+        "6301-6", "INR ratio", "{INR}", 0.8, 1.2, (1.0, 1.1, 1.0, 1.3, 1.0, 1.0)
+    ),
+)
+ESR_ANALYTES = (
+    LabAnalyte(
+        "4537-7",
+        "Erythrocyte sedimentation rate",
+        "mm/h",
+        0,
+        20,
+        (12, 18, 9, 34, 14, 22),
+    ),
+)
+HL7_LIGHT_BLUE_CAP = {
+    "code": "light-blue",
+    "system": "http://terminology.hl7.org/CodeSystem/container-cap",
+    "display": "light blue cap",
+}
+SERUM_TUBE = (HL7_YELLOW_CAP, "Serum separator tube", HL7_SERUM)
+EDTA_TUBE = (HL7_LAVENDER_CAP, "EDTA whole blood", HL7_BLDV)
+ADDITIONAL_LABS = (
+    (
+        "Liver function panel",
+        {
+            "code": "24325-3",
+            "system": "http://loinc.org",
+            "display": "Hepatic function 2000 panel - Serum or Plasma",
+        },
+        LFT_ANALYTES,
+        "Liver function serum",
+        SERUM_TUBE,
+        600,
+    ),
+    (
+        "Thyroid stimulating hormone",
+        TSH_ANALYTES[0].coding(),
+        TSH_ANALYTES,
+        "Thyroid function serum",
+        SERUM_TUBE,
+        350,
+    ),
+    (
+        "C-reactive protein",
+        CRP_ANALYTES[0].coding(),
+        CRP_ANALYTES,
+        "CRP serum",
+        SERUM_TUBE,
+        400,
+    ),
+    (
+        "Dengue NS1 antigen",
+        DENGUE_ANALYTES[0].coding(),
+        DENGUE_ANALYTES,
+        "Dengue rapid test serum",
+        SERUM_TUBE,
+        650,
+    ),
+    (
+        "Troponin I, high sensitivity",
+        TROPONIN_ANALYTES[0].coding(),
+        TROPONIN_ANALYTES,
+        "Cardiac marker serum",
+        SERUM_TUBE,
+        900,
+    ),
+    (
+        "Prothrombin time and INR",
+        COAGULATION_ANALYTES[0].coding(),
+        COAGULATION_ANALYTES,
+        "Coagulation citrate plasma",
+        (HL7_LIGHT_BLUE_CAP, "Sodium citrate plasma", HL7_PLASMA),
+        380,
+    ),
+    (
+        "Erythrocyte sedimentation rate",
+        ESR_ANALYTES[0].coding(),
+        ESR_ANALYTES,
+        "ESR whole blood",
+        EDTA_TUBE,
+        150,
+    ),
+)
+for _title, _code, _analytes, _tube, (
+    _cap,
+    _label,
+    _specimen,
+), _price in ADDITIONAL_LABS:
+    LAB_ANALYTES[_title] = _analytes
+    LAB_TESTS.append(
+        routine_lab(_title, _code, _analytes, _tube, _cap, _label, _specimen, _price)
+    )
+
+SNOMED_IV_ROUTE = stock_snomed("47625008", "Intravenous route")
+SNOMED_SUBCUTANEOUS_ROUTE = stock_snomed("34206005", "Subcutaneous route")
+SNOMED_RESPIRATORY_ROUTE = stock_snomed("447694001", "Respiratory tract route")
+INJECTION_STORAGE = "Store below 25 °C in the outer carton. Do not freeze."
+VIAL = stock_unit("{vial}", "vial")
+
+
+def oral_medicine(key, substance, strength, sku, product, ingredient, **options):
+    """A generic tablet or capsule with one active ingredient, sold by the unit."""
+    capsule = options.pop("capsule", False)
+    unit = CAPSULE if capsule else TABLET
+    amount, measure = strength
+    pack = options.pop("pack", 10)
+    return stock_item(
+        key,
+        f"{substance} {amount:g} {measure['display']} {unit['display']}",
+        unit=unit,
+        pack=pack,
+        pack_label=f"Blister strip of {pack} {unit['display']}s",
+        manufacturer=GENERIC_MANUFACTURER,
+        storage=BLISTER_STORAGE,
+        sku=sku,
+        alias=options.pop("alias", f"{substance} {amount:g}{measure['code']}"),
+        code=stock_snomed(product, f"{substance}-containing product"),
+        definition=stock_definition(
+            ORAL_CAPSULE if capsule else SNOMED_ORAL_TABLET,
+            SNOMED_ORAL_ROUTE,
+            stock_ingredient(ingredient, substance, amount, measure, unit),
+        ),
+        **options,
+    )
+
+
+def ward_supply(key, name, unit, pack, pack_label, cost, price, sku, alias):
+    return stock_item(
+        key,
+        name,
+        kind="consumable",
+        unit=stock_unit(*unit),
+        pack=pack,
+        pack_label=pack_label,
+        cost=cost,
+        price=price,
+        manufacturer=SUPPLY_MANUFACTURER,
+        storage=SUPPLY_STORAGE,
+        sku=sku,
+        alias=alias,
+    )
+
+
+MICROGRAM = stock_unit("ug", "microgram")
+INVENTORY_ITEMS.extend(
+    (
+        oral_medicine(
+            "azithromycin",
+            "Azithromycin",
+            (500, MILLIGRAM),
+            "AZI500-TAB",
+            "96034006",
+            "387531004",
+            pack=3,
+            cost="18.00",
+            price=24,
+        ),
+        stock_item(
+            "amoxiclav",
+            "Amoxicillin 500 mg + clavulanic acid 125 mg tablet",
+            unit=TABLET,
+            pack=10,
+            pack_label="Blister strip of 10 tablets",
+            cost="14.00",
+            price=20,
+            manufacturer=GENERIC_MANUFACTURER,
+            storage=BLISTER_STORAGE,
+            sku="AMC625-TAB",
+            alias="Co-amoxiclav 625 mg",
+            code=stock_snomed(
+                "734844004", "Amoxicillin- and clavulanic acid-containing product"
+            ),
+            definition=stock_definition(
+                SNOMED_ORAL_TABLET,
+                SNOMED_ORAL_ROUTE,
+                stock_ingredient("372687004", "Amoxicillin", 500, MILLIGRAM, TABLET),
+                stock_ingredient(
+                    "395939008", "Clavulanic acid", 125, MILLIGRAM, TABLET
+                ),
+            ),
+        ),
+        oral_medicine(
+            "cetirizine",
+            "Cetirizine",
+            (10, MILLIGRAM),
+            "CET10-TAB",
+            "108655000",
+            "372523007",
+            cost="1.10",
+            price=2,
+        ),
+        oral_medicine(
+            "pantoprazole",
+            "Pantoprazole",
+            (40, MILLIGRAM),
+            "PAN40-TAB",
+            "317317009",
+            "395821003",
+            pack=15,
+            cost="3.20",
+            price=5.5,
+        ),
+        oral_medicine(
+            "ondansetron",
+            "Ondansetron",
+            (4, MILLIGRAM),
+            "OND4-TAB",
+            "108418007",
+            "372487007",
+            cost="2.40",
+            price=4,
+        ),
+        oral_medicine(
+            "atorvastatin",
+            "Atorvastatin",
+            (10, MILLIGRAM),
+            "ATV10-TAB",
+            "108600003",
+            "373444002",
+            cost="2.80",
+            price=5,
+        ),
+        oral_medicine(
+            "levothyroxine",
+            "Levothyroxine",
+            (50, MICROGRAM),
+            "LEV50-TAB",
+            "768532006",
+            "126202002",
+            pack=30,
+            cost="1.00",
+            price=1.8,
+            alias="Thyroxine sodium 50 mcg",
+        ),
+        oral_medicine(
+            "telmisartan",
+            "Telmisartan",
+            (40, MILLIGRAM),
+            "TEL40-TAB",
+            "129487008",
+            "387069000",
+            cost="3.50",
+            price=6,
+        ),
+        oral_medicine(
+            "losartan",
+            "Losartan",
+            (50, MILLIGRAM),
+            "LOS50-TAB",
+            "96309000",
+            "373567002",
+            cost="2.60",
+            price=4.5,
+        ),
+        oral_medicine(
+            "aspirin",
+            "Aspirin",
+            (75, MILLIGRAM),
+            "ASP75-TAB",
+            "7947003",
+            "387458008",
+            pack=14,
+            cost="0.40",
+            price=0.8,
+            alias="Low-dose acetylsalicylic acid",
+        ),
+        oral_medicine(
+            "clopidogrel",
+            "Clopidogrel",
+            (75, MILLIGRAM),
+            "CLO75-TAB",
+            "108979001",
+            "386952008",
+            cost="3.00",
+            price=5.2,
+        ),
+        oral_medicine(
+            "furosemide",
+            "Furosemide",
+            (40, MILLIGRAM),
+            "FUR40-TAB",
+            "81609008",
+            "387475002",
+            cost="0.60",
+            price=1.2,
+            alias="Frusemide 40 mg",
+        ),
+        oral_medicine(
+            "nitrofurantoin",
+            "Nitrofurantoin",
+            (100, MILLIGRAM),
+            "NIT100-CAP",
+            "85343003",
+            "373543005",
+            capsule=True,
+            cost="5.50",
+            price=8.5,
+        ),
+        oral_medicine(
+            "sumatriptan",
+            "Sumatriptan",
+            (50, MILLIGRAM),
+            "SUM50-TAB",
+            "322822007",
+            "395892000",
+            pack=2,
+            cost="22.00",
+            price=32,
+        ),
+        oral_medicine(
+            "ferrous-sulfate",
+            "Ferrous sulfate",
+            (200, MILLIGRAM),
+            "FES200-TAB",
+            "71724000",
+            "387402000",
+            cost="0.50",
+            price=1,
+            alias="Iron tablets 200 mg",
+        ),
+        oral_medicine(
+            "prednisolone",
+            "Prednisolone",
+            (10, MILLIGRAM),
+            "PRD10-TAB",
+            "52388000",
+            "116601002",
+            cost="1.00",
+            price=1.8,
+        ),
+        stock_item(
+            "ceftriaxone",
+            "Ceftriaxone 1 g powder for injection",
+            unit=VIAL,
+            pack=10,
+            pack_label="Carton of 10 single-dose vials",
+            cost="38.00",
+            price=58,
+            manufacturer=GENERIC_MANUFACTURER,
+            storage=INJECTION_STORAGE,
+            sku="CEF1G-INJ",
+            alias="Ceftriaxone sodium 1 g vial",
+            code=stock_snomed("19841008", "Ceftriaxone-containing product"),
+            definition=stock_definition(
+                stock_snomed("385223009", "Powder for solution for injection"),
+                SNOMED_IV_ROUTE,
+                stock_ingredient("372670001", "Ceftriaxone", 1, GRAM, VIAL),
+            ),
+        ),
+        stock_item(
+            "saline-infusion",
+            "Sodium chloride 0.9% infusion, 500 mL",
+            unit=stock_unit("{bottle}", "bottle"),
+            pack=20,
+            pack_label="Carton of twenty 500 mL bottles",
+            cost="28.00",
+            price=42,
+            manufacturer="Riverplain Formulations",
+            storage="Store below 30 °C. Use only if the solution is clear.",
+            sku="NS500-INF",
+            alias="Normal saline 500 mL",
+            code=stock_snomed("70379000", "Sodium chloride-containing product"),
+            definition=stock_definition(
+                stock_snomed("385229008", "Solution for infusion"),
+                SNOMED_IV_ROUTE,
+                stock_ingredient("387390002", "Sodium chloride", 9, MILLIGRAM, UCUM_ML),
+            ),
+        ),
+        stock_item(
+            "enoxaparin",
+            "Enoxaparin 40 mg/0.4 mL prefilled syringe",
+            unit=stock_unit("{syringe}", "syringe"),
+            pack=2,
+            pack_label="Pack of two prefilled syringes",
+            cost="210.00",
+            price=290,
+            manufacturer="Riverplain Formulations",
+            storage=INJECTION_STORAGE,
+            sku="ENX40-PFS",
+            alias="Low molecular weight heparin 40 mg",
+            code=stock_snomed("108984007", "Enoxaparin-containing product"),
+            definition=stock_definition(
+                stock_snomed("385219001", "Solution for injection"),
+                SNOMED_SUBCUTANEOUS_ROUTE,
+                stock_ingredient(
+                    "108983001",
+                    "Enoxaparin sodium",
+                    40,
+                    MILLIGRAM,
+                    stock_unit("{syringe}", "syringe"),
+                ),
+            ),
+        ),
+        stock_item(
+            "insulin-regular",
+            "Human regular insulin 100 units/mL, 10 mL vial",
+            unit=VIAL,
+            pack=1,
+            pack_label="One 10 mL multidose vial",
+            cost="140.00",
+            price=185,
+            manufacturer="Riverplain Formulations",
+            storage="Refrigerate at 2 °C to 8 °C. Do not freeze.",
+            sku="INSR-10ML",
+            alias="Soluble insulin",
+            code=stock_snomed("417423002", "Human regular insulin-containing product"),
+        ),
+        stock_item(
+            "budesonide",
+            "Budesonide 200 micrograms/actuation inhaler",
+            unit=stock_unit("{inhaler}", "inhaler"),
+            pack=1,
+            pack_label="One 200-actuation metered-dose inhaler",
+            cost="165.00",
+            price=220,
+            manufacturer="Riverplain Formulations",
+            storage="Keep capped and away from heat and direct sunlight.",
+            sku="BUD200-MDI",
+            alias="Preventer steroid inhaler",
+            code=stock_snomed("108622005", "Budesonide-containing product"),
+            definition=stock_definition(
+                stock_snomed("385205001", "Pressurised suspension for inhalation"),
+                SNOMED_RESPIRATORY_ROUTE,
+                stock_ingredient("395726003", "Budesonide", 200, MICROGRAM, ACTUATION),
+            ),
+        ),
+        ward_supply(
+            "iv-cannula",
+            "IV cannula 20G with injection port",
+            ("{each}", "piece"),
+            50,
+            "Box of 50 sterile cannulas",
+            "14.00",
+            24,
+            "IVC20G",
+            "Pink peripheral venous cannula",
+        ),
+        ward_supply(
+            "syringe",
+            "Disposable syringe 5 mL with needle",
+            ("{each}", "piece"),
+            100,
+            "Box of 100 sterile syringes",
+            "2.20",
+            4,
+            "SYR5ML",
+            "5 mL hypodermic syringe",
+        ),
+        ward_supply(
+            "infusion-set",
+            "IV infusion set, vented",
+            ("{each}", "piece"),
+            25,
+            "Carton of 25 sterile sets",
+            "16.00",
+            26,
+            "IVSET-V",
+            "Drip set",
+        ),
+        ward_supply(
+            "face-mask",
+            "Three-ply surgical face mask",
+            ("{each}", "piece"),
+            50,
+            "Box of 50 masks",
+            "1.50",
+            3,
+            "MASK-3PLY",
+            "Ear-loop procedure mask",
+        ),
+        ward_supply(
+            "glucose-strips",
+            "Blood glucose test strips",
+            ("{strip}", "strip"),
+            50,
+            "Vial of 50 strips",
+            "9.00",
+            14,
+            "GLU-STRIP",
+            "Glucometer strips",
+        ),
+    )
+)

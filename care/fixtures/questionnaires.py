@@ -405,6 +405,8 @@ def load_questionnaires(base):
 def load_form_responses(base, visits, choices, intake, doctor_notes, audit):
     actor = base.staff[0]
     for i, encounter in enumerate(base.encounters):
+        if base.stays[i]:
+            continue
         visit = visits[encounter.facility_id]
         contact = choices[i % len(choices)]
         callback = contact != "Patient portal"

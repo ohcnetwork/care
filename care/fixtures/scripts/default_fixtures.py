@@ -12,6 +12,7 @@ from care.emr.resources.location.spec import (
 )
 from care.emr.resources.organization.spec import OrganizationTypeChoices
 from care.fixtures.billing import load_billing, load_catalogue_invoices
+from care.fixtures.charting import load_bedside_records
 from care.fixtures.clinical import (
     seed_clinical,
     seed_history_and_medicines,
@@ -266,6 +267,7 @@ def load_fixtures(base):
         for site in range(len(base.facilities)):
             load_clinic_sessions(base, site)
         seed_history_and_medicines(base)
+        load_bedside_records(base)
         load_configuration(base)
         if os.environ.get("CARE_DEMO_FILES") == "1":
             load_documents(base)

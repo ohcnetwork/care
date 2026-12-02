@@ -21,6 +21,13 @@ TEST_KEYS = {
     "Urinalysis": "urine",
     "Hemoglobin A1c": "a1c",
     "Basic metabolic panel": "metabolic",
+    "Liver function panel": "lft",
+    "Thyroid stimulating hormone": "tsh",
+    "C-reactive protein": "crp",
+    "Dengue NS1 antigen": "dengue",
+    "Troponin I, high sensitivity": "troponin",
+    "Prothrombin time and INR": "ptinr",
+    "Erythrocyte sedimentation rate": "esr",
 }
 
 # Select the requisition from the documented indication. The same patient can
@@ -38,6 +45,50 @@ INDICATIONS = {
         "Cardiovascular risk review during the scheduled outpatient visit.",
     ),
     "84229001": ("cbc", "Assess the blood count for persistent fatigue."),
+    "54398005": ("cbc", "Blood count to exclude bacterial infection."),
+    "69776003": (
+        "metabolic",
+        "Check electrolytes and renal function after fluid losses.",
+    ),
+    "195967001": ("cbc", "Eosinophil count at the asthma review."),
+    "279039007": (
+        "crp",
+        "Inflammatory marker to exclude an inflammatory cause of back pain.",
+    ),
+    "68566005": ("urine", "Urinalysis for suspected urinary tract infection."),
+    "37796009": (
+        "metabolic",
+        "Baseline renal function before starting preventive treatment.",
+    ),
+    "40930008": ("tsh", "Annual thyroid function on replacement therapy."),
+    "87522002": ("cbc", "Haemoglobin response to iron replacement."),
+    "235595009": ("lft", "Liver function before long-term acid suppression."),
+    "61582004": ("cbc", "Eosinophil count for persistent allergic symptoms."),
+    "55822004": ("lipid", "Fasting lipids three months after lifestyle changes."),
+    "239873007": ("crp", "Inflammatory marker to exclude inflammatory arthritis."),
+    "385093006": ("crp", "Inflammatory response at admission for pneumonia."),
+    "38362002": ("dengue", "Rapid NS1 antigen for fever with body ache."),
+    "401314000": ("troponin", "High-sensitivity troponin for acute chest pain."),
+    "420422005": (
+        "metabolic",
+        "Electrolytes, glucose and renal function in ketoacidosis.",
+    ),
+    "195951007": ("cbc", "Blood count at admission for an infective exacerbation."),
+    "449711005": ("crp", "Inflammatory marker to track the response to antibiotics."),
+    "85189001": ("cbc", "Pre-operative blood count."),
+    "422504002": ("ptinr", "Coagulation screen before antithrombotic treatment."),
+    "42343007": ("metabolic", "Renal function and potassium on diuretic therapy."),
+    "36689008": ("urine", "Urinalysis for fever with flank pain."),
+    "5913000": ("ptinr", "Pre-operative coagulation screen."),
+    "5505005": ("cbc", "Blood count for a febrile infant."),
+    "41497008": ("metabolic", "Electrolytes and glucose after a febrile seizure."),
+    "72892002": ("cbc", "Haemoglobin on admission to the labour room."),
+    "398254007": ("lft", "Liver enzymes for raised blood pressure in pregnancy."),
+    "49436004": ("tsh", "Thyroid function for new atrial fibrillation."),
+    "82271004": ("cbc", "Baseline blood count after a head injury."),
+    "17329003": ("urine", "Urinalysis for suspected ureteric stone."),
+    "284549007": ("cbc", "Baseline blood count before wound closure."),
+    "29857009": ("troponin", "Serial high-sensitivity troponin for chest pain."),
 }
 ADDITIONAL_REASONS = {
     "cbc": "Review interval blood counts before follow-up.",
@@ -47,6 +98,7 @@ ADDITIONAL_REASONS = {
     "metabolic": "Review renal function and electrolytes before the next visit.",
     "a1c": "Interval review of glycaemic control.",
 }
+DENGUE_CODE = "38362002"
 REPORT_CATEGORY = {
     "system": "http://terminology.hl7.org/CodeSystem/v2-0074",
     "code": "LAB",
@@ -275,6 +327,7 @@ def _report(
     first_reading,
     sample_number,
     previous_value=None,
+    overrides=None,
 ):
     partial = state in {"partial", "preliminary"}
     registered = state == "registered"
@@ -310,6 +363,7 @@ def _report(
         measurements = measurements[:1]
     for index, (analyte, definition) in enumerate(measurements):
         value = analyte.values[_sample_column(sample_number, len(analyte.values))]
+        value = (overrides or {}).get(analyte.code, value)
         if state == "preliminary" and previous_value is not None:
             value = previous_value
         _result(
@@ -336,7 +390,17 @@ class LabKeys:
 
 
 def _seed_order(
-    base, encounter, study, keys, state, number, indication, at, *, preliminary=False
+    base,
+    encounter,
+    study,
+    keys,
+    state,
+    number,
+    indication,
+    at,
+    *,
+    preliminary=False,
+    overrides=None,
 ):
     site = base.site_by_facility[encounter.facility_id]
     clinician = base.staff[1 + site * 6]
@@ -460,7 +524,21 @@ def _seed_order(
         keys.reading,
         number,
         previous_value,
+        overrides,
     )
+
+
+def admission_results(stay, test):
+    """Measured values that define an admission, such as a positive dengue antigen."""
+    if not stay:
+        return None
+    admission = stay[0]
+    values = {}
+    if admission.diagnosis.code == DENGUE_CODE:
+        values["75377-2"] = "Positive"
+    if admission.trend and admission.trend[0] == test:
+        values[admission.trend[1]] = admission.trend[2][0]
+    return values
 
 
 def load_specimens(base):
@@ -489,11 +567,14 @@ def load_specimens(base):
         at = datetime.fromisoformat(encounter.period["start"]) + timedelta(
             minutes=12 + i % 8
         )
+        stay = base.stays[i]
         closed = (
             i == 0
             or encounter.pk in original_visits
             or encounter.status != "in_progress"
             or report_ids[i] in old_final_ids
+            # Admission bloods are reported within the first day on the ward.
+            or bool(stay and stay[0].days >= 1)
         )
         state = (
             ("corrected" if i % 16 == 0 else "final")
@@ -517,6 +598,7 @@ def load_specimens(base):
             reason,
             at,
             preliminary=closed and i % 6 == 0,
+            overrides=admission_results(stay, test),
         )
         base.service_requests.append(order)
         base.reports.append(report)
@@ -566,16 +648,25 @@ def load_diagnostic_history(base):
     for i, encounter in enumerate(base.encounters):
         actor = encounter.created_by or base.staff[0]
         at = datetime.fromisoformat(encounter.period["start"])
-        if i % 6 in (0, 1, 4, 5):
-            observed = base.conditions[i]
+        observed, case = base.conditions[i], base.cases[i]
+        # An acute visit records what the patient reported. Without listed
+        # symptoms, the presenting complaint is the diagnosis itself.
+        complaints = () if case.chronic else (case.symptoms or (None,))
+        for order, complaint in enumerate(complaints):
             symptom = base.put(
                 "emr.Condition",
-                f"visit-symptom-{i}",
+                f"visit-symptom-{i}" + (f"-{order}" if order else ""),
                 patient=encounter.patient,
                 encounter=encounter,
                 category="problem_list_item",
-                code=observed.code,
-                body_site=observed.body_site,
+                code={
+                    "system": "http://snomed.info/sct",
+                    "code": complaint[0],
+                    "display": complaint[1],
+                }
+                if complaint
+                else observed.code,
+                body_site={} if complaint else observed.body_site,
                 severity=observed.severity,
                 clinical_status=observed.clinical_status,
                 verification_status="confirmed",

@@ -1,7 +1,6 @@
 """Medication reconciliation, prescribing and pharmacy records for the clinic visits."""
 
 from datetime import datetime, timedelta
-from typing import NamedTuple
 
 from dateutil.relativedelta import relativedelta
 from django.apps import apps
@@ -14,89 +13,18 @@ from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
     sync_inventory_item,
 )
 from care.fixtures.billing import credit_pharmacy_return, link_pharmacy_charge
+from care.fixtures.casebook import (
+    BLOOD_PRESSURE,
+    DIABETES,
+    KNEE_PAIN,
+    THERAPY_BY_CONDITION,
+)
 from care.fixtures.cohort import stable_id
-from care.fixtures.constants import SNOMED_ORAL_ROUTE
 from care.fixtures.network import site_for_encounter
 
 ADULT_AGE = 18
-
-
-class Course(NamedTuple):
-    stock: str
-    label: str
-    reason: str
-    directions: str
-    interval_hours: int
-    days: int
-    as_needed: bool
-    home_dose: str
-    history: str
-
-
-KNEE_PAIN = Course(
-    "paracetamol",
-    "Knee pain relief",
-    "Knee discomfort during walking",
-    "One 500 mg tablet by mouth every eight hours as needed for knee pain for up to three days.",
-    8,
-    3,
-    as_needed=True,
-    home_dose="500 mg by mouth occasionally after a longer walk.",
-    history="Patient brought the packet and could describe when the last tablet was taken.",
-)
-FEVER = Course(
-    "paracetamol",
-    "Fever symptom relief",
-    "Discomfort with a recent febrile illness",
-    "One 500 mg tablet by mouth every eight hours as needed for fever-related discomfort for up to two days.",
-    8,
-    2,
-    as_needed=True,
-    home_dose="500 mg by mouth as needed during the recent illness.",
-    history="Patient confirmed the last dose and reported no other paracetamol-containing products.",
-)
-DIABETES = Course(
-    "metformin",
-    "Diabetes maintenance refill",
-    "Established type 2 diabetes",
-    "Continue one 500 mg tablet by mouth once daily with the evening meal. Supply for thirty days.",
-    24,
-    30,
-    as_needed=False,
-    home_dose="500 mg by mouth with the evening meal.",
-    history="Patient confirmed the strength on the home strip and the usual evening dose.",
-)
-BLOOD_PRESSURE = Course(
-    "amlodipine",
-    "Blood pressure maintenance refill",
-    "Established hypertension",
-    "Continue one 5 mg tablet by mouth each morning. Supply for thirty days.",
-    24,
-    30,
-    as_needed=False,
-    home_dose="5 mg by mouth each morning.",
-    history="Home medication card and morning dosing routine reviewed with the patient.",
-)
-WRIST_PAIN = Course(
-    "ibuprofen",
-    "Short course for wrist pain",
-    "Wrist pain affecting daily activities",
-    "One 400 mg tablet by mouth with food every twelve hours as needed for wrist pain for up to three days.",
-    12,
-    3,
-    as_needed=True,
-    home_dose="400 mg by mouth with food as needed for wrist discomfort.",
-    history="Patient discussed the previous short course and confirmed they were no longer taking it.",
-)
-
-# Use the chart's clinical condition, including the original ten adopted encounters.
-THERAPY_BY_CONDITION = {
-    "30989003": KNEE_PAIN,
-    "386661006": FEVER,
-    "44054006": DIABETES,
-    "38341003": BLOOD_PRESSURE,
-    "247373008": WRIST_PAIN,
-}
+SHORT_COURSE_DAYS = 14
+FATIGUE_CODE = "84229001"
 
 
 def visit_time(encounter, minutes):
@@ -152,7 +80,7 @@ def directions(course, item):
             "text": course.directions,
             "patient_instruction": course.directions,
             "as_needed_boolean": course.as_needed,
-            "route": SNOMED_ORAL_ROUTE,
+            "route": course.route,
             "dose_and_rate": {
                 "type": "ordered",
                 "dose_quantity": {
@@ -294,7 +222,7 @@ def write_dispense(
         category=category,
         when_prepared=ready,
         when_handed_over=handoff,
-        quantity=days_supplied * (24 // course.interval_hours),
+        quantity=course.units or days_supplied * (24 // course.interval_hours),
         days_supply=days_supplied,
         dosage_instruction=instruction,
         note=note,
@@ -506,21 +434,27 @@ def load_medication_history(base):
             1 + 6 * facility_index : 4 + 6 * facility_index
         ]
         stock = base.pharmacy_stock[facility_index]
-        course = THERAPY_BY_CONDITION.get(base.conditions[index].code["code"])
+        code = base.conditions[index].code["code"]
+        course = THERAPY_BY_CONDITION.get(code)
+        if course is None and code != FATIGUE_CODE:
+            continue
         item = stock[(course or KNEE_PAIN).stock]
         at = visit_time(encounter, 0)
         dob = encounter.patient.date_of_birth
         minor = bool(dob and relativedelta(at.date(), dob).years < ADULT_AGE)
-        reconcile(
-            base,
-            index,
-            encounter,
-            course or KNEE_PAIN,
-            item,
-            nurse,
-            fatigue=course is None,
-            minor=minor,
-        )
+        # Home medicines are reconciled for long-term and as-needed treatment.
+        # A new acute course has no history to reconcile.
+        if course is None or course.home_dose:
+            reconcile(
+                base,
+                index,
+                encounter,
+                course or KNEE_PAIN,
+                item,
+                nurse,
+                fatigue=course is None,
+                minor=minor,
+            )
         if not course or minor:
             continue
 
@@ -542,7 +476,7 @@ def load_medication_history(base):
         state = fill_state(index, encounter)
         status = (
             "completed"
-            if course.as_needed
+            if (course.as_needed or course.days <= SHORT_COURSE_DAYS)
             and at + timedelta(days=course.days) <= base.at
             and state == "complete"
             else "active"

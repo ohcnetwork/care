@@ -1,6 +1,8 @@
 # CARE Fixture System
 
-The default fixture builds a connected local hospital dataset for development and testing. It uses the existing CARE facilities, staff, patients and billing records alongside additional fictional patient histories, referral handovers, workspaces, immunizations, laboratory work, pharmacy, stock transfers and appointments.
+The default fixture builds a connected local hospital dataset for development, testing and demonstrations. It uses the existing CARE facilities, staff, patients and billing records alongside additional fictional patient histories, referral handovers, workspaces, immunizations, laboratory work, pharmacy, stock transfers and appointments.
+
+The two hospitals open with occupied wards. **FACILITY WITH PATIENTS** has an emergency department, intensive care unit, medical, surgical, maternity and paediatric wards. **SECONDARY FACILITY** has an emergency department, cardiac care unit and specialty ward. About a third of the charts are current or recently discharged admissions. Each follows one illness from the presenting symptoms to the diagnosis, investigations, treatment and ward-round notes.
 
 ## Load the default data
 
@@ -12,7 +14,7 @@ make load-fixtures
 
 From a configured backend Python environment, the equivalent command is `python manage.py load_fixtures`. It uses the configured development database and runs the permission, role and valueset setup. The default fixture requires `DEBUG=True` and a non-production configuration.
 
-Sign in with the standard fixture accounts. A fresh installation creates the local `admin` account with password `admin`. An existing fixture administrator keeps their password. Open **FACILITY WITH PATIENTS** for the primary site and **SECONDARY FACILITY** for its referral destination. Search for **Maya Nair** to follow a visit through clinical findings, a documented issue and its referral. The ten original stock charts retain their identities and encounter links, including the existing billing history.
+Sign in with the standard fixture accounts. The additional consultants, ward nurses and technicians appear in care teams, rosters and schedules. They have no password; an administrator can set one from **Users**. A fresh installation creates the local `admin` account with password `admin`. An existing fixture administrator keeps their password. Open **FACILITY WITH PATIENTS** for the primary site and **SECONDARY FACILITY** for its referral destination. Search for **Maya Nair** to follow a visit through clinical findings, a documented issue and its referral. The ten original stock charts retain their identities and encounter links, including the existing billing history.
 
 | Optional first-run setting | Effect |
 | --- | --- |
@@ -37,6 +39,10 @@ On a fresh load, **FACILITY WITH PATIENTS** is the community hospital in Kadavan
 
 | In CARE | What to open |
 | --- | --- |
+| Wards and beds | Under **Encounters**, open **Search by Location**. Each ward lists its occupied and free beds with the admitting consultant. The Intensive Care Unit and Emergency Department beds have a bedside monitor attached. |
+| An admission | At the primary hospital, open **Nila George** (`CG-00019`) in the Female Medical Ward. Her chart has the fever, vomiting and headache she reported, a positive dengue antigen, a daily blood count with a falling and recovering platelet count, eight-hourly observations and the ward-round notes. **Biju Panicker** (`CG-00016`) shows the same for pneumonia with a falling C-reactive protein. |
+| Cardiac care | At the secondary hospital, open **Ravi Rajan** (`CG-00014`) in the Cardiac Care Unit to follow serial troponin results, the recorded consent and the coronary intervention. |
+| Today's clinic | Open **Appointments** on the clinic day. Patients already seen have a completed consultation linked to their booking; one consultation is in progress at each desk. Each department's consultant also has an afternoon clinic open for new bookings. |
 | Patient chart and referrals | Search for **Maya Nair**, identifier `CG-00001`, at the primary hospital. Open **Mobility and rehabilitation review** to read the referring note, linked diagnostic report and reply from the specialty team. |
 | Specimen and results | From Maya’s referral, open **Complete Blood Count (CBC) Panel**. Accession `LAB-1-0EC06834` links the specimen to the order. Compare the preliminary hemoglobin with the amended value of **13.7 g/dL** on the final report, then inspect the other four measurements. In the facility worklist, compare this with an order awaiting collection and a specimen marked unsatisfactory. |
 | Pharmacy | Open Maya’s prescription `DEMO-ORDER-0000`, then her completed collection `DEMO-RX-1001`. Both show the directions for paracetamol. The collection identifies the issuing location and lot. |
@@ -53,6 +59,8 @@ On a fresh load, **FACILITY WITH PATIENTS** is the community hospital in Kadavan
 | `care/fixtures/base.py` | Provides `CareFixtureBase` API helpers and fixture-owned record helpers. |
 | `care/fixtures/context.py` | Provides an authenticated development client and transaction boundaries. |
 | `care/fixtures/constants.py` | Contains reusable codes, price and container builders, and stock catalogue definitions. |
+| `care/fixtures/casebook.py` | Lists the outpatient presentations, admissions, treatment courses, wards and procedure rooms. Add a presentation or an admission here. |
+| `care/fixtures/charting.py` | Writes ward observations, progress notes, daily results, allergies, consents and bedside equipment for admitted patients. |
 | `care/fixtures/billing.py` | Creates stock accounts, charge items, invoices and reconciled payments through the API. |
 
 The resource creation helpers use Django REST Framework’s `APIClient`, invoking normal viewset validation and side effects. The default fixture also writes related historical records with stable identifiers through the ORM, so records and links can be found again on replay.

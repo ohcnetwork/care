@@ -132,6 +132,7 @@ class CareFixtureBase:
                 [],
             )
             self.conditions, self.first_vitals, self.reports = [], [], []
+            self.cases, self.stays = [], []
             yield
             if (
                 len(self.encounters) != self.population

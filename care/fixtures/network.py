@@ -3,7 +3,12 @@
 from django.conf import settings
 
 from care.emr.models.device import Device
-from care.emr.models.organization import FacilityOrganizationUser, Organization
+from care.emr.models.organization import (
+    FacilityOrganization,
+    FacilityOrganizationUser,
+    Organization,
+)
+from care.fixtures.casebook import ROOMS, WARDS
 from care.fixtures.profiles import (
     DEPARTMENT_PROFILES,
     EQUIPMENT,
@@ -52,6 +57,51 @@ SATELLITE_STAFF = (
     ("Dev", "Sadanandan", "male"),
     ("Neethu", "Ravi", "female"),
     ("Hari", "Soman", "male"),
+)
+
+
+# Username, name, gender, role and department for each site's wider clinical team.
+SPECIALISTS = (
+    (
+        ("care-dr-rajeev", "Rajeev", "Menon", "male", "Doctor", "Emergency"),
+        ("care-dr-susan", "Susan", "Kurian", "female", "Doctor", "Pediatrics"),
+        (
+            "care-dr-priya",
+            "Priya",
+            "Raghavan",
+            "female",
+            "Doctor",
+            "Obstetrics & Gynecology",
+        ),
+        ("care-dr-ashraf", "Mohammed", "Ashraf", "male", "Doctor", "Orthopedics"),
+        ("care-dr-jacob", "Thomas", "Jacob", "male", "Doctor", "Cardiology"),
+        ("care-dr-lakshmi", "Lakshmi", "Pillai", "female", "Doctor", "Radiology"),
+        ("care-nurse-bindu", "Bindu", "Mathew", "female", "Nurse", "General Medicine"),
+        ("care-nurse-jincy", "Jincy", "Varghese", "female", "Nurse", "Emergency"),
+        ("care-nurse-reshma", "Reshma", "Salim", "female", "Nurse", "Pediatrics"),
+        (
+            "care-nurse-shiny",
+            "Shiny",
+            "Joseph",
+            "female",
+            "Nurse",
+            "Obstetrics & Gynecology",
+        ),
+        ("care-lab-ajith", "Ajith", "Kumar", "male", "Staff", "Laboratory"),
+        ("care-pharm-sneha", "Sneha", "George", "female", "Staff", "Pharmacy"),
+    ),
+    (
+        ("care-dr-kuruvilla", "George", "Kuruvilla", "male", "Doctor", "Cardiology"),
+        ("care-dr-anil", "Anil", "Narayanan", "male", "Doctor", "Neurology"),
+        ("care-dr-sherin", "Sherin", "Abraham", "female", "Doctor", "Emergency"),
+        ("care-dr-vinod", "Vinod", "Shenoy", "male", "Doctor", "Orthopedics"),
+        ("care-nurse-deepthi", "Deepthi", "Raj", "female", "Nurse", "Cardiology"),
+        ("care-nurse-jomon", "Jomon", "Peter", "male", "Nurse", "Emergency"),
+    ),
+    (
+        ("care-dr-ramesh", "Ramesh", "Pai", "male", "Doctor", "General Medicine"),
+        ("care-nurse-sindhu", "Sindhu", "Babu", "female", "Nurse", "General Medicine"),
+    ),
 )
 
 
@@ -290,6 +340,8 @@ def load_site_rooms(base, site, facility):
     base.beds.append(new_beds + anchored_beds)
     base.teams.append(teams)
     base.locations.append(rooms)
+    load_specialists(base, site, facility, departments)
+    load_wards(base, site, facility, building, departments, new_beds)
     for index, role_name in enumerate(STAFF_ROLES):
         user = base.staff[1 + len(STAFF_ROLES) * site + index]
         org = teams[index % len(teams)]
@@ -306,8 +358,169 @@ def load_site_rooms(base, site, facility):
     facility.sync_cache()
 
 
+def department(base, site, facility, departments, name):
+    """Use the stock department where one exists; the other sites gain their own."""
+    team = (
+        departments.get(name)
+        or FacilityOrganization.objects.filter(
+            facility=facility, name=name, org_type="dept"
+        ).first()
+    )
+    return team or base.put(
+        "emr.FacilityOrganization",
+        f"team-{site}-{name.lower().replace(' ', '-')}",
+        facility=facility,
+        name=name,
+        parent=facility.default_internal_organization,
+        org_type="dept",
+        initial_fields={"description": DEPARTMENT_PROFILES[name]},
+    )
+
+
+def _share_location(base, key, location, facility, team):
+    """Open a unit to its own department and to the facility-wide administration team."""
+    for suffix, organization in (
+        ("org", team),
+        ("root", facility.default_internal_organization),
+    ):
+        if organization:
+            base.put(
+                "emr.FacilityLocationOrganization",
+                f"{key}-{suffix}",
+                organization=organization,
+                location=location,
+            )
+
+
+def load_specialists(base, site, facility, departments):
+    """Named consultants, ward nurses and technicians for each department."""
+    consultants = {}
+    for order, (username, first, last, gender, role, team_name) in enumerate(
+        SPECIALISTS[site]
+    ):
+        profile = provider_profile(40 + site * 20 + order, role)
+        user, created = base.put_with_status(
+            "users.User",
+            f"specialist-{site}-{order}",
+            initial_fields={
+                "username": username,
+                "first_name": first,
+                "last_name": last,
+                "email": f"{username}@example.invalid",
+                "is_active": True,
+                "gender": gender,
+                "prefix": "Dr" if role == "Doctor" else "",
+                "geo_organization": base.geo,
+                **profile,
+            },
+        )
+        if created:
+            user.set_unusable_password()
+            user.save(update_fields=["password"])
+        team = department(base, site, facility, departments, team_name)
+        if not FacilityOrganizationUser.objects.filter(
+            organization=team, user=user
+        ).exists():
+            base.put(
+                "emr.FacilityOrganizationUser",
+                f"specialist-member-{site}-{order}",
+                organization=team,
+                user=user,
+                role=RoleModel.objects.get(name=role),
+            )
+        base.clinicians[user.pk] = user
+        if role == "Doctor":
+            consultants.setdefault(team_name, user)
+    base.specialists.append(consultants)
+    # The site's own role accounts can open every unit, as at the first hospital.
+    root = facility.default_internal_organization
+    for index, role_name in enumerate(STAFF_ROLES):
+        user = base.staff[1 + len(STAFF_ROLES) * site + index]
+        if (
+            site
+            and root
+            and role_name in ("Doctor", "Nurse", "Facility Admin")
+            and not FacilityOrganizationUser.objects.filter(
+                organization=root, user=user
+            ).exists()
+        ):
+            base.put(
+                "emr.FacilityOrganizationUser",
+                f"root-member-{site}-{index}",
+                organization=root,
+                user=user,
+                role=RoleModel.objects.get(name=role_name),
+            )
+
+
+def load_wards(base, site, facility, building, departments, observation_beds):
+    """Add the inpatient units, procedure rooms and their beds for one site."""
+    wards = {"OBS": (observation_beds, base.teams[site][0])}
+    shared = {
+        "facility": facility,
+        "status": "active",
+        "system_availability_status": "available",
+    }
+    for order, (name, owner, description) in enumerate(ROOMS[site]):
+        room = base.put(
+            "emr.FacilityLocation",
+            f"room-{site}-{order}",
+            **shared,
+            name=name,
+            form="ro",
+            mode="kind",
+            parent=building,
+            operational_status="O",
+            initial_fields={"description": description},
+        )
+        _share_location(
+            base,
+            f"room-{site}-{order}",
+            room,
+            facility,
+            department(base, site, facility, departments, owner),
+        )
+    for code, name, count, owner, description in WARDS[site]:
+        team = department(base, site, facility, departments, owner)
+        ward = base.put(
+            "emr.FacilityLocation",
+            f"ward-{site}-{code}",
+            **shared,
+            name=name,
+            form="wa",
+            mode="kind",
+            parent=building,
+            operational_status="O",
+            initial_fields={"description": description},
+        )
+        _share_location(base, f"ward-{site}-{code}", ward, facility, team)
+        beds = []
+        for number in range(1, count + 1):
+            bed, created = base.put_with_status(
+                "emr.FacilityLocation",
+                f"ward-bed-{site}-{code}-{number}",
+                facility=facility,
+                name=f"{code}-{number:02}",
+                parent=ward,
+                form="bd",
+                mode="instance",
+                initial_fields={
+                    "description": f"{name} bed {number}.",
+                    "status": "active",
+                    "operational_status": "U",
+                    "system_availability_status": "available",
+                },
+            )
+            beds.append(bed)
+            if created:
+                base.new_admission_beds.add(bed.pk)
+        wards[code] = (beds, team)
+    base.wards.append(wards)
+
+
 def seed_network(base):
     base.new_admission_beds = set()
+    base.wards, base.specialists, base.clinicians = [], [], {}
     enrich_stock_foundation(base)
     base.geo = base.anchors["geo"]
     base.facilities.extend(base.anchors["facilities"])

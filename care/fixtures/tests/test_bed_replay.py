@@ -28,6 +28,7 @@ class AdmissionReplayTests(CareAPITestBase):
         base.staff = [self.actor] * 7
         base.anchors = {"locations": {}, "departments": {}, "beds": []}
         base.teams, base.locations, base.beds = [], [], []
+        base.wards, base.specialists, base.clinicians = [], [], {}
         base.new_admission_beds = set()
         load_site_rooms(base, 0, self.facility)
         _, encounter, _ = seed_visit(base, 13, 0, self.actor, self.actor)

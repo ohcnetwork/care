@@ -1,5 +1,6 @@
 """Appointment, stock and dispensing scenarios for the shared fixture cohort."""
 
+from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -15,6 +16,7 @@ from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
     sync_inventory_item,
 )
 from care.fixtures.base import slugify
+from care.fixtures.casebook import THERAPY_BY_CONDITION, units_supplied
 from care.fixtures.constants import INVENTORY_ITEMS
 
 
@@ -43,10 +45,11 @@ def load_clinic_sessions(base, fi):
     tariffs = base.visit_tariffs[facility.pk]
     questionnaire = base.visit_questionnaires.get(facility.pk)
     questionnaire_id = str(questionnaire.external_id) if questionnaire else None
+    # Admitted patients are on the wards, not in the outpatient appointment book.
     site_visits = [
         i
         for i, encounter in enumerate(base.encounters)
-        if encounter.facility_id == facility.pk
+        if encounter.facility_id == facility.pk and not base.stays[i]
     ]
     if fi == 0:
         # The original fixture booked patients into this practitioner's schedule.
@@ -81,6 +84,7 @@ def load_clinic_sessions(base, fi):
         shorthand="OP",
         default=True,
     )
+    _consultant_clinics(base, fi, tariffs)
     available = [
         {"day_of_week": day, "start_time": "08:00:00", "end_time": "12:00:00"}
         for day in range(7)
@@ -189,6 +193,8 @@ def load_clinic_sessions(base, fi):
                 booked_at = start - timedelta(days=2, minutes=5 + slot_index)
                 base.stamp(booking, booked_at)
                 type(booking).objects.filter(pk=booking.pk).update(booked_on=booked_at)
+                if day_offset == 0 and status in ("fulfilled", "in_consultation"):
+                    _todays_visit(base, fi, clinic, slot_key, i, booking, start, doctor)
                 if day_offset == 0 and status != "booked":
                     token_status = {
                         "fulfilled": "FULFILLED",
@@ -213,6 +219,161 @@ def load_clinic_sessions(base, fi):
                         type(service_point).objects.filter(pk=service_point.pk).update(
                             current_token=token
                         )
+
+
+def _todays_visit(base, fi, clinic, slot_key, i, booking, start, doctor):
+    """Open the consultation for a patient seen from today's appointment list."""
+    patient, case, nurse = base.patients[i], base.cases[i], base.staff[2 + fi * 6]
+    done = booking.status == "fulfilled"
+    end = start + timedelta(minutes=18)
+    history = [{"status": "in_progress", "moved_at": start.isoformat()}]
+    if done:
+        history.append({"status": "completed", "moved_at": end.isoformat()})
+    visit, created = base.put_with_status(
+        "emr.Encounter",
+        f"today-visit-{slot_key}",
+        patient=patient,
+        facility=base.facilities[fi],
+        appointment=booking,
+        care_team=[_care_team_member(doctor)],
+        external_identifier=f"OPD-{fi + 1}{clinic}-{start:%H%M}",
+        initial_fields={
+            "status": "completed" if done else "in_progress",
+            "encounter_class": "amb",
+            "priority": "routine",
+            "period": {
+                "start": start.isoformat(),
+                "end": end.isoformat() if done else None,
+            },
+            "status_history": {"history": history},
+        },
+        created_by=nurse,
+        updated_by=doctor,
+    )
+    if created:
+        base.stamp(visit, start)
+    base.put(
+        "emr.EncounterOrganization",
+        f"today-team-{slot_key}",
+        encounter=visit,
+        organization=base.teams[fi][clinic],
+    )
+    type(booking).objects.filter(pk=booking.pk).update(associated_encounter=visit)
+    readings = (
+        (
+            "8867-4",
+            "Heart rate",
+            68 + (i * 5) % 22 + case.pulse // 2,
+            "/min",
+            "beats/min",
+        ),
+        ("8480-6", "Systolic blood pressure", 114 + i % 27, "mm[Hg]", "mmHg"),
+        ("8462-4", "Diastolic blood pressure", 70 + i % 15, "mm[Hg]", "mmHg"),
+        ("8310-5", "Body temperature", round(36.6 + (i % 5) / 10, 1), "Cel", "°C"),
+    )
+    for code, display, value, unit, unit_display in readings:
+        vital = base.put(
+            "emr.Observation",
+            f"today-{slot_key}-{code}",
+            patient=patient,
+            encounter=visit,
+            status="final",
+            value_type="quantity",
+            value={
+                "value": str(value),
+                "unit": {
+                    "system": "http://unitsofmeasure.org",
+                    "code": unit,
+                    "display": unit_display,
+                },
+            },
+            subject_type="encounter",
+            subject_id=visit.external_id,
+            effective_datetime=start + timedelta(minutes=2),
+            main_code={"system": "http://loinc.org", "code": code, "display": display},
+            category={
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "vital-signs",
+                "display": "Vital Signs",
+            },
+            performer={"type": "user", "id": str(nurse.external_id)},
+            data_entered_by=nurse,
+            created_by=nurse,
+            updated_by=nurse,
+            note="",
+        )
+        base.stamp(vital, start + timedelta(minutes=2))
+    review = base.put(
+        "emr.Condition",
+        f"today-condition-{slot_key}",
+        patient=patient,
+        encounter=visit,
+        clinical_status="active",
+        verification_status="confirmed",
+        category="chronic_condition" if case.chronic else "encounter_diagnosis",
+        severity=case.severity,
+        onset=base.conditions[i].onset,
+        recorded_date=start + timedelta(minutes=8),
+        code=base.conditions[i].code,
+        body_site=base.conditions[i].body_site,
+        note=f"Follow-up appointment. {case.note}",
+        created_by=doctor,
+        updated_by=doctor,
+    )
+    base.stamp(review, start + timedelta(minutes=8))
+
+
+def _consultant_clinics(base, fi, tariffs):
+    """Afternoon clinics for each department's consultant, open for new bookings."""
+    facility = base.facilities[fi]
+    weekdays = [
+        {"day_of_week": day, "start_time": "14:00:00", "end_time": "17:00:00"}
+        for day in range(6)
+    ]
+    for team_name, consultant in base.specialists[fi].items():
+        key = f"{fi}-{team_name.lower().replace(' ', '-')}"
+        team = next(
+            (
+                member.organization
+                for member in consultant.facilityorganizationuser_set.filter(
+                    organization__facility=facility
+                )
+            ),
+            None,
+        )
+        resource = base.put(
+            "emr.SchedulableResource",
+            f"consultant-resource-{key}",
+            facility=facility,
+            resource_type="practitioner",
+            user=consultant,
+        )
+        schedule = base.put(
+            "emr.Schedule",
+            f"consultant-schedule-{key}",
+            name=f"{team_name} clinic · afternoon sessions",
+            resource=resource,
+            valid_from=base.at - timedelta(days=42),
+            valid_to=base.at + timedelta(days=60),
+            organizations=[team.pk] if team else [],
+            care_team=[_care_team_member(consultant)],
+            encounter_type="amb",
+            is_public=True,
+            charge_item_definition=tariffs[1],
+            revisit_allowed_days=14,
+            revisit_charge_item_definition=tariffs[3],
+        )
+        base.put(
+            "emr.Availability",
+            f"consultant-availability-{key}",
+            schedule=schedule,
+            name="Afternoon appointments",
+            slot_type="appointment",
+            slot_size_in_minutes=20,
+            tokens_per_slot=1,
+            create_tokens=True,
+            availability=weekdays,
+        )
 
 
 def _opening_lots(base):
@@ -380,17 +541,9 @@ def _stock_product(base, fi, item, lot, knowledge, definition, opening, expiry):
     )
 
 
-def _transfer_packs(slug, unit, pack_size, visits, chronic_reviews):
-    # Tablets/capsules move in strips. Bottles, inhalers and ward supplies
-    # turn over in smaller volumes; every transfer is a whole outer pack.
-    if slug in {"amlodipine", "metformin"}:
-        # A 30-tablet refill can be dispensed both at the current review
-        # and on its historical visit; some charts carry both medicines.
-        demand = chronic_reviews * 60
-    elif unit in {"{tbl}", "{capsule}"}:
-        demand = visits * 18
-    else:
-        demand = visits * 2
+def _transfer_packs(pack_size, demand):
+    # Every transfer is a whole outer pack. Keep three packs on the pharmacy
+    # shelf, or enough for every prescription written at this site.
     minimum = max(3 * pack_size, demand + pack_size)
     return (minimum + pack_size - 1) // pack_size
 
@@ -425,10 +578,15 @@ def load_stock_movements(base, fi):
     # day is requested. Their generated follow-ups can reach another month back.
     first_receipt = min(base.at - timedelta(days=160), min(starts) - timedelta(days=60))
     last_visit = max(starts)
-    chronic_reviews = sum(
-        condition.code["code"] in {"38341003", "44054006"}
-        for _, condition in site_visits
-    )
+    # A course can be dispensed at the current visit and its earlier follow-up.
+    # Charts with two long-term medicines also draw on the second stock line.
+    demand = Counter()
+    for _, condition in site_visits:
+        course = THERAPY_BY_CONDITION.get(condition.code["code"])
+        if course:
+            demand[course.stock] += 2 * units_supplied(course)
+    demand["amlodipine"] += demand["metformin"]
+    demand["metformin"] += demand["amlodipine"]
     if not hasattr(base, "pharmacy_stock"):
         base.pharmacy_stock = {}
     base.pharmacy_stock[fi] = {}
@@ -470,13 +628,7 @@ def load_stock_movements(base, fi):
             if lot == 0:
                 base.pharmacy_stock[fi][slug] = pharmacy_item
             pack_size = product.standard_pack_size
-            transfer_packs = _transfer_packs(
-                slug,
-                knowledge.base_unit["code"],
-                pack_size,
-                len(site_visits),
-                chronic_reviews,
-            )
+            transfer_packs = _transfer_packs(pack_size, demand[slug])
             transfer = transfer_packs * pack_size
             received_packs = transfer_packs + 3 + (j + lot) % 5
             received = received_packs * pack_size

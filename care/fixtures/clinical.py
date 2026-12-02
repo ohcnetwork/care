@@ -2,120 +2,100 @@ from datetime import date, datetime, timedelta
 
 from care.emr.api.viewsets.referral import prepare_referral_questionnaire_response
 from care.emr.models.referral import ReferralAvailabilityQuestionnaire
+from care.fixtures.casebook import PAEDIATRIC, PRESENTATIONS, stay_for
 from care.fixtures.medications import load_medication_history
 from care.fixtures.network import site_for_encounter
 
 ACTIVE_CASES = range(18)
-INPATIENT_CASES = range(9, ACTIVE_CASES.stop)
+ADULT_AGE = 18
 
 SNOMED = "http://snomed.info/sct"
 LOINC = "http://loinc.org"
 UCUM = "http://unitsofmeasure.org"
+# Alternating female and male given names. Index parity matches the chart's gender.
 FIRST = (
     "Maya",
     "Arun",
     "Diya",
-    "Rohan",
+    "Rajesh",
     "Leela",
-    "Kabir",
-    "Ananya",
-    "Aditya",
-    "Neha",
-    "Dev",
-    "Tara",
-    "Aman",
-    "Isha",
+    "Faisal",
+    "Anitha",
+    "Anoop",
+    "Sreelakshmi",
+    "Vishnu",
+    "Shreya",
+    "Shibu",
+    "Aswathy",
     "Ravi",
     "Meera",
-    "Vivek",
-    "Aditi",
-    "Samar",
+    "Biju",
+    "Lakshmi",
+    "Sajan",
     "Nila",
     "Arjun",
-    "Sana",
+    "Shahana",
     "Rahul",
     "Veena",
-    "Varun",
-    "Naina",
+    "Jayan",
+    "Gayathri",
     "Nikhil",
     "Riya",
-    "Vishal",
+    "Hari",
     "Priya",
-    "Kiran",
+    "Thomas",
 )
 LAST = (
     "Nair",
     "Menon",
     "Das",
-    "Shah",
-    "Sen",
-    "Rao",
-    "Sethi",
+    "Varghese",
+    "Kurup",
+    "Panicker",
+    "George",
     "Paul",
-    "Kapoor",
+    "Mathew",
     "Roy",
-    "Basu",
-    "Saha",
-    "Dutta",
+    "Nambiar",
+    "Rajan",
+    "Iyer",
     "Pillai",
     "Joshi",
     "Prasad",
     "Kumar",
-    "Ghosh",
-    "Nath",
-    "Patel",
+    "Abraham",
+    "Babu",
+    "Koshy",
 )
-# Condition, body site, narrative. Each tuple describes a different care pathway.
-PRESENTATIONS = (
-    (
-        "30989003",
-        "Knee pain",
-        "72696002",
-        "Knee region",
-        "Mobility review after several weeks of knee discomfort.",
-        "Mobility and rehabilitation review",
-    ),
-    (
-        "386661006",
-        "Fever",
-        "38266002",
-        "Entire body",
-        "Return visit after a recent febrile illness.",
-        "Post-illness review",
-    ),
-    (
-        "44054006",
-        "Type 2 diabetes mellitus",
-        "38266002",
-        "Entire body",
-        "Planned review of the home monitoring record.",
-        "Chronic care review",
-    ),
-    (
-        "38341003",
-        "Hypertensive disorder",
-        "80891009",
-        "Heart",
-        "Continuity visit for blood pressure review.",
-        "Blood pressure follow-up",
-    ),
-    (
-        "247373008",
-        "Wrist pain",
-        "8205005",
-        "Wrist region",
-        "Review of wrist movement and daily activities.",
-        "Hand and wrist assessment",
-    ),
-    (
-        "84229001",
-        "Fatigue",
-        "38266002",
-        "Entire body",
-        "Review of persistent tiredness and recent results.",
-        "General medicine consultation",
-    ),
+CHILD_FIRST = ("Ammu", "Adhil", "Diya", "Eshan", "Nandana", "Joel", "Ameya", "Rithvik")
+# House name, locality and its PIN code within Kochi.
+LOCALITIES = (
+    ("Kadavanthra", 682020),
+    ("Kaloor", 682017),
+    ("Edappally", 682024),
+    ("Palarivattom", 682025),
+    ("Vyttila", 682019),
+    ("Kakkanad", 682030),
+    ("Thrippunithura", 682301),
+    ("Thevara", 682013),
+    ("Mattancherry", 682002),
+    ("Aluva", 683101),
+    ("Kalamassery", 683104),
+    ("Maradu", 682304),
 )
+HOUSES = (
+    "Thekkedath House",
+    "Puthenpurayil",
+    "Kizhakkekara House",
+    "Sreenilayam",
+    "Rose Villa",
+    "Kandathil House",
+    "Shanthi Bhavan",
+    "Palathinkal",
+    "Chirayil House",
+    "Lakshmi Nivas",
+)
+STREETS = ("Temple Road", "Church Lane", "Canal Road", "Market Road", "School Lane")
 VACCINE = {
     "system": "http://hl7.org/fhir/sid/cvx",
     "code": "140",
@@ -166,6 +146,51 @@ def observation(
     return row
 
 
+def body_measurements(i, age, male):
+    """Plausible height in centimetres and weight in kilograms for the chart's age."""
+    if age < ADULT_AGE:
+        height = 76 + 6.2 * max(age - 1, 0) + (i % 5)
+        return round(height), round(8.5 + 2.4 * age + (i % 4) * 0.7, 1)
+    height = 150 + (i * 7) % 16 + (10 if male else 0)
+    body_mass_index = 20 + (i * 3) % 11
+    return height, round(body_mass_index * (height / 100) ** 2, 1)
+
+
+def triage_vitals(ctx, i, moment, case, patient, nurse):
+    born = patient.date_of_birth or date(patient.year_of_birth or 1980, 1, 1)
+    age = (ctx.at.date() - born).days // 365
+    height, weight = body_measurements(i, age, patient.gender == "male")
+    readings = (
+        (
+            "temperature",
+            case.temperature + (i % 4) / 10,
+            "8310-5",
+            "Body temperature",
+            ("Cel", "°C"),
+        ),
+        (
+            "spo2",
+            case.oxygen - i % 2,
+            "59408-5",
+            "Oxygen saturation in Arterial blood by Pulse oximetry",
+            ("%", "%"),
+        ),
+        (
+            "respiration",
+            case.breaths + i % 3,
+            "9279-1",
+            "Respiratory rate",
+            ("/min", "breaths/min"),
+        ),
+        ("weight", weight, "29463-7", "Body weight", ("kg", "kg")),
+        ("height", height, "8302-2", "Body height", ("cm", "cm")),
+    )
+    for suffix, value, code, display, units in readings:
+        observation(
+            ctx, i, suffix, moment, round(value, 1), code, display, units, nurse
+        )
+
+
 def visit_start(encounter):
     if start := encounter.period.get("start"):
         return datetime.fromisoformat(start)
@@ -178,61 +203,137 @@ def visit_start(encounter):
     return start
 
 
+def demographics(ctx, i, stay):
+    """Name, gender and date of birth. Admissions can require an age or gender."""
+    gender = (stay and stay.gender) or ("male" if i % 2 else "female")
+    age = stay.age if stay else None
+    if age is None and i >= ACTIVE_CASES.stop and i % 9 == 4:  # noqa: PLR2004 -- one child in nine charts.
+        age = 2 + (i * 5) % 13
+    if i == 0:
+        born = date(1982, 4, 18)
+    elif age is None:
+        born = date(ctx.at.year - 20 - (11 * i) % 61, 1 + i % 12, 1 + i % 27)
+    else:
+        born = ctx.at.date() - timedelta(days=age * 365 + 40 + (i * 37) % 280)
+    names = CHILD_FIRST if age is not None and age < ADULT_AGE else FIRST
+    first = names[2 * ((i // 2) % (len(names) // 2)) + int(gender == "male")]
+    return f"{first} {LAST[(i // 30 + (i % 30) * 7) % 20]}", gender, born
+
+
+def case_for(i, stay, born, today):
+    if stay:
+        return stay.diagnosis
+    if i < ACTIVE_CASES.stop:
+        return PRESENTATIONS[i % 6]
+    if (today - born).days < ADULT_AGE * 365:
+        return PAEDIATRIC[i % len(PAEDIATRIC)]
+    return PRESENTATIONS[i % len(PRESENTATIONS)]
+
+
+def stay_period(ctx, i, stay, current):
+    if current:
+        start = ctx.at - timedelta(days=stay.days, minutes=(i * 11) % 90)
+        if stay.days >= 1:
+            start -= timedelta(hours=(i * 5) % 9)
+        return start, None
+    end = ctx.at - timedelta(days=2 + (i * 13) % 60, hours=(i * 3) % 5)
+    return end - timedelta(days=stay.days, hours=(i * 5) % 9), end
+
+
+def assign_bed(ctx, i, encounter, bed, start, end):
+    ctx.put(
+        "emr.FacilityLocationEncounter",
+        f"bed-assignment-{i}",
+        encounter=encounter,
+        location=bed,
+        status="completed" if end else "active",
+        start_datetime=start,
+        end_datetime=end,
+    )
+    if end:
+        return
+    ctx.new_admission_beds.remove(bed.pk)
+    encounter.current_location = bed
+    encounter.save(update_fields=["current_location"])
+    bed.current_encounter = encounter
+    bed.system_availability_status = "reserved"
+    bed.operational_status = "O"
+    bed.save(
+        update_fields=[
+            "current_encounter",
+            "system_availability_status",
+            "operational_status",
+        ]
+    )
+
+
 def seed_visit(ctx, i, fi, clinician, nurse):
     facility, teams = ctx.facilities[fi], ctx.teams[fi]
-    name = FIRST[i % 30] + " " + LAST[(i // 30 + (i % 30) * 7) % 20]
-    dob = (
-        date(1982, 4, 18)
-        if i == 0
-        else date(ctx.at.year - 20 - (11 * i) % 61, 1 + i % 12, 1 + i % 27)
-    )
+    stay, current = stay_for(i, fi)
+    name, gender, dob = demographics(ctx, i, stay)
+    locality, pincode = LOCALITIES[(i * 5 + fi) % len(LOCALITIES)]
     patient = ctx.put(
         "emr.Patient",
         f"patient-{i}",
         name=name,
-        gender="male" if i % 2 else "female",
+        gender=gender,
         date_of_birth=dob,
         year_of_birth=dob.year,
         blood_group=("O_positive", "A_positive", "B_positive", "AB_negative")[i % 4],
         phone_number=f"+447700900{i:03}",
         geo_organization=ctx.geo,
-        address=f"{4 + (i * 7) % 301} {('Lake Road', 'Cedar Lane', 'Park Walk', 'Orchard Street')[i % 4]}, {ctx.geo.name}",
-        pincode=682000 + fi,
+        address=f"{HOUSES[i % len(HOUSES)]}, {STREETS[(i // 3) % len(STREETS)]}, {locality}, Kochi, Ernakulam, Kerala",
+        pincode=pincode,
         created_by=clinician,
         updated_by=nurse,
     )
     # Simulate recent encounters alongside the past three months. Keep appointments on the show date.
-    active = i in ACTIVE_CASES
-    inpatient = i in INPATIENT_CASES
-    start = ctx.at - timedelta(
-        days=(1 if active else 2 + (i * 13) % 88), minutes=(i * 11) % 90
-    )
-    end = None if active else start + timedelta(hours=3)
+    active = current or (i in ACTIVE_CASES and not stay)
+    if stay:
+        start, end = stay_period(ctx, i, stay, current)
+    else:
+        start = ctx.at - timedelta(
+            days=(1 if active else 2 + (i * 13) % 88), minutes=(i * 11) % 90
+        )
+        end = None if active else start + timedelta(hours=3)
     state = "in_progress" if active else "completed"
     timeline = [{"status": "in_progress", "moved_at": start.isoformat()}]
     if end:
         timeline.append({"status": "completed", "moved_at": end.isoformat()})
-    location = (
-        ctx.beds[fi][(i - INPATIENT_CASES.start) // len(ctx.facilities)]
-        if inpatient
-        else None
+    admission = {}
+    if stay:
+        admission = {
+            "hospitalization": {
+                "re_admission": False,
+                "admit_source": stay.source,
+                "diet_preference": stay.diet,
+                "discharge_disposition": "home" if end else None,
+            },
+            "discharge_summary_advice": stay.advice if end else None,
+        }
+    routine = "urgent" if i % 13 == 2 else "routine"  # noqa: PLR2004 -- one urgent visit in each group of thirteen.
+    beds, ward_team = ctx.wards[fi][stay.ward] if stay else ([], teams[0])
+    # Ward patients are under the consultant of the department that owns the ward.
+    consultant = (
+        ctx.specialists[fi].get(ward_team.name, clinician) if stay else clinician
     )
     encounter, created = ctx.put_with_status(
         "emr.Encounter",
         f"encounter-{i}",
         patient=patient,
         facility=facility,
-        priority="urgent" if i % 13 == 2 else "routine",  # noqa: PLR2004 -- one urgent visit in each group of thirteen.
-        care_team=[team_member(clinician)],
+        priority=stay.priority if stay else routine,
+        care_team=[team_member(consultant)],
         external_identifier=f"VIS-{i + 1:04}",
         initial_fields={
             "status": state,
-            "encounter_class": "imp" if inpatient else "amb",
+            "encounter_class": stay.kind if stay else "amb",
             "period": {
                 "start": start.isoformat(),
                 "end": end.isoformat() if end else None,
             },
             "status_history": {"history": timeline},
+            **admission,
         },
         created_by=nurse,
         updated_by=clinician,
@@ -241,34 +342,17 @@ def seed_visit(ctx, i, fi, clinician, nurse):
         "emr.EncounterOrganization",
         f"enc-team-{i}",
         encounter=encounter,
-        organization=teams[1 if inpatient else 0],
+        organization=ward_team,
     )
     # Bed placements belong to the running workflow after the first admission.
     # Only rows created together in this transaction are eligible. A replay or an
     # existing, occupied bed cannot reopen a completed association or displace its occupant.
-    if created and location and location.pk in ctx.new_admission_beds:
-        ctx.new_admission_beds.remove(location.pk)
-        ctx.put(
-            "emr.FacilityLocationEncounter",
-            f"bed-assignment-{i}",
-            encounter=encounter,
-            location=location,
-            status="active",
-            start_datetime=start,
-            end_datetime=None,
-        )
-        encounter.current_location = location
-        encounter.save(update_fields=["current_location"])
-        location.current_encounter = encounter
-        location.system_availability_status = "reserved"
-        location.operational_status = "O"
-        location.save(
-            update_fields=[
-                "current_encounter",
-                "system_availability_status",
-                "operational_status",
-            ]
-        )
+    if created and stay:
+        free = [bed for bed in beds if bed.pk in ctx.new_admission_beds]
+        if end and beds:
+            assign_bed(ctx, i, encounter, beds[i % len(beds)], start, end)
+        elif free:
+            assign_bed(ctx, i, encounter, free[0], start, None)
     ctx.stamp(patient, start - timedelta(days=40 + i % 100))
     if created:
         ctx.stamp(encounter, start)
@@ -293,6 +377,10 @@ def primary_visits(ctx, identifiers):
             start = visit_start(encounter)
         else:
             patient, encounter, start = seed_visit(ctx, i, fi, clinician, nurse)
+        stay, current = (None, False) if original else stay_for(i, fi)
+        born = patient.date_of_birth or date(patient.year_of_birth or 1980, 1, 1)
+        ctx.stays.append((stay, current) if stay else None)
+        ctx.cases.append(case_for(i, stay, born, ctx.at.date()))
         ctx.patients.append(patient)
         ctx.encounters.append(encounter)
         ctx.put(
@@ -356,7 +444,8 @@ def seed_clinical(ctx):
     ):
         facility = encounter.facility
         active = encounter.status == "in_progress"
-        cond_code, label, site_code, site, note, _ = PRESENTATIONS[i % 6]
+        case = ctx.cases[i]
+        cond_code, label, site_code, site, note = case[:5]
         condition = ctx.put(
             "emr.Condition",
             f"condition-{i}",
@@ -364,9 +453,14 @@ def seed_clinical(ctx):
             encounter=encounter,
             clinical_status="active" if active or i % 3 else "resolved",
             verification_status="confirmed",
-            category="chronic_condition" if i % 6 in (2, 3) else "encounter_diagnosis",
-            severity="mild",
-            onset={"onset_datetime": (start - timedelta(days=i % 12 + 1)).isoformat()},
+            category="chronic_condition" if case.chronic else "encounter_diagnosis",
+            severity=case.severity,
+            # Admissions follow a few days of illness; clinic problems can be older.
+            onset={
+                "onset_datetime": (
+                    start - timedelta(days=1 + i % (4 if ctx.stays[i] else 12))
+                ).isoformat()
+            },
             recorded_date=start,
             code=coding(SNOMED, cond_code, label),
             body_site=coding(SNOMED, site_code, site),
@@ -381,7 +475,7 @@ def seed_clinical(ctx):
             i,
             "pulse",
             start + timedelta(minutes=3),
-            66 + (i * 7) % 29,
+            66 + (i * 7) % 29 + case.pulse,
             "8867-4",
             "Heart rate",
             ("/min", "beats/min"),
@@ -410,6 +504,7 @@ def seed_clinical(ctx):
             ("mm[Hg]", "mmHg"),
             nurse,
         )
+        triage_vitals(ctx, i, start + timedelta(minutes=5), case, patient, nurse)
         proc = ctx.put(
             "emr.Procedure",
             f"procedure-{i}",
@@ -547,6 +642,9 @@ def seed_referrals(ctx):
             i + 1
         ) % 5 == 0:  # Every fifth patient completes care at the first facility.
             continue
+        # Admitted and emergency patients are managed on site by the ward team.
+        if ctx.stays[i]:
+            continue
         encounter = ctx.encounters[i]
         fi = site_for_encounter(ctx, encounter)
         dest = (fi + 1) % len(ctx.facilities)
@@ -566,8 +664,8 @@ def seed_referrals(ctx):
         if i == 0:
             state = "in_progress"
         offer = offers[dest][i % 2]
-        title = PRESENTATIONS[i % 6][-1] if i % 2 == 0 else "Laboratory result review"
-        note = PRESENTATIONS[i % 6][-2]
+        title = ctx.cases[i].referral if i % 2 == 0 else "Laboratory result review"
+        note = ctx.cases[i].note
         thread = ctx.put(
             "emr.NoteThread",
             f"thread-{i}",
