@@ -12,6 +12,7 @@ from care.emr.models.detected_issue import (
     DetectedIssueResource,
 )
 from care.emr.models.file_upload import FileUpload
+from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.patient import PatientUser
 from care.emr.models.questionnaire import QuestionnaireResponse
 from care.emr.models.referral import Referral, ReferralAvailability
@@ -453,7 +454,10 @@ class DetectedIssueAPITestCase(CareAPITestBase):
                 400,
             ),
             (valid_reference, 400),
-            ({"resource_type": "medication_request", "resource_id": str(uuid4())}, 400),
+            (
+                {"resource_type": "medication_dispense", "resource_id": str(uuid4())},
+                400,
+            ),
         )
         for invalid_reference, expected_status in failures:
             with self.subTest(resource=invalid_reference):
@@ -928,6 +932,45 @@ class DetectedIssueAPITestCase(CareAPITestBase):
 
     # Resources
 
+    def test_attach_and_resolve_medication_request(self):
+        issue = self.create_issue()
+        medication_request = baker.make(
+            MedicationRequest,
+            patient=self.patient,
+            encounter=self.encounter,
+            do_not_perform=False,
+            requester=None,
+            requested_product=None,
+            prescription=None,
+        )
+        response = self.attach(
+            issue, medication_request, resource_type="medication_request"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        attachment = DetectedIssueResource.objects.get(external_id=response.data["id"])
+        response = self.client.get(
+            self.resource_url(issue, attachment, action="resolve")
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["resource_type"], "medication_request")
+        self.assertEqual(
+            response.data["resource"]["id"], str(medication_request.external_id)
+        )
+
+        other_patient = self.create_patient()
+        other_request = baker.make(
+            MedicationRequest,
+            patient=other_patient,
+            encounter=self.create_other_encounter(patient=other_patient),
+            do_not_perform=False,
+            requester=None,
+            requested_product=None,
+            prescription=None,
+        )
+        response = self.attach(issue, other_request, resource_type="medication_request")
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(issue.resources.count(), 1)
+
     def test_attach_and_resolve_resource(self):
         issue = self.create_issue()
         condition = self.create_condition()
@@ -1005,7 +1048,7 @@ class DetectedIssueAPITestCase(CareAPITestBase):
     def test_attachment_rejects_unsupported_types_and_invalid_references(self):
         issue = self.create_issue()
         for payload in (
-            {"resource_type": "medication_request", "resource_id": str(uuid4())},
+            {"resource_type": "medication_dispense", "resource_id": str(uuid4())},
             {"resource_type": "condition", "resource_id": "invalid"},
         ):
             with self.subTest(payload=payload):

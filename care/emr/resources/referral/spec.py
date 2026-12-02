@@ -226,6 +226,7 @@ class ReferralResourceType(str, Enum):
     questionnaire_response = "questionnaire_response"
     file_upload = "file_upload"
     immunization = "immunization"
+    medication_request = "medication_request"
     appointment = "appointment"
     referral = "referral"
 

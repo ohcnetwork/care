@@ -344,7 +344,7 @@ class DetectedIssueSpecTests(SimpleTestCase):
     def test_attachment_spec_restricts_resource_types_and_identifiers(self):
         valid = {"resource_type": "condition", "resource_id": str(uuid4())}
         for fields in (
-            {"resource_type": "medication_request"},
+            {"resource_type": "medication_dispense"},
             {"resource_id": "invalid"},
             {"resource_id": None},
             {"metadata": []},
@@ -451,7 +451,15 @@ class DetectedIssueMitigationUpdateTests(SimpleTestCase):
         self.view = DetectedIssueMitigationViewSet()
         self.view.request = self.request
         self.view.kwargs = {"external_id": self.mitigation.external_id}
-        self.view.detected_issue = self.issue
+        # detected_issue is a read-only property on the viewset
+        self.enterContext(
+            patch.object(
+                DetectedIssueMitigationViewSet,
+                "detected_issue",
+                new_callable=PropertyMock,
+                return_value=self.issue,
+            )
+        )
         self.authorize = self.enterContext(patch.object(self.view, "authorize_issue"))
         self.enterContext(patch.object(self.view, "get_queryset"))
         self.lookup = self.enterContext(
@@ -530,7 +538,15 @@ class DetectedIssueResourceScopeTests(SimpleTestCase):
         )
         patient_property.start()
         self.addCleanup(patient_property.stop)
-        self.view.detected_issue = self.issue
+        # detected_issue is a read-only property on the viewset
+        self.enterContext(
+            patch.object(
+                DetectedIssueResourceViewSet,
+                "detected_issue",
+                new_callable=PropertyMock,
+                return_value=self.issue,
+            )
+        )
         self.lookup = self.enterContext(
             patch("care.emr.api.viewsets.detected_issue.get_object_or_404")
         )

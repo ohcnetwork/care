@@ -158,7 +158,6 @@ class DetectedIssueViewSet(
                 "detected_issue_external_id": str(instance.external_id),
             }
             resource_view.action = "create"
-            resource_view.detected_issue = instance
             for resource in instance._initial_resources:  # noqa: SLF001
                 resource_view.handle_create(resource.to_json())
 
