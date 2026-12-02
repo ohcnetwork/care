@@ -29,6 +29,7 @@ from care.utils.shortcuts import get_object_or_404
 
 
 class ReferralStatus(str, Enum):
+    draft = "draft"
     pending = "pending"
     in_progress = "in_progress"
     completed = "completed"

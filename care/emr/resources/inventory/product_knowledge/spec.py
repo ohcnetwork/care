@@ -15,6 +15,7 @@ from care.emr.resources.inventory.product_knowledge.valueset import (
 from care.emr.resources.observation.valueset import CARE_UCUM_UNITS
 from care.emr.resources.resource_category.spec import ResourceCategoryReadSpec
 from care.emr.resources.specimen.spec import DurationSpec
+from care.emr.tagging.base import SingleFacilityTagManager
 from care.emr.utils.slug_type import SlugType
 from care.emr.utils.valueset_coding_type import ValueSetBoundCoding
 from care.facility.models.facility import Facility
@@ -137,6 +138,7 @@ class ProductKnowledgeReadSpec(BaseProductKnowledgeSpec):
 
     slug_config: dict
     slug: str
+    tags: list[dict] = []
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
@@ -150,3 +152,4 @@ class ProductKnowledgeReadSpec(BaseProductKnowledgeSpec):
                 obj.category
             ).to_json()
         mapping["slug_config"] = obj.parse_slug(obj.slug)
+        mapping["tags"] = SingleFacilityTagManager().render_tags(obj)
