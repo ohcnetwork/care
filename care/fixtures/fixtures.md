@@ -32,6 +32,8 @@ The system has three layers:
 
 ## Running fixtures
 
+The [CARE 3.1 demo hospital](demo_3_1/README.md) is an optional fixture with a reproducible patient cohort, referrals, scheduling, pharmacy, billing and generated documents. Its guide includes setup and authenticated API checks.
+
 The `load_fixtures` management command is a generic file runner. It uses
 `runpy.run_path(...)` under the hood, which means it can execute **any
 Python file on disk** that opens its own `care_fixture_context()`.
