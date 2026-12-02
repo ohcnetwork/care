@@ -35,6 +35,8 @@ from care.emr.resources.detected_issue.spec import (
     DetectedIssueMitigationUpdateSpec,
     DetectedIssueResolvedResourceSpec,
     DetectedIssueResourceCreateSpec,
+    DetectedIssueResourceLookupRequest,
+    DetectedIssueResourceLookupResponse,
     DetectedIssueResourceReadSpec,
     DetectedIssueRetrieveSpec,
     DetectedIssueUpdateSpec,
@@ -160,6 +162,35 @@ class DetectedIssueViewSet(
             resource_view.action = "create"
             for resource in instance._initial_resources:  # noqa: SLF001
                 resource_view.handle_create(resource.to_json())
+
+    @extend_schema(
+        request=DetectedIssueResourceLookupRequest,
+        responses={200: DetectedIssueResourceLookupResponse},
+    )
+    @action(detail=False, methods=["POST"])
+    def by_resources(self, request, *args, **kwargs):
+        request_data = DetectedIssueResourceLookupRequest.model_validate(request.data)
+        encounter = get_object_or_404(
+            Encounter, external_id=request_data.encounter, patient=self.patient
+        )
+        self.authorize_encounter(encounter)
+        issue_ids = list(
+            DetectedIssueResource.objects.filter(
+                resource_type=request_data.resource_type.value,
+                resource_id__in=request_data.resource_ids,
+            )
+            .values_list("detected_issue_id", flat=True)
+            .distinct()
+        )
+        queryset = self.filter_queryset(
+            DetectedIssue.objects.filter(encounter=encounter, id__in=issue_ids)
+            .select_related("patient", "encounter")
+            .prefetch_related("resources", "mitigation")
+            .order_by("-created_date")
+        )
+        return Response(
+            {"results": [self.serialize_retrieve(issue) for issue in queryset]}
+        )
 
 
 class DetectedIssueChildMixin(DetectedIssueAuthorizationMixin):

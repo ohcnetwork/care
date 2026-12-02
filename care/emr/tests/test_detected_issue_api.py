@@ -1,5 +1,8 @@
+from urllib.parse import urlencode
 from uuid import uuid4
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from model_bakery import baker
 from rest_framework import status
@@ -16,19 +19,12 @@ from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.patient import PatientUser
 from care.emr.models.questionnaire import QuestionnaireResponse
 from care.emr.models.referral import Referral, ReferralAvailability
-from care.emr.models.scheduling.booking import TokenBooking, TokenSlot
-from care.emr.models.scheduling.schedule import (
-    Availability,
-    SchedulableResource,
-    Schedule,
-)
 from care.emr.resources.encounter.constants import COMPLETED_CHOICES
 from care.security.authorization import AuthorizationController
 from care.security.permissions.detected_issue import DetectedIssuePermissions
 from care.security.permissions.encounter import EncounterPermissions
 from care.security.permissions.patient import PatientPermissions
 from care.security.permissions.referral import ReferralPermissions
-from care.security.permissions.schedule import SchedulePermissions
 from care.utils.tests.base import CareAPITestBase
 
 READ = DetectedIssuePermissions.can_read_detected_issue.name
@@ -731,6 +727,270 @@ class DetectedIssueAPITestCase(CareAPITestBase):
         response = self.list_issues(unreadable)
         self.assertEqual(response.status_code, 403, response.data)
 
+    # Lookup by resources
+
+    def lookup_url(self, *, patient=None):
+        return reverse(
+            "detected-issue-by-resources",
+            kwargs={"patient_external_id": (patient or self.patient).external_id},
+        )
+
+    def lookup(self, resources, *, resource_type="condition", encounter=None, **params):
+        url = self.lookup_url()
+        if params:
+            url = f"{url}?{urlencode(params)}"
+        return self.client.post(
+            url,
+            {
+                "encounter": str((encounter or self.encounter).external_id),
+                "resource_type": resource_type,
+                "resource_ids": [str(resource.external_id) for resource in resources],
+            },
+            format="json",
+        )
+
+    def link(self, issue, resource, *, resource_type="condition"):
+        return DetectedIssueResource.objects.create(
+            detected_issue=issue,
+            resource_type=resource_type,
+            resource_id=resource.external_id,
+            created_by=self.user,
+            updated_by=self.user,
+        )
+
+    def lookup_ids(self, response):
+        self.assertEqual(response.status_code, 200, response.data)
+        return {entry["id"] for entry in response.data["results"]}
+
+    def test_lookup_returns_retrieve_view_of_issues_referencing_the_resources(self):
+        first, second, unrelated = (self.create_condition() for _ in range(3))
+        only_first = self.create_issue()
+        self.link(only_first, first)
+        DetectedIssueMitigation.objects.create(
+            detected_issue=only_first,
+            note="Review medication",
+            created_by=self.user,
+            updated_by=self.user,
+        )
+        # An issue referencing two of the resources is returned once.
+        both = self.create_issue(category="ALGY")
+        self.link(both, first)
+        self.link(both, second)
+        self.link(both, unrelated)
+        self.link(self.create_issue(), unrelated)
+        self.create_issue()
+
+        response = self.lookup([first, second])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data["results"]), 2)
+        results = {entry["id"]: entry for entry in response.data["results"]}
+        for issue in (only_first, both):
+            with self.subTest(issue=issue.category):
+                retrieved = self.client.get(self.issue_url(issue))
+                self.assertEqual(retrieved.status_code, 200, retrieved.data)
+                self.assertEqual(results[str(issue.external_id)], retrieved.data)
+        self.assertEqual(
+            results[str(only_first.external_id)]["mitigation"][0]["note"],
+            "Review medication",
+        )
+        self.assertEqual(len(results[str(both.external_id)]["resources"]), 3)
+
+    def test_lookup_matches_resource_type_and_id_together(self):
+        condition = self.create_condition()
+        medication_request = baker.make(
+            MedicationRequest,
+            patient=self.patient,
+            encounter=self.encounter,
+            do_not_perform=False,
+            requester=None,
+            requested_product=None,
+            prescription=None,
+        )
+        condition_issue = self.create_issue()
+        self.link(condition_issue, condition)
+        medication_issue = self.create_issue()
+        self.link(
+            medication_issue, medication_request, resource_type="medication_request"
+        )
+        # The same id under another type is a different resource.
+        self.link(self.create_issue(), condition, resource_type="observation")
+
+        self.assertEqual(
+            self.lookup_ids(self.lookup([condition])),
+            {str(condition_issue.external_id)},
+        )
+        self.assertEqual(
+            self.lookup_ids(
+                self.lookup([medication_request], resource_type="medication_request")
+            ),
+            {str(medication_issue.external_id)},
+        )
+        self.assertEqual(
+            self.lookup_ids(
+                self.lookup([condition], resource_type="medication_request")
+            ),
+            set(),
+        )
+
+    def test_lookup_only_returns_issues_of_the_given_encounter(self):
+        condition = self.create_condition()
+        other_encounter = self.create_other_encounter()
+        here = self.create_issue()
+        self.link(here, condition)
+        # Issues accept resources from any encounter of the patient.
+        there = self.create_issue(encounter=other_encounter)
+        self.link(there, condition)
+        for encounter, expected in ((self.encounter, here), (other_encounter, there)):
+            with self.subTest(encounter=encounter.external_id):
+                self.assertEqual(
+                    self.lookup_ids(self.lookup([condition], encounter=encounter)),
+                    {str(expected.external_id)},
+                )
+
+    def test_lookup_skips_removed_resources_and_deleted_issues(self):
+        condition = self.create_condition()
+        detached = self.create_issue()
+        attachment = self.link(detached, condition)
+        response = self.client.delete(self.resource_url(detached, attachment))
+        self.assertEqual(response.status_code, 204, response.data)
+        deleted = self.create_issue()
+        self.link(deleted, condition)
+        response = self.client.delete(self.issue_url(deleted))
+        self.assertEqual(response.status_code, 204, response.data)
+        current = self.create_issue()
+        self.link(current, condition)
+
+        response = self.lookup([condition])
+        self.assertEqual(self.lookup_ids(response), {str(current.external_id)})
+        self.assertEqual(len(response.data["results"][0]["resources"]), 1)
+
+    def test_lookup_applies_list_filters(self):
+        condition = self.create_condition()
+        active = self.create_issue()
+        self.link(active, condition)
+        inactive = self.create_issue(status="inactive", severity="low")
+        self.link(inactive, condition)
+        self.assertEqual(
+            self.lookup_ids(self.lookup([condition], status="active")),
+            {str(active.external_id)},
+        )
+        self.assertEqual(
+            self.lookup_ids(self.lookup([condition], severity="low")),
+            {str(inactive.external_id)},
+        )
+        self.assertEqual(
+            self.lookup_ids(self.lookup([condition])),
+            {str(active.external_id), str(inactive.external_id)},
+        )
+
+    def test_lookup_returns_empty_results_when_nothing_matches(self):
+        self.link(self.create_issue(), self.create_condition())
+        response = self.lookup([self.create_condition()])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, {"results": []})
+
+    def test_lookup_rejects_invalid_requests(self):
+        valid = {
+            "encounter": str(self.encounter.external_id),
+            "resource_type": "condition",
+            "resource_ids": [str(uuid4())],
+        }
+        invalid_requests = {
+            "missing encounter": {**valid, "encounter": None},
+            "invalid encounter": {**valid, "encounter": "invalid"},
+            "missing type": {
+                key: value for key, value in valid.items() if key != "resource_type"
+            },
+            "unsupported type": {**valid, "resource_type": "medication_dispense"},
+            "missing ids": {
+                key: value for key, value in valid.items() if key != "resource_ids"
+            },
+            "empty ids": {**valid, "resource_ids": []},
+            "too many ids": {
+                **valid,
+                "resource_ids": [str(uuid4()) for _ in range(101)],
+            },
+            "invalid id": {**valid, "resource_ids": ["invalid"]},
+            "unknown field": {**valid, "patient": str(self.patient.external_id)},
+        }
+        for name, payload in invalid_requests.items():
+            with self.subTest(name):
+                response = self.client.post(self.lookup_url(), payload, format="json")
+                self.assertEqual(response.status_code, 400, response.data)
+        response = self.client.post(
+            self.lookup_url(),
+            {**valid, "resource_ids": [str(uuid4()) for _ in range(100)]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_lookup_requires_an_encounter_of_the_patient(self):
+        condition = self.create_condition()
+        other_patient = self.create_patient()
+        # The user can read this encounter; it just belongs to someone else.
+        other_encounter = self.create_other_encounter(patient=other_patient)
+        self.link(
+            self.create_issue(patient=other_patient, encounter=other_encounter),
+            condition,
+        )
+        response = self.lookup([condition], encounter=other_encounter)
+        self.assertEqual(response.status_code, 404, response.data)
+        response = self.client.post(
+            self.lookup_url(patient=other_patient),
+            {
+                "encounter": str(self.encounter.external_id),
+                "resource_type": "condition",
+                "resource_ids": [str(condition.external_id)],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404, response.data)
+
+    def test_lookup_requires_read_access_on_the_encounter(self):
+        condition = self.create_condition()
+        unrelated_organization = self.create_facility_organization(
+            facility=self.facility
+        )
+        unreadable = self.create_other_encounter(organization=unrelated_organization)
+        self.link(self.create_issue(encounter=unreadable), condition)
+        response = self.lookup([condition], encounter=unreadable)
+        self.assertEqual(response.status_code, 403, response.data)
+
+        self.link(self.create_issue(), condition)
+        write_only = self.create_user()
+        self.grant(WRITE, *CLINICAL_READ, user=write_only)
+        self.grant_patient_user(READ, user=write_only)
+        for user in (self.outsider, write_only):
+            with self.subTest(user=user.username):
+                self.client.force_authenticate(user=user)
+                response = self.lookup([condition])
+                self.assertEqual(response.status_code, 403, response.data)
+
+    def test_lookup_query_count_does_not_grow_with_matching_issues(self):
+        condition = self.create_condition()
+
+        def add_issue():
+            issue = self.create_issue()
+            self.link(issue, condition)
+            self.link(issue, self.create_condition())
+            DetectedIssueMitigation.objects.create(
+                detected_issue=issue,
+                note="Review medication",
+                created_by=self.user,
+                updated_by=self.user,
+            )
+
+        add_issue()
+        # Warm the user cache used to render audit users.
+        self.assertEqual(len(self.lookup([condition]).data["results"]), 1)
+        with CaptureQueriesContext(connection) as single:
+            self.assertEqual(len(self.lookup([condition]).data["results"]), 1)
+        for _ in range(3):
+            add_issue()
+        with CaptureQueriesContext(connection) as several:
+            self.assertEqual(len(self.lookup([condition]).data["results"]), 4)
+        self.assertEqual(len(several), len(single))
+
     def test_issue_cannot_be_accessed_through_another_patient(self):
         issue = self.create_issue()
         other_patient = self.create_patient()
@@ -1260,48 +1520,6 @@ class DetectedIssueAPITestCase(CareAPITestBase):
         )
         response = self.attach(issue, another_file, resource_type="file_upload")
         self.assertEqual(response.status_code, 400, response.data)
-
-    def test_appointment_of_the_patient_is_accepted_with_or_without_encounter(self):
-        issue = self.create_issue()
-        resource = baker.make(
-            SchedulableResource,
-            facility=self.facility,
-            resource_type="practitioner",
-            user=self.user,
-        )
-        schedule = baker.make(Schedule, resource=resource)
-        availability = baker.make(Availability, schedule=schedule)
-        slot = baker.make(TokenSlot, resource=resource, availability=availability)
-        self.grant(SchedulePermissions.can_list_booking.name)
-        with_encounter = baker.make(
-            TokenBooking,
-            token_slot=slot,
-            patient=self.patient,
-            associated_encounter=self.encounter,
-            status="booked",
-        )
-        without_encounter = baker.make(
-            TokenBooking,
-            token_slot=slot,
-            patient=self.patient,
-            associated_encounter=None,
-            status="booked",
-        )
-        for appointment in (with_encounter, without_encounter):
-            with self.subTest(encounter=appointment.associated_encounter_id):
-                response = self.attach(issue, appointment, resource_type="appointment")
-                self.assertEqual(response.status_code, 200, response.data)
-        other_patient_appointment = baker.make(
-            TokenBooking,
-            token_slot=slot,
-            patient=self.create_patient(),
-            status="booked",
-        )
-        response = self.attach(
-            issue, other_patient_appointment, resource_type="appointment"
-        )
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(issue.resources.count(), 2)
 
     # Mitigations
 

@@ -14,10 +14,10 @@ from care.emr.resources.base import EMRResource, model_from_cache
 from care.emr.resources.detected_issue.constants import (
     DetectedIssueCategoryOptions,
     DetectedIssueMitigationStatusOptions,
+    DetectedIssueResourceType,
     DetectedIssueSeverityOptions,
     DetectedIssueStatusOptions,
 )
-from care.emr.resources.referral.spec import ReferralResourceType
 from care.emr.resources.user.spec import UserSpec
 from care.utils.shortcuts import get_object_or_404
 
@@ -64,7 +64,7 @@ class DetectedIssueMitigationReadSpec(EMRResource):
 class DetectedIssueResourceCreateSpec(EMRResource):
     __model__ = DetectedIssueResource
 
-    resource_type: ReferralResourceType
+    resource_type: DetectedIssueResourceType
     resource_id: UUID4
     metadata: dict = Field(default_factory=dict)
 
@@ -147,5 +147,17 @@ class DetectedIssueRetrieveSpec(DetectedIssueListSpec):
 
 
 class DetectedIssueResolvedResourceSpec(BaseModel):
-    resource_type: ReferralResourceType
+    resource_type: DetectedIssueResourceType
     resource: dict
+
+
+class DetectedIssueResourceLookupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    encounter: UUID4
+    resource_type: DetectedIssueResourceType
+    resource_ids: list[UUID4] = Field(min_length=1, max_length=100)
+
+
+class DetectedIssueResourceLookupResponse(BaseModel):
+    results: list[DetectedIssueRetrieveSpec]

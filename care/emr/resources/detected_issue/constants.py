@@ -105,3 +105,16 @@ class DetectedIssueCategoryOptions(str, Enum):
     PATPREFALT = "PATPREFALT"  # violates stated preferences, alternate available
     CAREGAP = "CAREGAP"  # Caregap
     CODINGGAP = "CODINGGAP"  # Codinggap
+
+
+class DetectedIssueResourceType(str, Enum):
+    diagnostic_report = "diagnostic_report"
+    observation = "observation"
+    condition = "condition"
+    allergy_intolerance = "allergy_intolerance"
+    service_request = "service_request"
+    specimen = "specimen"
+    questionnaire_response = "questionnaire_response"
+    file_upload = "file_upload"
+    immunization = "immunization"
+    medication_request = "medication_request"

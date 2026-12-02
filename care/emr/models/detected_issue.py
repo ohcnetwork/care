@@ -36,8 +36,11 @@ class DetectedIssueResource(EMRBaseModel):
 
     class Meta:
         constraints = [
+            # Resource columns lead so this index also serves the by_resources lookup
+            # (issues referencing given resources) as an index-only scan; lookups by
+            # detected_issue use the foreign key's own index.
             models.UniqueConstraint(
-                fields=["detected_issue", "resource_type", "resource_id"],
+                fields=["resource_type", "resource_id", "detected_issue"],
                 condition=models.Q(deleted=False),
                 name="unique_detected_issue_resource",
             )
