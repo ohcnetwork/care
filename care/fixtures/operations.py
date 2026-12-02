@@ -7,32 +7,15 @@ from care.emr.models.charge_item_definition import ChargeItemDefinition
 from care.emr.models.inventory_item import InventoryItem
 from care.emr.models.product import Product
 from care.emr.models.product_knowledge import ProductKnowledge
+from care.emr.models.resource_category import ResourceCategory
+from care.emr.models.scheduling.booking import TokenBooking
 from care.emr.models.scheduling.schedule import Schedule
 from care.emr.models.supply_delivery import DeliveryOrder
 from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
     sync_inventory_item,
 )
-from care.fixtures.constants import INVENTORY_ITEMS, build_price_components
-
-CATALOG = (
-    ("ors", "Oral rehydration salts sachet", "medication", "{sachet}", "sachet", 12),
-    ("paracetamol", "Paracetamol 500 mg tablet", "medication", "{tbl}", "tablet", 2),
-    ("saline", "Saline nasal spray", "medication", "{bottle}", "bottle", 38),
-    ("adhesive", "Hypoallergenic adhesive tape", "consumable", "{roll}", "roll", 28),
-    ("dressings", "Sterile gauze dressing pack", "consumable", "{pack}", "pack", 14),
-    ("gloves", "Examination gloves, medium", "consumable", "{pair}", "pair", 8),
-    ("sample-cup", "Sterile specimen container", "consumable", "{each}", "each", 6),
-    (
-        "nutrition",
-        "Nutrition supplement sachet",
-        "nutritional_product",
-        "{sachet}",
-        "sachet",
-        32,
-    ),
-    ("amoxicillin", "Amoxicillin", "medication", "{tbl}", "tablet", 30),
-    ("ibuprofen", "Ibuprofen", "medication", "{tbl}", "tablet", 18),
-)
+from care.fixtures.base import slugify
+from care.fixtures.constants import INVENTORY_ITEMS
 
 
 def _care_team_member(doctor):
@@ -44,6 +27,13 @@ def _care_team_member(doctor):
             "display": "Medical practitioner",
         },
     }
+
+
+STOCK_APPOINTMENT_NOTES = (
+    "Review the home blood pressure record with the General Medicine team.",
+    "Follow-up for wrist movement and return to daily activities.",
+    "Review recent laboratory results and ongoing fatigue.",
+)
 
 
 def load_clinic_sessions(base, fi):
@@ -73,6 +63,15 @@ def load_clinic_sessions(base, fi):
             charge_item_definition=tariffs[0],
             care_team=[_care_team_member(doctor)],
         )
+        # Replace the old three placeholder notes only on their original bookings.
+        for number, ((patient, _), note) in enumerate(
+            zip(base.anchors["visits"], STOCK_APPOINTMENT_NOTES, strict=False), start=1
+        ):
+            TokenBooking.objects.filter(
+                patient=patient,
+                token_slot__availability__schedule__in=original,
+                note=f"Auto-booked fixture appointment {number}",
+            ).update(note=note)
     category = base.put(
         "emr.TokenCategory",
         f"token-routine-{fi}",
@@ -183,7 +182,7 @@ def load_clinic_sessions(base, fi):
                     patient=base.patients[i],
                     booked_by=doctor,
                     status=status,
-                    note="Scheduled outpatient review.",
+                    note=base.conditions[i].note,
                     token=None,
                     associated_encounter=None,
                 )
@@ -216,131 +215,184 @@ def load_clinic_sessions(base, fi):
                         )
 
 
+def _opening_lots(base):
+    """Identify the old four rows through their facility, public slugs and recorded lot."""
+    primary = base.anchors["facilities"][0]
+    opening = {}
+    for item in INVENTORY_ITEMS:
+        if not item.get("stock_quantity"):
+            continue
+        charge_slug = ChargeItemDefinition.calculate_slug_from_facility(
+            primary.external_id, slugify(item["charge_item_definition"]["title"])
+        )
+        knowledge_slug = ProductKnowledge.calculate_slug_from_instance(
+            item["product_knowledge"]["slug_value"]
+        )
+        matches = Product.objects.select_related(
+            "product_knowledge", "charge_item_definition"
+        ).filter(
+            facility=primary,
+            batch__lot_number=item["product_extras"]["batch"]["lot_number"],
+            charge_item_definition__facility=primary,
+            charge_item_definition__slug=charge_slug,
+            product_knowledge__facility__isnull=True,
+            product_knowledge__slug=knowledge_slug,
+        )
+        if matches.exists():
+            opening[item["key"]] = matches.get()
+    return opening
+
+
+def _category(base, facility, title, resource):
+    slug = ResourceCategory.calculate_slug_from_facility(
+        facility.external_id, slugify(f"{title}-{resource}")
+    )
+    category, _ = ResourceCategory.objects.get_or_create(
+        facility=facility,
+        resource_type=resource,
+        slug=slug,
+        defaults={
+            "title": title,
+            "resource_sub_type": "other",
+            "created_by": base.staff[0],
+        },
+    )
+    return category
+
+
+def _update_opening(record, fields):
+    for field, value in fields.items():
+        setattr(record, field, value)
+    update_fields = list(fields)
+    if isinstance(record, ProductKnowledge):
+        update_fields.append("names_cache")
+    record.save(update_fields=update_fields)
+
+
 def _catalogue(base, fi, tag_configs):
     facility = base.facilities[fi]
-    stock_templates = {
-        item["product_knowledge"]["name"].lower(): item for item in INVENTORY_ITEMS
+    opening = _opening_lots(base)
+    categories = {
+        (title, resource): _category(base, facility, title, resource)
+        for title in {item["category"] for item in INVENTORY_ITEMS}
+        for resource in ("product_knowledge", "charge_item_definition")
     }
-    for j, (slug, name, kind, code, unit, price) in enumerate(CATALOG):
-        stock_template = stock_templates.get(slug)
-        title = (
-            stock_template["charge_item_definition"]["title"]
-            if stock_template
-            else name
-        )
-        definition = (
-            ChargeItemDefinition.objects.filter(facility=facility, title=title)
-            .order_by("pk")
-            .first()
-        )
-        if definition is None:
-            components = (
-                stock_template["charge_item_definition"]["price_components"]
-                if stock_template
-                else build_price_components(price)
+    for item in INVENTORY_ITEMS:
+        key = item["key"]
+        original = opening.get(key)
+        product_data = item["product_knowledge"].copy()
+        product_data.pop("slug_value")
+        charge_data = {
+            **item["charge_item_definition"],
+            "category": categories[item["category"], "charge_item_definition"],
+        }
+        if original:
+            knowledge = original.product_knowledge
+            if fi == 0:
+                _update_opening(knowledge, product_data)
+        else:
+            knowledge = base.put(
+                "emr.ProductKnowledge",
+                f"product-knowledge-{fi}-{key}",
+                facility=facility,
+                slug=ProductKnowledge.calculate_slug_from_facility(
+                    facility.external_id, f"demo-{key}"
+                ),
+                status="active",
+                category=categories[item["category"], "product_knowledge"],
+                tags=[tag.pk for tag in tag_configs]
+                if product_data["product_type"] == "medication"
+                else [tag_configs[0].pk],
+                **product_data,
             )
+        if original and fi == 0:
+            definition = original.charge_item_definition
+            _update_opening(definition, charge_data)
+        else:
             definition = base.put(
                 "emr.ChargeItemDefinition",
-                f"stock-price-{fi}-{slug}",
+                f"stock-price-{fi}-{key}",
                 facility=facility,
-                slug=f"f-{facility.external_id}-demo-stock-{slug}",
-                title=title,
+                slug=ChargeItemDefinition.calculate_slug_from_facility(
+                    facility.external_id, f"demo-stock-{key}"
+                ),
                 status="active",
-                price_components=components,
+                **charge_data,
             )
-        # Stock knowledge for the original catalogue is instance-wide; several
-        # facilities can price and receive those same products independently.
-        shared = None
-        if stock_template:
-            shared = (
-                ProductKnowledge.objects.filter(
-                    facility__isnull=True,
-                    name=stock_template["product_knowledge"]["name"],
-                )
-                .order_by("pk")
-                .first()
-            )
-        knowledge = shared or base.put(
-            "emr.ProductKnowledge",
-            f"product-knowledge-{fi}-{slug}",
-            facility=facility,
-            slug=f"f-{facility.external_id}-demo-{slug}",
-            alternate_identifier=f"DEMO-{fi + 1}-{j + 101}",
-            status="active",
-            product_type=kind,
-            name=name,
-            names=[{"name_type": "alias", "name": slug.replace("-", " ")}],
-            definitional=None,
-            code=None,
-            base_unit={
-                "system": "http://unitsofmeasure.org",
-                "code": code,
-                "display": unit,
-            },
-            tags=[tag_configs[0].pk, tag_configs[1].pk]
-            if kind == "medication"
-            else [tag_configs[0].pk],
+        yield item, knowledge, definition, original if fi == 0 else None
+
+
+def _stock_suppliers(base, fi):
+    # Only adopt suppliers already attached to the original fixture's opening orders.
+    receipts = (
+        DeliveryOrder.objects.filter(
+            destination=base.anchors["locations"]["Pharmacy"],
+            supplier__isnull=False,
+            name__startswith="Initial Stock Delivery",
         )
-        yield j, slug, name, kind, price, stock_template, knowledge, definition
-
-
-def _dispense_visits(base, fi, catalog):
-    facility = base.facilities[fi]
-    pharmacy = base.locations[fi][3]
-    site_visits = (
-        i
-        for i, encounter in enumerate(base.encounters)
-        if encounter.facility_id == facility.pk
+        .select_related("supplier")
+        .order_by("pk")
     )
-    for n, i in enumerate(site_visits):
-        if n % 2:
-            continue
-        status = ("completed", "in_progress", "draft")[n // 2 % 3]
-        order = base.put(
-            "emr.DispenseOrder",
-            f"dispense-order-{i}",
-            name=f"Pharmacy collection · {base.patients[i].name}",
-            status=status,
-            location=pharmacy,
-            facility=facility,
-            patient=base.patients[i],
-            alternate_identifier=f"DEMO-RX-{i + 1001}",
+    suppliers = list({o.supplier_id: o.supplier for o in receipts}.values())
+    if fi or not suppliers:
+        suppliers.append(
+            base.put(
+                "emr.Organization",
+                f"supplier-{fi}",
+                name=(
+                    "Cedarline Supplies",
+                    "Riverbend Distribution",
+                    "Linden Medical Supply",
+                )[fi],
+                description="Licensed distributor of pharmacy and ward stock for the district.",
+                org_type="product_supplier",
+            )
         )
-        # Use a current collection window after the opening receipts and transfers.
-        at = (
-            base.at - timedelta(days=1 + n % 8)
-            if status == "completed"
-            else base.at - timedelta(minutes=n + 10)
-        )
-        visit_start = datetime.fromisoformat(base.encounters[i].period["start"])
-        at = max(at, visit_start + timedelta(minutes=26))
-        base.stamp(order, at)
-        medication = catalog[n // 2 % 3]
-        quantity = 1 + n % 3
-        dispense = base.put(
-            "emr.MedicationDispense",
-            f"dispense-{i}",
-            status={
-                "completed": "completed",
-                "in_progress": "in_progress",
-                "draft": "preparation",
-            }[status],
-            category="outpatient",
-            when_prepared=at,
-            when_handed_over=at + timedelta(minutes=10)
-            if status == "completed"
-            else None,
-            encounter=base.encounters[i],
-            patient=base.patients[i],
-            location=pharmacy,
-            item=medication,
-            order=order,
-            quantity=quantity,
-            dosage_instruction=[],
-            substitution=None,
-            note="Synthetic outpatient collection.",
-        )
-        base.stamp(dispense, at)
+    return suppliers
+
+
+def _stock_product(base, fi, item, lot, knowledge, definition, opening, expiry):
+    # Each lot keeps its external ID and printed batch number on upgrade.
+    facility = base.facilities[fi]
+    values = item["product_extras"]
+    fields = {
+        "standard_pack_size": values["standard_pack_size"],
+        "purchase_price": Decimal(values["purchase_price"]),
+        "product_type": knowledge.product_type,
+        "expiration_date": expiry,
+    }
+    if opening and lot == 0:
+        _update_opening(opening, fields)
+        return opening
+    return base.put(
+        "emr.Product",
+        f"product-{fi}-{item['key']}-{lot}",
+        facility=facility,
+        status="active",
+        product_knowledge=knowledge,
+        charge_item_definition=definition,
+        initial_fields={
+            "batch": {
+                "lot_number": f"{knowledge.alternate_identifier}-{fi + 1}{lot + 1}-{base.at.year % 100:02d}"
+            }
+        },
+        **fields,
+    )
+
+
+def _transfer_packs(slug, unit, pack_size, visits, chronic_reviews):
+    # Tablets/capsules move in strips. Bottles, inhalers and ward supplies
+    # turn over in smaller volumes; every transfer is a whole outer pack.
+    if slug in {"amlodipine", "metformin"}:
+        # A 30-tablet refill can be dispensed both at the current review
+        # and on its historical visit; some charts carry both medicines.
+        demand = chronic_reviews * 60
+    elif unit in {"{tbl}", "{capsule}"}:
+        demand = visits * 18
+    else:
+        demand = visits * 2
+    minimum = max(3 * pack_size, demand + pack_size)
+    return (minimum + pack_size - 1) // pack_size
 
 
 def load_stock_movements(base, fi):
@@ -359,60 +411,43 @@ def load_stock_movements(base, fi):
                 category=category,
             )
         )
-    supplier = (
-        DeliveryOrder.objects.filter(destination=pharmacy, supplier__isnull=False)
-        .select_related("supplier")
-        .order_by("pk")
-        .first()
+    suppliers = _stock_suppliers(base, fi)
+    site_visits = [
+        (encounter, condition)
+        for encounter, condition in zip(base.encounters, base.conditions, strict=True)
+        if encounter.facility_id == facility.pk
+    ]
+    starts = [
+        base.at,
+        *(datetime.fromisoformat(enc.period["start"]) for enc, _ in site_visits),
+    ]
+    # Historical stock visits retain their real dates even when a different demo
+    # day is requested. Their generated follow-ups can reach another month back.
+    first_receipt = min(base.at - timedelta(days=160), min(starts) - timedelta(days=60))
+    last_visit = max(starts)
+    chronic_reviews = sum(
+        condition.code["code"] in {"38341003", "44054006"}
+        for _, condition in site_visits
     )
-    supplier = (
-        supplier.supplier
-        if supplier
-        else base.put(
-            "emr.Organization",
-            f"supplier-{fi}",
-            name=(
-                "Cedarline Supplies",
-                "Riverbend Distribution",
-                "Linden Medical Supply",
-            )[fi],
-            description="Fictional distributor for the synthetic demo campus.",
-            org_type="product_supplier",
-        )
-    )
-    catalog = []
-    inventories = []
-    for j, slug, name, kind, price, stock_template, knowledge, definition in _catalogue(
-        base, fi, tag_configs
+    if not hasattr(base, "pharmacy_stock"):
+        base.pharmacy_stock = {}
+    base.pharmacy_stock[fi] = {}
+    for j, (item, knowledge, definition, opening) in enumerate(
+        _catalogue(base, fi, tag_configs)
     ):
-        preferred = None
+        slug = item["key"]
+        name = knowledge.name
         for lot in range(2):
             key = f"{fi}-{slug}-{lot}"
-            original = None
-            if fi == 0 and stock_template and lot == 0:
-                original = (
-                    Product.objects.filter(
-                        facility=facility,
-                        product_knowledge=knowledge,
-                        batch__lot_number=stock_template["product_extras"]["batch"][
-                            "lot_number"
-                        ],
-                    )
-                    .order_by("pk")
-                    .first()
-                )
-            product = original or base.put(
-                "emr.Product",
-                f"product-{key}",
-                facility=facility,
-                status="active",
-                product_type=kind,
-                product_knowledge=knowledge,
-                charge_item_definition=definition,
-                batch={"lot_number": f"DEMO-{fi + 1}{j + 1:02d}-{lot + 1:02d}"},
-                expiration_date=base.at + timedelta(days=65 + lot * 180 + j * 9),
-                standard_pack_size=10,
-                purchase_price=Decimal(price),
+            product = _stock_product(
+                base,
+                fi,
+                item,
+                lot,
+                knowledge,
+                definition,
+                opening,
+                last_visit + timedelta(days=65 + lot * 180 + j * 6),
             )
             store_item = InventoryItem.objects.filter(
                 location=stores, product=product
@@ -432,23 +467,33 @@ def load_stock_movements(base, fi):
                 product=product,
                 status="active",
             )
-            inventories.extend((store_item, pharmacy_item))
             if lot == 0:
-                preferred = pharmacy_item
-            pack_size = product.standard_pack_size or 1
-            received = (180 + 20 * j) * (lot + 1)
-            received = ((received + pack_size - 1) // pack_size) * pack_size
-            transfer = 60 + j * 10 + (len(base.patients) // 144) * 20
+                base.pharmacy_stock[fi][slug] = pharmacy_item
+            pack_size = product.standard_pack_size
+            transfer_packs = _transfer_packs(
+                slug,
+                knowledge.base_unit["code"],
+                pack_size,
+                len(site_visits),
+                chronic_reviews,
+            )
+            transfer = transfer_packs * pack_size
+            received_packs = transfer_packs + 3 + (j + lot) % 5
+            received = received_packs * pack_size
+            supplier = suppliers[(j + lot) % len(suppliers)]
             receive_order = base.put(
                 "emr.DeliveryOrder",
                 f"receipt-{key}",
-                name=f"Inbound {slug} · lot {lot + 1}",
+                name=f"Goods receipt · {name} · {product.batch['lot_number']}",
+                note=f"{item['pack_label']}. Manufacturer: {item['manufacturer']}. Batch and expiry checked on receipt.",
                 status="completed",
                 supplier=supplier,
                 origin=None,
                 destination=stores,
             )
-            when = base.at - timedelta(days=35 - j - lot)
+            when = (
+                first_receipt if lot == 0 else base.at - timedelta(days=28)
+            ) + timedelta(days=j)
             base.stamp(receive_order, when)
             receipt = base.put(
                 "emr.SupplyDelivery",
@@ -460,9 +505,10 @@ def load_stock_movements(base, fi):
                 supplied_item_condition="normal",
                 delivery_type="product",
                 supplied_item_quantity=received,
-                supplied_item_pack_quantity=received // pack_size,
+                supplied_item_pack_quantity=received_packs,
                 supplied_item_pack_size=pack_size,
-                total_purchase_price=received * price,
+                # The purchase price is per base unit and TPR is per pack in CARE.
+                total_purchase_price=product.purchase_price * pack_size,
             )
             base.stamp(receipt, when + timedelta(minutes=20))
             in_transit = lot == 1 and j % 3 == 0
@@ -473,7 +519,7 @@ def load_stock_movements(base, fi):
             request_order = base.put(
                 "emr.RequestOrder",
                 f"request-order-{key}",
-                name=f"Restock {name} · lot {lot + 1}",
+                name=f"Restock {name} · {product.batch['lot_number']}",
                 status=status,
                 origin=stores,
                 destination=pharmacy,
@@ -513,26 +559,30 @@ def load_stock_movements(base, fi):
                 delivery_type="product",
                 supplied_item_condition="normal",
                 supplied_item_quantity=transfer,
-                supplied_item_pack_quantity=None,
-                supplied_item_pack_size=None,
+                supplied_item_pack_quantity=transfer_packs,
+                supplied_item_pack_size=pack_size,
             )
             base.stamp(line, requested_at + timedelta(hours=1))
-        catalog.append(preferred)
-    _dispense_visits(base, fi, catalog)
-    for item in inventories:
-        sync_inventory_item(inventory_item=item)
-        if item.net_content < 0:
-            msg = f"Insufficient synthetic inventory for {item.product.batch['lot_number']}"
-            raise ValueError(msg)
+            sync_inventory_item(inventory_item=store_item)
+            sync_inventory_item(inventory_item=pharmacy_item)
+
+
+def medication_for_facility(facility, key):
+    """Return the medicine definition carried by this facility's priced stock."""
+    item = next(item for item in INVENTORY_ITEMS if item["key"] == key)
+    return (
+        Product.objects.filter(
+            facility=facility,
+            product_knowledge__alternate_identifier=item["product_knowledge"][
+                "alternate_identifier"
+            ],
+            charge_item_definition__facility=facility,
+        )
+        .select_related("product_knowledge")
+        .earliest("pk")
+        .product_knowledge
+    )
 
 
 def paracetamol_for_facility(facility):
-    """Resolve the same medicine that has priced lots in this facility."""
-    return (
-        Product.objects.filter(
-            facility=facility, charge_item_definition__title="Paracetamol 500mg Tablet"
-        )
-        .select_related("product_knowledge")
-        .order_by("pk")[0]
-        .product_knowledge
-    )
+    return medication_for_facility(facility, "paracetamol")

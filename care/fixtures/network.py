@@ -2,7 +2,18 @@
 
 from django.conf import settings
 
-from care.emr.models.organization import FacilityOrganizationUser
+from care.emr.models.device import Device
+from care.emr.models.organization import FacilityOrganizationUser, Organization
+from care.fixtures.profiles import (
+    DEPARTMENT_PROFILES,
+    EQUIPMENT,
+    ERNAKULAM,
+    FAMILY_CLINIC,
+    KERALA,
+    PRIMARY_SITE,
+    REFERRAL_SITE,
+    ROOM_PROFILES,
+)
 from care.security.models import RoleModel
 
 DEPARTMENTS = (
@@ -27,21 +38,87 @@ STAFF_ROLES = (
     "Volunteer",
     "Facility Admin",
 )
-FIRST_NAMES = (
-    "Sana",
-    "Dev",
-    "Rina",
-    "Arun",
-    "Veena",
-    "Jay",
-    "Ira",
-    "Rahul",
-    "Rekha",
-    "Neil",
-    "Pia",
-    "Kiran",
+# Specialist-site and community-clinic rosters follow STAFF_ROLES in order.
+SATELLITE_STAFF = (
+    ("Nikhil", "Menon", "male"),
+    ("Saira", "Yusuf", "female"),
+    ("Anoop", "Sivan", "male"),
+    ("Veena", "Mathew", "female"),
+    ("Riya", "Das", "female"),
+    ("Arvind", "Rao", "male"),
+    ("Meera", "Nair", "female"),
+    ("Manoj", "Paul", "male"),
+    ("Fahima", "Ali", "female"),
+    ("Dev", "Sadanandan", "male"),
+    ("Neethu", "Ravi", "female"),
+    ("Hari", "Soman", "male"),
 )
-LAST_NAMES = ("Pillai", "Menon", "Sen", "Rao", "Shah", "Nair", "Dutta", "Sethi", "Paul")
+
+
+def fill_missing(record, values):
+    changes = {
+        key: value
+        for key, value in values.items()
+        if value and not getattr(record, key)
+    }
+    if changes:
+        for key, value in changes.items():
+            setattr(record, key, value)
+        record.save(update_fields=list(changes))
+
+
+def enrich_stock_foundation(base):
+    primary, secondary = base.anchors["facilities"]
+    for facility, profile in zip(
+        (primary, secondary), (PRIMARY_SITE, REFERRAL_SITE), strict=True
+    ):
+        fill_missing(facility, {"description": profile["description"]})
+    geo = base.anchors["geo"]
+    if geo.name == "Kerala":
+        fill_missing(geo, {"metadata": KERALA})
+        district = Organization.objects.filter(
+            parent=geo,
+            name="Ernakulam",
+            org_type="govt",
+            created_by=base.user,
+            created_date__range=(geo.created_date, primary.created_date),
+        ).first()
+        if district:
+            fill_missing(district, {"metadata": ERNAKULAM})
+    for name, department in base.anchors["departments"].items():
+        if department.name == name:
+            fill_missing(department, {"description": DEPARTMENT_PROFILES[name]})
+    for name, room in base.anchors["locations"].items():
+        if room.name == name:
+            fill_missing(room, {"description": ROOM_PROFILES[name]})
+
+    # An original bootstrap created these five numbered devices between the two
+    # facilities, with generated DEV- identifiers and blank detailed asset fields.
+    # Keep the original identifier and any locally edited equipment profile.
+    numbered_assets = {
+        f"Device {index}": row for index, row in enumerate(EQUIPMENT, start=1)
+    }
+    originals = Device.objects.filter(
+        facility=primary,
+        created_by=base.user,
+        registered_name__in=numbered_assets,
+        created_date__range=(primary.created_date, secondary.created_date),
+        identifier__regex=r"^DEV-[0-9]{4}$",
+    )
+    for device in originals:
+        if any(
+            (
+                device.user_friendly_name,
+                device.serial_number,
+                device.manufacturer,
+                device.model_number,
+            )
+        ):
+            continue
+        label, bedside_name, _ = numbered_assets[device.registered_name]
+        device.registered_name = label
+        device.user_friendly_name = bedside_name
+        device.save(update_fields=["registered_name", "user_friendly_name"])
 
 
 def site_for_encounter(base, encounter):
@@ -82,43 +159,45 @@ def load_staff(base):
             if site == 0:
                 user = base.anchors["users"][role_name]
                 # Fill missing fixture profile details without replacing edits or changing the login.
-                changes = {
-                    field: value
-                    for field, value in profile.items()
-                    if value and not getattr(user, field)
-                }
-                for field, value in changes.items():
-                    setattr(user, field, value)
-                if changes:
-                    user.save(update_fields=list(changes))
+                fill_missing(user, profile)
             else:
                 username = f"care-fixture-staff-{index:02}"
-                user = base.put(
+                first_name, last_name, gender = SATELLITE_STAFF[
+                    (site - 1) * len(STAFF_ROLES) + offset
+                ]
+                user, created = base.put_with_status(
                     "users.User",
                     f"staff-{index}",
-                    username=username,
-                    first_name=FIRST_NAMES[(index - 1) % len(FIRST_NAMES)],
-                    last_name=LAST_NAMES[index % len(LAST_NAMES)],
-                    email=f"{username}@example.invalid",
-                    is_active=True,
-                    gender="female" if index % 2 == 0 else "male",
-                    **profile,
+                    initial_fields={
+                        "username": username,
+                        "first_name": first_name,
+                        "last_name": last_name,
+                        "email": f"{username}@example.invalid",
+                        "is_active": True,
+                        "gender": gender,
+                        "prefix": "Dr" if role_name == "Doctor" else "",
+                        **profile,
+                    },
                 )
-                if user.has_usable_password():
+                if created:
                     user.set_unusable_password()
                     user.save(update_fields=["password"])
+                else:
+                    fill_missing(user, profile)
             base.staff.append(user)
-    service = base.put(
+    service, created = base.put_with_status(
         "users.User",
         "staff-19",
-        username="care-fixture-integration",
-        first_name="Demo",
-        last_name="Integration",
-        is_service_account=True,
-        is_active=True,
-        email="integration@example.invalid",
+        initial_fields={
+            "username": "care-fixture-integration",
+            "first_name": "Laboratory",
+            "last_name": "Results Interface",
+            "is_service_account": True,
+            "is_active": True,
+            "email": "integration@example.invalid",
+        },
     )
-    if service.has_usable_password():
+    if created:
         service.set_unusable_password()
         service.save(update_fields=["password"])
     base.staff.append(service)
@@ -135,12 +214,12 @@ def load_site_rooms(base, site, facility):
         "operational_status": "O",
         "system_availability_status": "available",
         "form": "ro",
-        "description": "",
     }
     building = base.put(
         "emr.FacilityLocation",
         f"building-{site}",
         **(room_fields | {"name": "Main Building", "form": "bu"}),
+        initial_fields={"description": ROOM_PROFILES["Main Building"]},
     )
     teams, rooms = [], []
     for index, (department, room_name) in enumerate(
@@ -155,6 +234,7 @@ def load_site_rooms(base, site, facility):
                 name=department,
                 parent=facility.default_internal_organization,
                 org_type="dept",
+                initial_fields={"description": DEPARTMENT_PROFILES[department]},
             )
         anchor_name = "Bio-Chemistry Lab" if department == "Laboratory" else room_name
         room = known_rooms.get(anchor_name)
@@ -167,6 +247,7 @@ def load_site_rooms(base, site, facility):
                 f"location-{site}-{index}",
                 **room_fields,
                 name=room_name,
+                initial_fields={"description": ROOM_PROFILES[room_name]},
                 parent=building,
                 inventory_usage=usage,
             )
@@ -195,8 +276,8 @@ def load_site_rooms(base, site, facility):
             parent=ward,
             form="bd",
             mode="instance",
-            description="",
             initial_fields={
+                "description": f"Short-stay observation space {i + 1} for monitored reviews.",
                 "status": "active",
                 "operational_status": "U",
                 "system_availability_status": "available",
@@ -227,25 +308,39 @@ def load_site_rooms(base, site, facility):
 
 def seed_network(base):
     base.new_admission_beds = set()
+    enrich_stock_foundation(base)
     base.geo = base.anchors["geo"]
     base.facilities.extend(base.anchors["facilities"])
-    base.facilities.append(
-        base.put(
-            "facility.Facility",
-            "facility-2",
-            name="Harborview Family Clinic",
-            facility_type=802,
-            geo_organization=base.geo,
-            is_public=True,
-            verified=True,
-            is_active=True,
-            address=f"20 Garden Road, {base.geo.name}",
-            pincode=682002,
-            created_by=base.user,
-            description="Family medicine and community follow-up",
-            features=[3],
-        )
+    clinic = base.put(
+        "facility.Facility",
+        "facility-2",
+        initial_fields={
+            "name": "Harborview Family Clinic",
+            "facility_type": 802,
+            "geo_organization": base.geo,
+            "is_public": True,
+            "verified": True,
+            "is_active": True,
+            "created_by": base.user,
+            **FAMILY_CLINIC,
+            "features": [3],
+        },
     )
+    # Earlier fixtures stored this exact generated address and clinic description.
+    if (
+        clinic.address == f"20 Garden Road, {base.geo.name}"
+        and clinic.pincode == FAMILY_CLINIC["pincode"]
+    ):
+        clinic.address = FAMILY_CLINIC["address"]
+        clinic.save(update_fields=["address"])
+    if clinic.description == "Family medicine and community follow-up":
+        clinic.description = FAMILY_CLINIC["description"]
+        clinic.save(update_fields=["description"])
+    fill_missing(
+        clinic,
+        {field: FAMILY_CLINIC[field] for field in ("description", "phone_number")},
+    )
+    base.facilities.append(clinic)
     base.site_by_facility = {
         facility.pk: site for site, facility in enumerate(base.facilities)
     }

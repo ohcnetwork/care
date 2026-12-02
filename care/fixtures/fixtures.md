@@ -17,7 +17,7 @@ Sign in with the standard fixture accounts. A fresh installation creates the loc
 | Optional first-run setting | Effect |
 | --- | --- |
 | `CARE_DEMO_PATIENTS` | Number of patients across all three facilities, including the ten original fixture patients. Defaults to 144, with 24–600 supported. |
-| `CARE_DEMO_DATE` | Clinic day in `YYYY-MM-DD` format. Defaults to the local date in CARE’s configured timezone. |
+| `CARE_DEMO_DATE` | Clinic day in `YYYY-MM-DD` format, from 1983 through 9998 inclusive. Defaults to the local date in CARE’s configured timezone. |
 
 For example, to load a smaller cohort in a fresh development database:
 
@@ -33,12 +33,17 @@ To include downloadable synthetic PDFs, configure local MinIO or LocalStack pati
 
 ### Walk through the seeded records
 
+On a fresh load, **FACILITY WITH PATIENTS** is the community hospital in Kadavanthra. Its General Medicine team includes Dr Anjana Varma (`care-doctor`) and Nisha Joseph (`care-nurse`). **Latha Kurian** and **Suresh Balan** are the first two stock patients and each has an existing billing history. Previously seeded installations retain their original patient and staff names. **SECONDARY FACILITY** receives specialty referrals in Kakkanad, and **Harborview Family Clinic** provides community care in Mattancherry.
+
 | In CARE | What to open |
 | --- | --- |
-| Patient chart and referrals | Search for **Maya Nair** at **FACILITY WITH PATIENTS**. Open **Mobility and rehabilitation review** to read the referring note, linked diagnostic report and reply from **SECONDARY FACILITY**. |
+| Patient chart and referrals | Search for **Maya Nair**, identifier `CG-00001`, at the primary hospital. Open **Mobility and rehabilitation review** to read the referring note, linked diagnostic report and reply from the specialty team. |
+| Specimen and results | From Maya’s referral, open **Complete Blood Count (CBC) Panel**. Accession `LAB-1-0EC06834` links the specimen to the order. Compare the preliminary hemoglobin with the amended value of **13.7 g/dL** on the final report, then inspect the other four measurements. In the facility worklist, compare this with an order awaiting collection and a specimen marked unsatisfactory. |
+| Pharmacy | Open Maya’s prescription `DEMO-ORDER-0000`, then her completed collection `DEMO-RX-1001`. Both show the directions for paracetamol. The collection identifies the issuing location and lot. |
+| Product catalogue | At the primary pharmacy, look up **Amoxicillin 500 mg capsule**. Inspect its oral route, capsule unit and historical batch `AMX-2026-001`. The batch links to the original **Amoxicillin 500mg Capsule** charge definition. |
 | Questionnaires | In the facility’s questionnaire settings, open **Shift handover** to inspect its questions and revisions. |
 | Appointments | Choose the seeded clinic day and open **Outpatient clinic** or **Specialty review**. Compare the day’s appointments with future bookings. |
-| Billing | At the primary facility, open numbered invoices for the original patients. Follow a balanced invoice to its account and payment, then compare it with a draft or cancelled invoice. |
+| Billing | Open Maya’s account to see the laboratory charge linked to her ordered CBC. In the original stock accounts, compare a balanced invoice and its payment with a draft or cancelled invoice. |
 
 ## Fixture system
 

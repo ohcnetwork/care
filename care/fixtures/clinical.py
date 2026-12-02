@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta
 
 from care.emr.api.viewsets.referral import prepare_referral_questionnaire_response
 from care.emr.models.referral import ReferralAvailabilityQuestionnaire
-from care.fixtures.cohort import stable_id
+from care.fixtures.medications import load_medication_history
 from care.fixtures.network import site_for_encounter
 
 ACTIVE_CASES = range(18)
@@ -429,60 +429,6 @@ def seed_clinical(ctx):
             updated_by=clinician,
         )
         ctx.stamp(proc, start + timedelta(minutes=25))
-        active_request = active and i != 0
-        order = ctx.put(
-            "emr.ServiceRequest",
-            f"lab-{i}",
-            patient=patient,
-            encounter=encounter,
-            facility=facility,
-            category="laboratory",
-            status="active" if active_request else "completed",
-            intent="order",
-            priority="routine",
-            title="Hemoglobin",
-            code=coding(LOINC, "718-7", "Hemoglobin"),
-            locations=[locations[2].pk],
-            occurance=start + timedelta(minutes=23),
-            requester=clinician,
-            note="Outpatient baseline panel.",
-            created_by=clinician,
-            updated_by=clinician,
-        )
-        ctx.stamp(order, start + timedelta(minutes=23))
-        ctx.service_requests.append(order)
-        report = None
-        if not active_request:
-            report = ctx.put(
-                "emr.DiagnosticReport",
-                f"report-{i}",
-                patient=patient,
-                encounter=encounter,
-                facility=facility,
-                service_request=order,
-                status="final",
-                category=coding(
-                    "http://terminology.hl7.org/CodeSystem/v2-0074", "LAB", "Laboratory"
-                ),
-                code=coding(LOINC, "718-7", "Hemoglobin"),
-                conclusion="Result reviewed and available for follow-up.",
-                created_by=nurse,
-                updated_by=clinician,
-            )
-            ctx.stamp(report, start + timedelta(minutes=105))
-            observation(
-                ctx,
-                i,
-                "hb",
-                start + timedelta(minutes=65),
-                round(12.6 + (i % 20) / 10, 1),
-                "718-7",
-                "Hemoglobin",
-                ("g/dL", "g/dL"),
-                nurse,
-                report=report,
-            )
-        ctx.reports.append(report)
         severity = ("low", "moderate", "high")[i % 3]
         if severity != "high" or i % 7 == 2:  # noqa: PLR2004 -- retain one in seven high-severity examples.
             issue = ctx.put(
@@ -725,12 +671,6 @@ def seed_referrals(ctx):
 
 
 def seed_history_and_medicines(ctx):
-    from care.emr.models.medication_dispense import MedicationDispense
-    from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
-        sync_inventory_item,
-    )
-    from care.fixtures.operations import paracetamol_for_facility
-
     ctx.prior_encounters = {}
     for i, (patient, encounter) in enumerate(
         zip(ctx.patients, ctx.encounters, strict=True)
@@ -794,117 +734,5 @@ def seed_history_and_medicines(ctx):
                 updated_by=nurse,
             )
             ctx.stamp(prior_vital, earlier + timedelta(minutes=6))
-        dispense = (
-            MedicationDispense.objects.filter(
-                encounter=encounter,
-                external_id=stable_id("emr.MedicationDispense", f"dispense-{i}"),
-            )
-            .select_related("item__product__product_knowledge")
-            .first()
-        )
-        inpatient = encounter.encounter_class == "imp"
-        if not dispense and not inpatient:
-            continue
-        product = (
-            dispense.item.product.product_knowledge
-            if dispense
-            else paracetamol_for_facility(site)
-        )
-        at = start + timedelta(minutes=14)
-        if dispense and dispense.when_prepared < at:
-            # Store opening ledgers predate the show. Keep each dispense inside or after its originating visit.
-            ready = at + timedelta(minutes=12)
-            dispense.when_prepared = ready
-            dispense.when_handed_over = (
-                ready + timedelta(minutes=10)
-                if dispense.status == "completed"
-                else None
-            )
-            dispense.save(update_fields=["when_prepared", "when_handed_over"])
-            ctx.stamp(dispense, ready)
-            ctx.stamp(dispense.order, ready)
-        finished = bool(dispense and dispense.status == "completed")
-        status = "completed" if finished else "active"
-        rx = ctx.put(
-            "emr.MedicationRequestPrescription",
-            f"rx-{i}",
-            encounter=encounter,
-            patient=patient,
-            name="Visit medication order",
-            status=status,
-            prescribed_by=doctor,
-            alternate_identifier=f"DEMO-ORDER-{i:04}",
-            created_by=doctor,
-            updated_by=doctor,
-        )
-        ctx.stamp(rx, at)
-        request = ctx.put(
-            "emr.MedicationRequest",
-            f"med-{i}",
-            encounter=encounter,
-            patient=patient,
-            status=status,
-            intent="order",
-            category="inpatient" if inpatient else "outpatient",
-            priority="routine",
-            do_not_perform=False,
-            requested_product=product,
-            requester=doctor,
-            prescription=rx,
-            dosage_instruction=[],
-            authored_on=at,
-            dispense_status="complete" if finished else "incomplete",
-            created_by=doctor,
-            updated_by=doctor,
-        )
-        ctx.stamp(request, at)
-        if dispense:
-            dispense.authorizing_request = request
-            dispense.save(update_fields=["authorizing_request"])
-        if finished:
-            returned = dispense.when_handed_over + timedelta(hours=3)
-            accepted = i % 2 == 0
-            order = ctx.put(
-                "emr.DeliveryOrder",
-                f"return-{i}",
-                name=f"Patient return · {patient.name}",
-                destination=dispense.location,
-                patient=patient,
-                status="completed" if accepted else "draft",
-            )
-            ctx.stamp(order, returned)
-            line = ctx.put(
-                "emr.SupplyDelivery",
-                f"return-line-{i}",
-                order=order,
-                status="completed" if accepted else "in_progress",
-                supplied_item=None,
-                supplied_inventory_item=dispense.item,
-                delivery_type="product",
-                supplied_item_condition="normal",
-                supplied_item_quantity=1,
-            )
-            ctx.stamp(line, returned)
-            sync_inventory_item(inventory_item=dispense.item)
-        if inpatient:
-            recorded = at + timedelta(minutes=22)
-            row = ctx.put(
-                "emr.MedicationAdministration",
-                f"mar-{i}",
-                patient=patient,
-                encounter=encounter,
-                request=request,
-                administered_product=product,
-                status="completed",
-                category="inpatient",
-                medication={},
-                performer=[{"actor": str(nurse.external_id), "function": "performer"}],
-                authored_on=at,
-                occurrence_period_start=recorded,
-                occurrence_period_end=recorded,
-                recorded=recorded,
-                note="Reviewed and signed on the observation ward.",
-                created_by=nurse,
-                updated_by=nurse,
-            )
-            ctx.stamp(row, recorded)
+
+    load_medication_history(ctx)

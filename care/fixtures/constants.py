@@ -1,13 +1,11 @@
+from typing import NamedTuple
+
 from care.emr.resources.healthcare_service.spec import (
     HealthcareServiceInternalType,  # noqa: F401
-)
-from care.emr.resources.inventory.product_knowledge.spec import (
-    ProductTypeOptions,
 )
 from care.emr.resources.observation_definition.spec import (
     ObservationCategoryChoices,
 )
-from care.emr.resources.questionnaire.spec import QuestionType
 
 # Coding constant
 
@@ -46,16 +44,6 @@ UCUM_THOUSANDS_PER_UL = {
     "system": "http://unitsofmeasure.org",
     "display": "Thousands Per MicroLiter",
 }
-UCUM_TABLET = {
-    "code": "{tbl}",
-    "system": "http://unitsofmeasure.org",
-    "display": "tablets",
-}
-UCUM_COUNT = {
-    "code": "{count}",
-    "system": "http://unitsofmeasure.org",
-    "display": "count",
-}
 UCUM_YEAR = {
     "code": "a",
     "system": "http://unitsofmeasure.org",
@@ -66,6 +54,16 @@ HL7_BLDV = {
     "code": "BLDV",
     "system": "http://terminology.hl7.org/CodeSystem/v2-0487",
     "display": "Blood venous",
+}
+HL7_SERUM = {
+    "system": "http://terminology.hl7.org/CodeSystem/v2-0487",
+    "code": "SER",
+    "display": "Serum",
+}
+HL7_PLASMA = {
+    "system": "http://terminology.hl7.org/CodeSystem/v2-0487",
+    "code": "PLAS",
+    "display": "Plasma",
 }
 HL7_UR = {
     "code": "UR",
@@ -169,11 +167,6 @@ SNOMED_IBUPROFEN = {
     "system": "http://snomed.info/sct",
     "display": "Ibuprofen-containing product",
 }
-SNOMED_GLOVES = {
-    "code": "46713009",
-    "system": "http://snomed.info/sct",
-    "display": "Gloves",
-}
 
 LOINC_FASTING_GLUCOSE = {
     "code": "1558-6",
@@ -186,34 +179,50 @@ LOINC_CBC_PANEL = {
     "display": "CBC panel - Blood by Automated count",
 }
 LOINC_HEMOGLOBIN = {
-    "code": "LP32067-8",
+    "code": "718-7",
     "system": "http://loinc.org",
     "display": "Hemoglobin",
 }
 LOINC_HEMATOCRIT = {
-    "code": "LP15101-6",
+    "code": "4544-3",
     "system": "http://loinc.org",
     "display": "Hematocrit",
 }
 LOINC_ERYTHROCYTES = {
-    "code": "LA12896-9",
+    "code": "789-8",
     "system": "http://loinc.org",
     "display": "Erythrocytes",
 }
 LOINC_PLATELETS = {
-    "code": "LP7631-7",
+    "code": "777-3",
     "system": "http://loinc.org",
     "display": "Platelets",
 }
 LOINC_LIPID_PANEL = {
-    "code": "LP97557-0",
+    "code": "24331-1",
     "system": "http://loinc.org",
-    "display": "Lipid panel with direct LDL",
+    "display": "Lipid panel - Serum or Plasma",
 }
 LOINC_URINE = {
-    "code": "LP7681-2",
+    "code": "24357-6",
     "system": "http://loinc.org",
     "display": "Urine",
+}
+
+
+def age_discount_conditions(minimum, maximum):
+    return [
+        {
+            "metric": "patient_age",
+            "operation": "in_range",
+            "value": {"min": minimum, "max": maximum, "value_type": "years"},
+        }
+    ]
+
+
+AGE_DISCOUNT_RULES = {
+    "oldage": age_discount_conditions(60, 130),
+    "child": age_discount_conditions(0, 17),
 }
 
 DEFAULT_PRICE_COMPONENTS = [
@@ -224,25 +233,8 @@ DEFAULT_PRICE_COMPONENTS = [
             "display": "Old Age Discount",
         },
         "factor": 10.0,
+        "conditions": AGE_DISCOUNT_RULES["oldage"],
         "monetary_component_type": "discount",
-    },
-    {
-        "code": {
-            "code": "igst",
-            "system": "http://ohc.network/codes/monetary/tax",
-            "display": "IGST",
-        },
-        "factor": 6.0,
-        "monetary_component_type": "tax",
-    },
-    {
-        "code": {
-            "code": "gst",
-            "system": "http://ohc.network/codes/monetary/tax",
-            "display": "GST",
-        },
-        "factor": 6.0,
-        "monetary_component_type": "tax",
     },
 ]
 
@@ -255,22 +247,6 @@ def build_price_components(base_amount, extra=None, include_defaults=False):
     if include_defaults:
         components.extend(DEFAULT_PRICE_COMPONENTS)
     return components
-
-
-ORAL_TABLET_DEFINITIONAL = {
-    "dosage_form": SNOMED_ORAL_TABLET,
-    "intended_routes": [SNOMED_ORAL_ROUTE],
-}
-
-DEFAULT_STORAGE_GUIDELINES = [
-    {
-        "note": "Store in a cool, dry place away from direct sunlight.",
-        "stability_duration": {
-            "unit": UCUM_YEAR,
-            "value": 5,
-        },
-    }
-]
 
 
 def make_range(label, *, low=None, high=None):
@@ -335,6 +311,163 @@ def make_type_tested(
     }
 
 
+class LabAnalyte(NamedTuple):
+    """A reportable result with its UCUM unit, example reference interval and values."""
+
+    code: str
+    label: str
+    unit: str
+    low: float | None
+    high: float | None
+    values: tuple
+
+    def coding(self):
+        return {"system": "http://loinc.org", "code": self.code, "display": self.label}
+
+    def unit_coding(self):
+        return {
+            "system": "http://unitsofmeasure.org",
+            "code": self.unit,
+            "display": self.unit,
+        }
+
+
+# A column of each panel represents the same synthetic sample. The red-cell
+# measures and calculated LDL therefore remain consistent within each report.
+CBC_ANALYTES = (
+    LabAnalyte(
+        "718-7", "Hemoglobin", "g/dL", 12, 17.5, (13.7, 11.6, 15.1, 14.2, 12.8, 10.8)
+    ),
+    LabAnalyte("4544-3", "Hematocrit", "%", 36, 52, (41, 35, 45, 43, 38, 33)),
+    LabAnalyte(
+        "789-8", "Erythrocytes", "10*6/uL", 4, 5.9, (4.6, 4.1, 5.0, 4.8, 4.3, 3.8)
+    ),
+    LabAnalyte(
+        "6690-2", "Leukocytes", "10*3/uL", 4, 11, (6.9, 11.6, 7.1, 5.3, 8.2, 9.1)
+    ),
+    LabAnalyte(
+        "777-3", "Platelets", "10*3/uL", 150, 450, (226, 281, 210, 189, 302, 327)
+    ),
+)
+GLUCOSE_ANALYTES = (
+    LabAnalyte(
+        "1558-6", "Fasting blood glucose", "mg/dL", 70, 99, (91, 107, 118, 86, 95, 134)
+    ),
+)
+LIPID_ANALYTES = (
+    LabAnalyte(
+        "2093-3",
+        "Total cholesterol",
+        "mg/dL",
+        None,
+        199,
+        (178, 201, 218, 154, 192, 239),
+    ),
+    LabAnalyte(
+        "2085-9", "HDL cholesterol", "mg/dL", 40, None, (51, 54, 48, 49, 61, 44)
+    ),
+    LabAnalyte(
+        "2571-8", "Triglycerides", "mg/dL", None, 149, (105, 130, 170, 95, 140, 205)
+    ),
+    LabAnalyte(
+        "13457-7",
+        "Calculated LDL cholesterol",
+        "mg/dL",
+        None,
+        99,
+        (106, 121, 136, 86, 103, 154),
+    ),
+)
+URINE_ANALYTES = (
+    LabAnalyte(
+        "5811-5",
+        "Urine specific gravity",
+        "1",
+        1.005,
+        1.030,
+        (1.015, 1.020, 1.010, 1.025, 1.018, 1.013),
+    ),
+    LabAnalyte("5803-2", "Urine pH", "[pH]", 5, 8, (6, 6.5, 5.5, 7, 6, 5)),
+    LabAnalyte(
+        "20454-5",
+        "Urine protein",
+        "",
+        None,
+        None,
+        ("Negative", "Negative", "Trace", "Negative", "Negative", "Negative"),
+    ),
+)
+A1C_ANALYTES = (
+    LabAnalyte("4548-4", "Hemoglobin A1c", "%", 4, 5.6, (5.4, 6.2, 7.1, 6.8, 5.5, 8.0)),
+)
+METABOLIC_ANALYTES = (
+    LabAnalyte("2951-2", "Sodium", "mmol/L", 135, 145, (139, 137, 141, 134, 138, 140)),
+    LabAnalyte(
+        "2823-3", "Potassium", "mmol/L", 3.5, 5.1, (4.2, 4.4, 4.0, 3.4, 4.3, 4.8)
+    ),
+    LabAnalyte("2075-0", "Chloride", "mmol/L", 98, 107, (103, 101, 105, 98, 102, 106)),
+    LabAnalyte(
+        "2028-9", "Total carbon dioxide", "mmol/L", 22, 29, (25, 26, 24, 23, 25, 24)
+    ),
+    LabAnalyte("3094-0", "Urea nitrogen", "mg/dL", 7, 20, (13, 18, 14, 23, 12, 21)),
+    LabAnalyte(
+        "2160-0", "Creatinine", "mg/dL", 0.6, 1.3, (0.88, 1.04, 0.94, 1.39, 0.79, 1.19)
+    ),
+    LabAnalyte("2345-7", "Glucose", "mg/dL", 70, 140, (96, 111, 105, 129, 92, 142)),
+    LabAnalyte(
+        "17861-6", "Calcium", "mg/dL", 8.6, 10.2, (9.4, 9.1, 9.6, 8.8, 9.2, 9.3)
+    ),
+)
+LAB_ANALYTES = {
+    "Fasting Blood Glucose": GLUCOSE_ANALYTES,
+    "Complete Blood Count (CBC) Panel": CBC_ANALYTES,
+    "Lipid Panel": LIPID_ANALYTES,
+    "Urinalysis": URINE_ANALYTES,
+    "Hemoglobin A1c": A1C_ANALYTES,
+    "Basic metabolic panel": METABOLIC_ANALYTES,
+}
+
+
+def analyte_definition(analyte):
+    definition = {
+        "code": analyte.coding(),
+        "permitted_data_type": "string",
+        "qualified_ranges": [],
+    }
+    if analyte.unit:
+        definition.update(
+            permitted_data_type="quantity",
+            permitted_unit=analyte.unit_coding(),
+            qualified_ranges=[
+                {
+                    "conditions": [],
+                    "ranges": [
+                        make_range("Normal", low=analyte.low, high=analyte.high)
+                    ],
+                }
+            ],
+        )
+    return definition
+
+
+def lab_observation(title, code, analytes, description):
+    if len(analytes) == 1:
+        clinical_fields = analyte_definition(analytes[0])
+    else:
+        clinical_fields = {
+            "code": code,
+            "permitted_data_type": "string",
+            "qualified_ranges": [],
+            "component": [analyte_definition(analyte) for analyte in analytes],
+        }
+    return {
+        "title": title,
+        "category": ObservationCategoryChoices.laboratory.value,
+        "description": description,
+        **clinical_fields,
+    }
+
+
 LAB_TESTS = [
     {
         "specimen": {
@@ -343,7 +476,7 @@ LAB_TESTS = [
                 "A venous blood specimen collected for the quantitative "
                 "measurement of glucose concentration in blood."
             ),
-            "type_collected": HL7_BLDV,
+            "type_collected": HL7_PLASMA,
             "patient_preparation": [SNOMED_AFTER_FASTING],
             "collection": {"code": SNOMED_PUNCTURE},
             "type_tested": make_type_tested(
@@ -364,17 +497,12 @@ LAB_TESTS = [
                 retention_value=24,
             ),
         },
-        "observation": {
-            "title": "Fasting Blood Glucose",
-            "code": LOINC_FASTING_GLUCOSE,
-            "category": ObservationCategoryChoices.laboratory.value,
-            "permitted_data_type": QuestionType.quantity.value,
-            "description": (
-                "Measures the concentration of glucose in plasma "
-                "after 8-12 hours of fasting."
-            ),
-            "qualified_ranges": simple_ranges(70, 99, 100),
-        },
+        "observation": lab_observation(
+            "Fasting Blood Glucose",
+            LOINC_FASTING_GLUCOSE,
+            GLUCOSE_ANALYTES,
+            "Fasting plasma glucose measurement.",
+        ),
         "charge_item_definition": {
             "title": "Fasting Blood Glucose Test",
             "price_components": build_price_components(600.0, include_defaults=True),
@@ -430,97 +558,12 @@ LAB_TESTS = [
                 retention_value=6,
             ),
         },
-        "observation": {
-            "title": "Complete Blood Count",
-            "code": LOINC_CBC_PANEL,
-            "category": ObservationCategoryChoices.laboratory.value,
-            "permitted_data_type": QuestionType.quantity.value,
-            "description": (
-                "A Complete Blood Count (CBC) evaluates overall health "
-                "status by measuring multiple blood components."
-            ),
-            "method": SNOMED_AUTOMATED_COUNT,
-            "permitted_unit": UCUM_G_DL,
-            "qualified_ranges": [],
-            "component": [
-                {
-                    "code": LOINC_HEMOGLOBIN,
-                    "permitted_unit": UCUM_G_DL,
-                    "permitted_data_type": QuestionType.quantity.value,
-                    "qualified_ranges": [
-                        {
-                            "conditions": [],
-                            "ranges": [
-                                make_range("Low", high=12),
-                                make_range("Normal", low=12, high=16),
-                                make_range("High", low=16),
-                            ],
-                        },
-                        {
-                            "conditions": [],
-                            "ranges": [
-                                make_range("Low", high=14),
-                                make_range("Normal", low=14, high=18),
-                                make_range("High", low=18),
-                            ],
-                        },
-                    ],
-                },
-                {
-                    "code": LOINC_HEMATOCRIT,
-                    "permitted_unit": UCUM_PERCENT,
-                    "permitted_data_type": QuestionType.quantity.value,
-                    "qualified_ranges": [
-                        {
-                            "conditions": [],
-                            "ranges": [
-                                make_range("Low", high=36),
-                                make_range("Normal", low=36, high=48),
-                                make_range("High", low=48),
-                            ],
-                        },
-                        {
-                            "conditions": [],
-                            "ranges": [
-                                make_range("Low", high=40),
-                                make_range("Normal", low=40, high=52),
-                                make_range("High", low=52),
-                            ],
-                        },
-                    ],
-                },
-                {
-                    "code": LOINC_ERYTHROCYTES,
-                    "permitted_unit": UCUM_MILLION_PER_UL,
-                    "permitted_data_type": QuestionType.quantity.value,
-                    "qualified_ranges": [
-                        {
-                            "conditions": [],
-                            "ranges": [
-                                make_range("Low", high=4.0),
-                                make_range("Normal", low=4.0, high=6.0),
-                                make_range("High", low=6.0),
-                            ],
-                        },
-                    ],
-                },
-                {
-                    "code": LOINC_PLATELETS,
-                    "permitted_unit": UCUM_THOUSANDS_PER_UL,
-                    "permitted_data_type": QuestionType.quantity.value,
-                    "qualified_ranges": [
-                        {
-                            "conditions": [],
-                            "ranges": [
-                                make_range("Low", high=150),
-                                make_range("Normal", low=150, high=450),
-                                make_range("High", low=450),
-                            ],
-                        },
-                    ],
-                },
-            ],
-        },
+        "observation": lab_observation(
+            "Complete Blood Count",
+            LOINC_CBC_PANEL,
+            CBC_ANALYTES,
+            "Cell counts and red-cell measurements from venous whole blood.",
+        ),
         "charge_item_definition": {
             "title": "Complete Blood Count (CBC) Test",
             "price_components": build_price_components(
@@ -532,6 +575,7 @@ LAB_TESTS = [
                             "system": "http://ohc.network/codes/monetary/discount",
                             "display": "Child Discount",
                         },
+                        "conditions": AGE_DISCOUNT_RULES["child"],
                         "factor": 5.0,
                         "monetary_component_type": "discount",
                     },
@@ -568,7 +612,7 @@ LAB_TESTS = [
                 "Venous blood specimen collected to evaluate cholesterol "
                 "levels including total cholesterol, HDL, LDL, and triglycerides."
             ),
-            "type_collected": HL7_BLDV,
+            "type_collected": HL7_SERUM,
             "patient_preparation": [SNOMED_AFTER_FASTING],
             "collection": {"code": SNOMED_PUNCTURE},
             "type_tested": make_type_tested(
@@ -589,26 +633,12 @@ LAB_TESTS = [
                 retention_value=7,
             ),
         },
-        "observation": {
-            "title": "Lipid Panel Observation",
-            "code": LOINC_LIPID_PANEL,
-            "category": ObservationCategoryChoices.laboratory.value,
-            "permitted_data_type": QuestionType.quantity.value,
-            "description": (
-                "A comprehensive blood test measuring cholesterol and "
-                "triglyceride levels to assess cardiovascular health."
-            ),
-            "qualified_ranges": [
-                {
-                    "conditions": [],
-                    "ranges": [
-                        make_range("Desirable", high=200),
-                        make_range("Borderline High", low=200, high=239),
-                        make_range("High", low=239),
-                    ],
-                },
-            ],
-        },
+        "observation": lab_observation(
+            "Lipid Panel Observation",
+            LOINC_LIPID_PANEL,
+            LIPID_ANALYTES,
+            "Total, HDL and calculated LDL cholesterol with triglycerides.",
+        ),
         "charge_item_definition": {
             "title": "Lipid Panel Test",
             "price_components": build_price_components(400.0, include_defaults=True),
@@ -661,33 +691,18 @@ LAB_TESTS = [
                 retention_value=2,
             ),
         },
-        "observation": {
-            "title": "Urinalysis Observation",
-            "code": LOINC_URINE,
-            "category": ObservationCategoryChoices.laboratory.value,
-            "permitted_data_type": QuestionType.choice.value,
-            "description": (
-                "A diagnostic test analyzing urine's physical, chemical, "
-                "and microscopic properties."
-            ),
-            "method": SNOMED_URINE_DIPSTICK,
-            "qualified_ranges": [],
-        },
+        "observation": lab_observation(
+            "Urinalysis Observation",
+            LOINC_URINE,
+            URINE_ANALYTES,
+            "Specific gravity, pH and urine protein by test strip.",
+        ),
         "charge_item_definition": {
             "title": "Urinalysis Test",
             "price_components": build_price_components(
                 500.0,
                 extra=[
                     {"amount": 15.55, "monetary_component_type": "discount"},
-                    {
-                        "code": {
-                            "code": "cgst",
-                            "system": "http://ohc.network/codes/monetary/tax",
-                            "display": "CGST",
-                        },
-                        "factor": 3.0,
-                        "monetary_component_type": "tax",
-                    },
                 ],
                 include_defaults=True,
             ),
@@ -714,92 +729,442 @@ LAB_TESTS = [
     },
 ]
 
+
+def routine_lab(
+    title, code, analytes, tube_title, cap, specimen_label, specimen_type, price
+):
+    """Use the same source catalogue for facility setup and subsequent activity orders."""
+    return {
+        "specimen": {
+            "title": tube_title,
+            "description": specimen_label,
+            "type_collected": specimen_type,
+            "collection": {"code": SNOMED_PUNCTURE},
+            "type_tested": make_type_tested(
+                make_container(
+                    cap, 5, specimen_label, "Routine outpatient collection.", 3
+                ),
+                requirement=specimen_label,
+                retention_unit=UCUM_H,
+                retention_value=24,
+            ),
+        },
+        "observation": lab_observation(title, code, analytes, title),
+        "charge_item_definition": {
+            "title": f"{title} test",
+            "purpose": title,
+            "price_components": build_price_components(price),
+        },
+        "activity": {
+            "title": title,
+            "code": code,
+            "description": title,
+            "usage": "Routine outpatient assessment and follow-up.",
+            "diagnostic_report_codes": [code],
+        },
+    }
+
+
+LAB_TESTS.extend(
+    (
+        routine_lab(
+            "Hemoglobin A1c",
+            A1C_ANALYTES[0].coding(),
+            A1C_ANALYTES,
+            "HbA1c whole blood",
+            HL7_LAVENDER_CAP,
+            "EDTA whole blood",
+            HL7_BLDV,
+            450,
+        ),
+        routine_lab(
+            "Basic metabolic panel",
+            {
+                "code": "24321-2",
+                "system": "http://loinc.org",
+                "display": "Basic metabolic panel - Serum or Plasma",
+            },
+            METABOLIC_ANALYTES,
+            "Metabolic panel serum",
+            HL7_YELLOW_CAP,
+            "Serum separator tube",
+            HL7_SERUM,
+            550,
+        ),
+    )
+)
+
+
+def stock_unit(code, display):
+    return {"system": "http://unitsofmeasure.org", "code": code, "display": display}
+
+
+def stock_snomed(code, display):
+    return {"system": "http://snomed.info/sct", "code": code, "display": display}
+
+
+def stock_ingredient(code, substance, amount, unit, per_unit):
+    strength = {"value": amount, "unit": unit}
+    return {
+        "is_active": True,
+        "substance": stock_snomed(code, substance),
+        "strength": {
+            "quantity": strength,
+            "ratio": {
+                "numerator": strength,
+                "denominator": {"value": 1, "unit": per_unit},
+            },
+        },
+    }
+
+
+def stock_definition(form, route, *ingredients):
+    return {
+        "dosage_form": form,
+        "intended_routes": [route],
+        "ingredients": list(ingredients),
+    }
+
+
+def stock_item(
+    key,
+    name,
+    *,
+    unit,
+    pack,
+    pack_label,
+    cost,
+    price,
+    manufacturer,
+    storage,
+    sku,
+    alias,
+    definition=None,
+    code=None,
+    kind="medication",
+    opening=None,
+):
+    """One orderable unit, its purchasing pack and its optional original API lot."""
+    categories = {
+        "medication": "Medications",
+        "consumable": "Consumables",
+        "nutritional_product": "Nutrition",
+    }
+    title = opening["title"] if opening else name
+    # The original four knowledge slugs are public and predate the strength in the title.
+    slug = key if opening else f"demo-{key}"
+    product_knowledge = {
+        "name": name,
+        "slug_value": slug,
+        "alternate_identifier": sku,
+        "product_type": kind,
+        "base_unit": unit,
+        "code": code,
+        "names": [{"name_type": "alias", "name": alias}],
+        "definitional": definition,
+        "storage_guidelines": [
+            {"note": storage, "stability_duration": {"unit": UCUM_YEAR, "value": 2}}
+        ],
+    }
+    extras = {"purchase_price": cost, "standard_pack_size": pack}
+    item = {
+        "key": key,
+        "category": categories[kind],
+        "manufacturer": manufacturer,
+        "pack_label": pack_label,
+        "product_knowledge": product_knowledge,
+        "charge_item_definition": {
+            "title": title,
+            "description": f"{name}. {pack_label}. Manufactured by {manufacturer}. Billed per {unit['display']}.",
+            "price_components": build_price_components(price),
+        },
+        "product_extras": extras,
+    }
+    if opening:
+        extras.update(
+            batch={"lot_number": opening["lot"]}, expiration_date=opening["expiry"]
+        )
+        item["stock_quantity"] = opening["quantity"]
+    return item
+
+
+CAPSULE = stock_unit("{capsule}", "capsule")
+SACHET = stock_unit("{sachet}", "sachet")
+MILLIGRAM = stock_unit("mg", "mg")
+GRAM = stock_unit("g", "g")
+ACTUATION = stock_unit("{actuation}", "actuation")
+BLISTER_STORAGE = (
+    "Keep sealed in the original blister below 30 °C and protect from moisture."
+)
+SUPPLY_STORAGE = "Keep the unopened pack clean and dry, away from direct sunlight."
+TABLET = stock_unit("{tbl}", "tablet")
+ORAL_CAPSULE = stock_snomed("420692007", "Capsule")
+GENERIC_MANUFACTURER = "Palmshore Generics"
+SUPPLY_MANUFACTURER = "Willowbank Medical Supplies"
+
 INVENTORY_ITEMS = [
-    {
-        "category": "Medications",
-        "product_knowledge": {
-            "name": "Amoxicillin",
-            "base_unit": UCUM_TABLET,
-            "code": SNOMED_AMOXICILLIN,
-            "definitional": ORAL_TABLET_DEFINITIONAL,
-            "storage_guidelines": DEFAULT_STORAGE_GUIDELINES,
-        },
-        "charge_item_definition": {
+    stock_item(
+        "amoxicillin",
+        "Amoxicillin 500 mg capsule",
+        unit=CAPSULE,
+        pack=10,
+        pack_label="Blister strip of 10 capsules",
+        cost="3.00",
+        price=5,
+        manufacturer=GENERIC_MANUFACTURER,
+        storage=BLISTER_STORAGE,
+        sku="AMX500-CAP",
+        alias="Amoxycillin 500 mg",
+        code=SNOMED_AMOXICILLIN,
+        definition=stock_definition(
+            ORAL_CAPSULE,
+            SNOMED_ORAL_ROUTE,
+            stock_ingredient("372687004", "Amoxicillin", 500, MILLIGRAM, CAPSULE),
+        ),
+        opening={
             "title": "Amoxicillin 500mg Capsule",
-            "price_components": build_price_components(50.0),
+            "lot": "AMX-2026-001",
+            "expiry": "2027-12-31T00:00:00Z",
+            "quantity": 20,
         },
-        "product_extras": {
-            "batch": {"lot_number": "AMX-2026-001"},
-            "expiration_date": "2027-12-31T00:00:00Z",
-            "purchase_price": "30.00",
-            "standard_pack_size": 10,
-        },
-        "stock_quantity": 20,
-    },
-    {
-        "category": "Medications",
-        "product_knowledge": {
-            "name": "Paracetamol",
-            "base_unit": UCUM_TABLET,
-            "code": SNOMED_PARACETAMOL,
-            "definitional": ORAL_TABLET_DEFINITIONAL,
-            "storage_guidelines": DEFAULT_STORAGE_GUIDELINES,
-        },
-        "charge_item_definition": {
+    ),
+    stock_item(
+        "paracetamol",
+        "Paracetamol 500 mg tablet",
+        unit=TABLET,
+        pack=10,
+        pack_label="Blister strip of 10 tablets",
+        cost="1.20",
+        price=2,
+        manufacturer=GENERIC_MANUFACTURER,
+        storage=BLISTER_STORAGE,
+        sku="PCM500-TAB",
+        alias="Acetaminophen 500 mg",
+        code=SNOMED_PARACETAMOL,
+        definition=stock_definition(
+            SNOMED_ORAL_TABLET,
+            SNOMED_ORAL_ROUTE,
+            stock_ingredient("387517004", "Paracetamol", 500, MILLIGRAM, TABLET),
+        ),
+        opening={
             "title": "Paracetamol 500mg Tablet",
-            "price_components": build_price_components(20.0),
+            "lot": "PCM-2026-014",
+            "expiry": "2028-06-30T00:00:00Z",
+            "quantity": 50,
         },
-        "product_extras": {
-            "batch": {"lot_number": "PCM-2026-014"},
-            "expiration_date": "2028-06-30T00:00:00Z",
-            "purchase_price": "12.00",
-            "standard_pack_size": 10,
-        },
-        "stock_quantity": 50,
-    },
-    {
-        "category": "Medications",
-        "product_knowledge": {
-            "name": "Ibuprofen",
-            "base_unit": UCUM_TABLET,
-            "code": SNOMED_IBUPROFEN,
-            "definitional": ORAL_TABLET_DEFINITIONAL,
-            "storage_guidelines": DEFAULT_STORAGE_GUIDELINES,
-        },
-        "charge_item_definition": {
+    ),
+    stock_item(
+        "ibuprofen",
+        "Ibuprofen 400 mg tablet",
+        unit=TABLET,
+        pack=10,
+        pack_label="Blister strip of 10 tablets",
+        cost="1.80",
+        price=3,
+        manufacturer=GENERIC_MANUFACTURER,
+        storage=BLISTER_STORAGE,
+        sku="IBU400-TAB",
+        alias="Ibuprofen 0.4 g",
+        code=SNOMED_IBUPROFEN,
+        definition=stock_definition(
+            SNOMED_ORAL_TABLET,
+            SNOMED_ORAL_ROUTE,
+            stock_ingredient("387207008", "Ibuprofen", 400, MILLIGRAM, TABLET),
+        ),
+        opening={
             "title": "Ibuprofen 400mg Tablet",
-            "price_components": build_price_components(30.0),
+            "lot": "IBU-2026-007",
+            "expiry": "2027-09-30T00:00:00Z",
+            "quantity": 30,
         },
-        "product_extras": {
-            "batch": {"lot_number": "IBU-2026-007"},
-            "expiration_date": "2027-09-30T00:00:00Z",
-            "purchase_price": "18.00",
-            "standard_pack_size": 10,
-        },
-        "stock_quantity": 30,
-    },
-    {
-        "category": "Consumables",
-        "product_knowledge": {
-            "name": "Gloves",
-            "base_unit": UCUM_COUNT,
-            "product_type": ProductTypeOptions.consumable.value,
-            "code": SNOMED_GLOVES,
-            "storage_guidelines": DEFAULT_STORAGE_GUIDELINES,
-        },
-        "charge_item_definition": {
+    ),
+    stock_item(
+        "gloves",
+        "Nitrile examination gloves, medium",
+        kind="consumable",
+        unit=stock_unit("{pair}", "pair"),
+        pack=50,
+        pack_label="Box of 100 gloves (50 pairs)",
+        cost="3.00",
+        price=5,
+        manufacturer=SUPPLY_MANUFACTURER,
+        storage=SUPPLY_STORAGE,
+        sku="GLV-M-NIT",
+        alias="Powder-free medium exam gloves",
+        code=stock_snomed(
+            "462829003", "Nitrile examination/treatment glove, non-powdered"
+        ),
+        opening={
             "title": "Pair of Gloves",
-            "price_components": build_price_components(5.0),
+            "lot": "GLV-2026-022",
+            "expiry": "2029-01-31T00:00:00Z",
+            "quantity": 15,
         },
-        "product_extras": {
-            "batch": {"lot_number": "GLV-2026-022"},
-            "expiration_date": "2029-01-31T00:00:00Z",
-            "purchase_price": "3.00",
-            "standard_pack_size": 100,
-        },
-        "stock_quantity": 15,
-    },
+    ),
+    stock_item(
+        "ors",
+        "Oral rehydration salts 20.5 g sachet",
+        unit=SACHET,
+        pack=20,
+        pack_label="Carton of 20 individual sachets",
+        cost="8.00",
+        price=12,
+        manufacturer="Riverplain Formulations",
+        storage="Keep foil sachets sealed and dry.",
+        sku="ORS20-SAC",
+        alias="Reduced-osmolarity ORS powder",
+        definition=stock_definition(
+            stock_snomed("385026009", "Powder for oral solution"),
+            SNOMED_ORAL_ROUTE,
+            stock_ingredient("67079006", "Glucose", 13.5, GRAM, SACHET),
+            stock_ingredient("387390002", "Sodium chloride", 2.6, GRAM, SACHET),
+            stock_ingredient("8631001", "Potassium chloride", 1.5, GRAM, SACHET),
+            stock_ingredient(
+                "726007006", "Sodium citrate dihydrate", 2.9, GRAM, SACHET
+            ),
+        ),
+    ),
+    stock_item(
+        "saline",
+        "Sodium chloride 0.9% nasal spray, 10 mL",
+        unit=stock_unit("{bottle}", "bottle"),
+        pack=12,
+        pack_label="Carton of twelve 10 mL pump bottles",
+        cost="24.00",
+        price=38,
+        manufacturer="Riverplain Formulations",
+        storage="Store upright at room temperature with the cap fitted.",
+        sku="NACL09-NAS",
+        alias="Isotonic saline nasal spray",
+        code=stock_snomed("70379000", "Sodium chloride-containing product"),
+        definition=stock_definition(
+            stock_snomed("385158002", "Nasal solution spray"),
+            stock_snomed("46713006", "Nasal route"),
+            stock_ingredient("387390002", "Sodium chloride", 9, MILLIGRAM, UCUM_ML),
+        ),
+    ),
+    stock_item(
+        "metformin",
+        "Metformin 500 mg tablet",
+        unit=TABLET,
+        pack=15,
+        pack_label="Blister strip of 15 immediate-release tablets",
+        cost="1.25",
+        price=2.5,
+        manufacturer=GENERIC_MANUFACTURER,
+        storage=BLISTER_STORAGE,
+        sku="MET500-IR",
+        alias="Metformin immediate release 500 mg",
+        code=stock_snomed("109081006", "Metformin-containing product"),
+        definition=stock_definition(
+            SNOMED_ORAL_TABLET,
+            SNOMED_ORAL_ROUTE,
+            stock_ingredient("372567009", "Metformin", 500, MILLIGRAM, TABLET),
+        ),
+    ),
+    stock_item(
+        "amlodipine",
+        "Amlodipine 5 mg tablet",
+        unit=TABLET,
+        pack=10,
+        pack_label="Blister strip of 10 tablets",
+        cost="1.40",
+        price=2.5,
+        manufacturer=GENERIC_MANUFACTURER,
+        storage=BLISTER_STORAGE,
+        sku="AML5-TAB",
+        alias="Amlodipine besilate, equivalent to 5 mg amlodipine",
+        code=stock_snomed("108537001", "Amlodipine-containing product"),
+        definition=stock_definition(
+            SNOMED_ORAL_TABLET,
+            SNOMED_ORAL_ROUTE,
+            stock_ingredient("386864001", "Amlodipine", 5, MILLIGRAM, TABLET),
+        ),
+    ),
+    stock_item(
+        "salbutamol",
+        "Salbutamol 100 micrograms/actuation inhaler",
+        unit=stock_unit("{inhaler}", "inhaler"),
+        pack=1,
+        pack_label="One 200-actuation metered-dose inhaler",
+        cost="82.00",
+        price=115,
+        manufacturer="Riverplain Formulations",
+        storage="Keep capped and away from heat and direct sunlight.",
+        sku="SAL100-MDI",
+        alias="Albuterol 100 mcg metered-dose inhaler",
+        code=stock_snomed("91143003", "Salbutamol-containing product"),
+        definition=stock_definition(
+            stock_snomed("385205001", "Pressurised suspension for inhalation"),
+            stock_snomed("447694001", "Respiratory tract route"),
+            stock_ingredient(
+                "372897005",
+                "Salbutamol",
+                100,
+                stock_unit("ug", "micrograms"),
+                ACTUATION,
+            ),
+        ),
+    ),
+    stock_item(
+        "adhesive",
+        "Hypoallergenic paper tape, 2.5 cm x 9 m",
+        kind="consumable",
+        unit=stock_unit("{roll}", "roll"),
+        pack=12,
+        pack_label="Box of 12 individually wrapped rolls",
+        cost="18.00",
+        price=28,
+        manufacturer=SUPPLY_MANUFACTURER,
+        storage=SUPPLY_STORAGE,
+        sku="TAPE25-PAP",
+        alias="Microporous dressing tape",
+    ),
+    stock_item(
+        "dressings",
+        "Sterile woven gauze swabs, 10 x 10 cm",
+        kind="consumable",
+        unit=stock_unit("{pack}", "pouch"),
+        pack=10,
+        pack_label="Box of 10 sealed two-swab pouches",
+        cost="9.00",
+        price=14,
+        manufacturer=SUPPLY_MANUFACTURER,
+        storage=SUPPLY_STORAGE,
+        sku="GAZ1010-2",
+        alias="Two-swab sterile gauze dressing",
+        code=stock_snomed("466875008", "Woven gauze pad, sterile"),
+    ),
+    stock_item(
+        "sample-cup",
+        "Sterile specimen container, 60 mL",
+        kind="consumable",
+        unit=stock_unit("{container}", "container"),
+        pack=50,
+        pack_label="Case of 50 individually wrapped screw-cap containers",
+        cost="4.00",
+        price=6,
+        manufacturer=SUPPLY_MANUFACTURER,
+        storage=SUPPLY_STORAGE,
+        sku="CUP60-STR",
+        alias="Sterile urine collection pot",
+    ),
+    stock_item(
+        "nutrition",
+        "Vanilla oral nutrition supplement, 40 g",
+        kind="nutritional_product",
+        unit=SACHET,
+        pack=12,
+        pack_label="Carton of 12 single-serve sachets",
+        cost="22.00",
+        price=32,
+        manufacturer="Greenbank Clinical Nutrition",
+        storage="Keep foil sachets sealed in a cool, dry place.",
+        sku="ONS40-VAN",
+        alias="Vanilla nutrition powder sachet",
+    ),
 ]
+
 
 MANAGING_ORG_USERS = [
     # action: "create" creates a new user and assigns the role

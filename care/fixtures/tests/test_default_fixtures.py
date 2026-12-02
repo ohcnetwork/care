@@ -1,5 +1,5 @@
 import os
-from datetime import date
+from datetime import date, datetime
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,18 +10,84 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from care.emr.models.account import Account
+from care.emr.models.activity_definition import ActivityDefinition
+from care.emr.models.charge_item import ChargeItem
+from care.emr.models.diagnostic_report import DiagnosticReport
 from care.emr.models.encounter import Encounter
 from care.emr.models.invoice import Invoice
+from care.emr.models.medication_dispense import MedicationDispense
+from care.emr.models.observation import Observation
+from care.emr.models.observation_definition import ObservationDefinition
 from care.emr.models.patient import Patient
 from care.emr.models.payment_reconciliation import PaymentReconciliation
 from care.emr.models.procedure import Procedure
+from care.emr.models.product import Product
 from care.emr.models.questionnaire import Questionnaire
 from care.emr.models.referral import Referral
+from care.emr.models.specimen import Specimen
+from care.emr.resources.charge_item.apply_charge_item_definition import (
+    apply_charge_item_definition,
+)
 from care.facility.models.facility import Facility
 from care.fixtures.cohort import cohort_options, stable_id
 from care.fixtures.context import care_fixture_context
 from care.fixtures.scripts.default_fixtures import create_foundation
 from care.users.models import User
+
+STOCK_LAB_ACTIVITIES = (
+    "Complete Blood Count (CBC) Panel",
+    "Fasting Blood Glucose",
+    "Lipid Panel",
+    "Urinalysis",
+)
+
+
+def original_lab_definitions(facility):
+    return {
+        lab.title: (
+            lab.external_id,
+            set(
+                ObservationDefinition.objects.filter(
+                    pk__in=lab.observation_result_requirements
+                ).values_list("external_id", flat=True)
+            ),
+        )
+        for lab in ActivityDefinition.objects.filter(
+            facility=facility, title__in=STOCK_LAB_ACTIVITIES, latest=True
+        )
+    }
+
+
+def billed_history(visits):
+    accounts = Account.objects.filter(primary_encounter_id__in=visits).order_by("pk")
+    invoices = Invoice.objects.filter(account__in=accounts).order_by("pk")
+    payments = PaymentReconciliation.objects.filter(account__in=accounts).order_by("pk")
+    return {
+        "accounts": list(
+            accounts.values_list(
+                "external_id", "patient_id", "primary_encounter_id", "total_balance"
+            )
+        ),
+        "invoices": list(
+            invoices.values_list(
+                "external_id",
+                "account_id",
+                "patient_id",
+                "number",
+                "status",
+                "total_gross",
+            )
+        ),
+        "payments": list(
+            payments.values_list(
+                "external_id",
+                "facility_id",
+                "account_id",
+                "target_invoice_id",
+                "amount",
+            )
+        ),
+    }
 
 
 class LoadFixtureCommandTests(SimpleTestCase):
@@ -139,41 +205,29 @@ class DefaultFixtureUpgradeTests(TestCase):
         )
         self.assertFalse(stock_form.exists())
         facility = Facility.objects.get(name="FACILITY WITH PATIENTS")
+        self.assertIn("Kadavanthra", facility.address)
+        self.assertTrue(
+            User.objects.filter(
+                username="care-doctor", first_name="Anjana", last_name="Varma"
+            ).exists()
+        )
+        first_chart = Patient.objects.get(name="Latha Kurian", pincode=682020)
+        first_chart.name = "Locally edited patient"
+        first_chart.save(update_fields=["name"])
+        stock_labs, lot_ids = self.restore_old_catalogue_values(facility)
         original_visits = set(
             Encounter.objects.filter(facility=facility).values_list("patient_id", "id")
         )
-        old_accounts = list(
-            Account.objects.filter(facility=facility)
-            .order_by("pk")
-            .values_list("pk", "primary_encounter_id", "total_balance")
+        original_account_visits = list(
+            Account.objects.filter(facility=facility).values_list(
+                "primary_encounter_id", flat=True
+            )
         )
-        old_invoices = Invoice.objects.filter(
-            account_id__in=[account_id for account_id, _, _ in old_accounts]
-        ).order_by("pk")
-        invoice_fields = (
-            "pk",
-            "account_id",
-            "patient_id",
-            "number",
-            "status",
-            "total_gross",
-        )
-        original_invoices = list(old_invoices.values_list(*invoice_fields))
-        payments = PaymentReconciliation.objects.filter(
-            account_id__in=[account_id for account_id, _, _ in old_accounts]
-        ).order_by("pk")
-        payment_fields = (
-            "pk",
-            "facility_id",
-            "account_id",
-            "target_invoice_id",
-            "amount",
-        )
-        original_payments = list(payments.values_list(*payment_fields))
+        original_billing = billed_history(original_account_visits)
         self.assertEqual(len(original_visits), 10)
-        self.assertEqual(len(old_accounts), 2)
-        self.assertTrue(original_invoices)
-        self.assertTrue(original_payments)
+        self.assertEqual(len(original_account_visits), 2)
+        self.assertTrue(original_billing["invoices"])
+        self.assertTrue(original_billing["payments"])
 
         admin = User.objects.get(username="admin")
         admin.set_password("changed-after-initial-fixtures")
@@ -196,19 +250,7 @@ class DefaultFixtureUpgradeTests(TestCase):
             ),
             original_visits,
         )
-        original_account_visits = [visit for _, visit, _ in old_accounts]
-        self.assertEqual(
-            list(
-                Account.objects.filter(primary_encounter_id__in=original_account_visits)
-                .order_by("pk")
-                .values_list("pk", "primary_encounter_id", "total_balance")
-            ),
-            old_accounts,
-        )
-        self.assertEqual(
-            list(old_invoices.values_list(*invoice_fields)), original_invoices
-        )
-        self.assertEqual(list(payments.values_list(*payment_fields)), original_payments)
+        self.assertEqual(billed_history(original_account_visits), original_billing)
 
         maya = Patient.objects.get(name="Maya Nair")
         referral = Referral.objects.get(patient=maya)
@@ -217,7 +259,20 @@ class DefaultFixtureUpgradeTests(TestCase):
         self.assertTrue(
             referral.resources.filter(resource_type="diagnostic_report").exists()
         )
+        self.assert_catalogue_upgraded_in_place(facility, stock_labs, lot_ids)
+        self.assert_laboratory_results(maya, original_visits)
+        self.assert_pharmacy_orders(maya)
 
+        self.assert_replay_keeps_public_ids()
+        first_chart.refresh_from_db()
+        self.assertEqual(first_chart.name, "Locally edited patient")
+        self.assertEqual(billed_history(original_account_visits), original_billing)
+        unrelated.refresh_from_db()
+        self.assertEqual(unrelated.name, "Unrelated local patient")
+        admin.refresh_from_db()
+        self.assertTrue(admin.check_password("changed-after-initial-fixtures"))
+
+    def assert_replay_keeps_public_ids(self):
         cohort_models = (
             Facility,
             Patient,
@@ -228,22 +283,220 @@ class DefaultFixtureUpgradeTests(TestCase):
             Procedure,
             Referral,
             Questionnaire,
+            ActivityDefinition,
+            ObservationDefinition,
+            Product,
+            Specimen,
+            DiagnosticReport,
+            Observation,
+            MedicationDispense,
         )
         row_ids = {
-            model: set(model.objects.values_list("pk", flat=True))
+            model: set(model.objects.values_list("external_id", flat=True))
             for model in cohort_models
         }
         call_command("load_fixtures", stdout=StringIO())
         for model, expected in row_ids.items():
             with self.subTest(model=model.__name__):
                 self.assertSetEqual(
-                    set(model.objects.values_list("pk", flat=True)), expected
+                    set(model.objects.values_list("external_id", flat=True)), expected
                 )
-        self.assertEqual(
-            list(old_invoices.values_list(*invoice_fields)), original_invoices
+
+    def restore_old_catalogue_values(self, facility):
+        stock_labs = original_lab_definitions(facility)
+        self.assertSetEqual(set(stock_labs), set(STOCK_LAB_ACTIVITIES))
+        glucose = ObservationDefinition.objects.get(
+            facility=facility, title="Fasting Blood Glucose"
         )
-        self.assertEqual(list(payments.values_list(*payment_fields)), original_payments)
-        unrelated.refresh_from_db()
-        self.assertEqual(unrelated.name, "Unrelated local patient")
-        admin.refresh_from_db()
-        self.assertTrue(admin.check_password("changed-after-initial-fixtures"))
+        # Older installations had no recorded glucose unit and stocked
+        # amoxicillin capsules under a tablet definition.
+        glucose.permitted_unit = None
+        glucose.save(update_fields=["permitted_unit"])
+        lot = Product.objects.select_related(
+            "product_knowledge", "charge_item_definition"
+        ).get(facility=facility, batch__lot_number="AMX-2026-001")
+        antibiotic = lot.product_knowledge
+        antibiotic.name = "Amoxicillin"
+        antibiotic.names = []
+        antibiotic.names_cache = None
+        antibiotic.base_unit = {
+            "code": "{tbl}",
+            "display": "tablets",
+            "system": "http://unitsofmeasure.org",
+        }
+        antibiotic.definitional["dosage_form"] = {
+            "code": "421026006",
+            "display": "Oral tablet",
+            "system": "http://snomed.info/sct",
+        }
+        antibiotic.save(
+            update_fields=["name", "names", "names_cache", "base_unit", "definitional"]
+        )
+        lot_ids = (
+            lot.external_id,
+            antibiotic.external_id,
+            lot.charge_item_definition.external_id,
+        )
+        return stock_labs, lot_ids
+
+    def assert_catalogue_upgraded_in_place(self, facility, stock_labs, lot_ids):
+        # Catalogue enrichment keeps the stock public IDs, including historical
+        # links from the original purchases and billed catalogue entries.
+        upgraded_labs = original_lab_definitions(facility)
+        for title, (activity_id, observation_ids) in stock_labs.items():
+            with self.subTest(activity=title):
+                updated_id, updated_observations = upgraded_labs[title]
+                self.assertEqual(activity_id, updated_id)
+                self.assertTrue(observation_ids)
+                self.assertTrue(observation_ids.issubset(updated_observations))
+        glucose = ObservationDefinition.objects.get(
+            facility=facility, title="Fasting Blood Glucose"
+        )
+        self.assertEqual(glucose.permitted_unit["code"], "mg/dL")
+        lot = Product.objects.select_related(
+            "product_knowledge", "charge_item_definition"
+        ).get(facility=facility, batch__lot_number="AMX-2026-001")
+        antibiotic = lot.product_knowledge
+        self.assertEqual(
+            (
+                lot.external_id,
+                lot.product_knowledge.external_id,
+                lot.charge_item_definition.external_id,
+            ),
+            lot_ids,
+        )
+        self.assertEqual(antibiotic.base_unit["code"], "{capsule}")
+        self.assertEqual(antibiotic.definitional["dosage_form"]["code"], "420692007")
+        self.assertTrue(antibiotic.names_cache)
+        for site in Facility.objects.all():
+            with self.subTest(site=site.name):
+                studies = ActivityDefinition.objects.filter(
+                    facility=site, latest=True
+                ).values_list("title", flat=True)
+                self.assertTrue(
+                    {
+                        *STOCK_LAB_ACTIVITIES,
+                        "Hemoglobin A1c",
+                        "Basic metabolic panel",
+                    }.issubset(studies)
+                )
+                products = Product.objects.filter(facility=site).values_list(
+                    "product_knowledge__alternate_identifier", flat=True
+                )
+                # Oral medicine, inhaler, collection consumable and nutrition are
+                # individually searchable in each facility's stocked lot catalogue.
+                self.assertTrue(
+                    {
+                        "AMX500-CAP",
+                        "MET500-IR",
+                        "SAL100-MDI",
+                        "CUP60-STR",
+                        "ONS40-VAN",
+                    }.issubset(products)
+                )
+
+    def assert_laboratory_results(self, maya, original_visits):
+        report = DiagnosticReport.objects.get(
+            external_id=stable_id("emr.DiagnosticReport", "report-0"),
+            patient=maya,
+            status="final",
+        )
+        order = report.service_request
+        self.assertEqual(
+            order.activity_definition.title, "Complete Blood Count (CBC) Panel"
+        )
+        sample = Specimen.objects.get(service_request=order, status="available")
+        self.assertIn(
+            sample.specimen_definition_id,
+            order.activity_definition.specimen_requirements,
+        )
+        self.assertEqual(sample.encounter_id, report.encounter_id)
+        self.assertEqual(sample.patient_id, maya.pk)
+        self.assertIsNotNone(sample.received_time)
+        self.assertTrue(sample.collection.get("collected_date_time"))
+        self.assertLessEqual(
+            datetime.fromisoformat(sample.collection["collected_date_time"]),
+            sample.received_time,
+        )
+        results = Observation.objects.filter(diagnostic_report=report)
+        haemoglobin = results.get(external_id=stable_id("emr.Observation", "0-hb"))
+        self.assertEqual(haemoglobin.main_code["code"], "718-7")
+        self.assertEqual(haemoglobin.value["unit"]["code"], "g/dL")
+        self.assertEqual(haemoglobin.status, "amended")
+        previous = Observation.objects.get(
+            diagnostic_report__service_request=order,
+            diagnostic_report__status="preliminary",
+            main_code__code="718-7",
+        )
+        self.assertNotEqual(previous.value, haemoglobin.value)
+        self.assertGreater(results.count(), 1)
+        charge = ChargeItem.objects.get(
+            service_resource="service_request",
+            service_resource_id=str(order.external_id),
+        )
+        self.assertEqual(
+            (charge.patient_id, charge.encounter_id, charge.facility_id),
+            (maya.pk, order.encounter_id, order.facility_id),
+        )
+        self.assertEqual(charge.account.primary_encounter_id, order.encounter_id)
+        self.assertIn(
+            charge.charge_item_definition_id,
+            order.activity_definition.charge_item_definitions,
+        )
+        expected = apply_charge_item_definition(
+            charge.charge_item_definition,
+            maya,
+            order.facility,
+            encounter=order.encounter,
+            account=charge.account,
+            quantity=charge.quantity,
+        )
+        self.assertEqual(charge.unit_price_components, expected.unit_price_components)
+        self.assertEqual(charge.total_price, expected.total_price)
+        self.assertLessEqual(sample.received_time, haemoglobin.effective_datetime)
+        unreported = Specimen.objects.filter(status__in=["draft", "unsatisfactory"])
+        self.assertSetEqual(
+            set(unreported.values_list("status", flat=True)),
+            {"draft", "unsatisfactory"},
+        )
+        awaiting_collection = unreported.exclude(
+            service_request_id__in=Specimen.objects.filter(
+                status="available", received_time__isnull=False
+            ).values("service_request_id")
+        )
+        self.assertTrue(awaiting_collection.exists())
+        self.assertFalse(
+            DiagnosticReport.objects.filter(
+                status="final",
+                service_request_id__in=awaiting_collection.values("service_request_id"),
+            ).exists()
+        )
+        visit_ids = [visit for _, visit in original_visits]
+        measured_visits = Observation.objects.filter(
+            encounter_id__in=visit_ids,
+            diagnostic_report__status="final",
+        ).values_list("patient_id", "encounter_id")
+        self.assertSetEqual(set(measured_visits), original_visits)
+
+    def assert_pharmacy_orders(self, maya):
+        dispense = MedicationDispense.objects.select_related(
+            "item__product__product_knowledge",
+            "authorizing_request__prescription",
+            "location",
+        ).get(
+            external_id=stable_id("emr.MedicationDispense", "dispense-0"), patient=maya
+        )
+        request = dispense.authorizing_request
+        self.assertEqual(
+            dispense.item.product.product_knowledge_id, request.requested_product_id
+        )
+        self.assertEqual(dispense.location.facility_id, dispense.encounter.facility_id)
+        self.assertEqual(request.encounter_id, dispense.encounter_id)
+        self.assertEqual(request.prescription.patient_id, maya.pk)
+        self.assertIsNotNone(request.prescription.prescribed_by_id)
+        self.assertTrue(request.dosage_instruction)
+        self.assertEqual(dispense.dosage_instruction, request.dosage_instruction)
+        self.assertEqual(dispense.status, "completed")
+        self.assertEqual(request.dispense_status, "complete")
+        self.assertLessEqual(request.authored_on, dispense.when_handed_over)
+        self.assertTrue(dispense.item.product.batch["lot_number"])

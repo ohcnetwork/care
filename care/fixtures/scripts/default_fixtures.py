@@ -3,10 +3,12 @@ from datetime import timedelta
 
 from django.utils import timezone
 
+from care.emr.models.encounter import Encounter
 from care.emr.resources.encounter.constants import StatusChoices
 from care.emr.resources.location.spec import (
     FacilityLocationFormChoices,
     FacilityLocationModeChoices,
+    FacilityLocationOperationalStatusChoices,
 )
 from care.emr.resources.organization.spec import OrganizationTypeChoices
 from care.fixtures.billing import load_billing, load_catalogue_invoices
@@ -35,7 +37,23 @@ from care.fixtures.foundation import (
     remember_foundation,
 )
 from care.fixtures.network import seed_network
-from care.fixtures.operations import load_clinic_sessions, load_stock_movements
+from care.fixtures.operations import (
+    STOCK_APPOINTMENT_NOTES,
+    load_clinic_sessions,
+    load_stock_movements,
+)
+from care.fixtures.profiles import (
+    DEPARTMENT_PROFILES,
+    EQUIPMENT,
+    ERNAKULAM,
+    KERALA,
+    PATIENTS,
+    PRIMARY_SITE,
+    REFERRAL_SITE,
+    ROOM_PROFILES,
+    SUPPLIERS,
+    staff_details,
+)
 from care.fixtures.questionnaires import load_questionnaires
 from care.fixtures.reports import load_documents
 
@@ -44,25 +62,24 @@ def log(message):
     print(message)  # noqa: T201
 
 
-def create_foundation(base):  # noqa: PLR0915, PLR0912
+def create_foundation(base):  # noqa: PLR0915
     password = "Ohcn@123"
 
     geo_organization = base.create_organization(
-        org_type=OrganizationTypeChoices.govt.value, name="Kerala"
+        org_type=OrganizationTypeChoices.govt.value, name="Kerala", metadata=KERALA
     )
     base.create_organization(
         org_type=OrganizationTypeChoices.govt.value,
         parent=geo_organization.id,
         name="Ernakulam",
+        metadata=ERNAKULAM,
     )
-    suppliers = []
-    for _ in range(3):
-        suppliers.append(
-            base.create_organization(
-                org_type=OrganizationTypeChoices.product_supplier.value,
-                name=f"Supplier {base.fake.company()}",
-            )
+    suppliers = [
+        base.create_organization(
+            org_type=OrganizationTypeChoices.product_supplier.value, name=name
         )
+        for name in SUPPLIERS
+    ]
     role_org_names = [
         "Volunteer",
         "Doctor",
@@ -82,6 +99,7 @@ def create_foundation(base):  # noqa: PLR0915, PLR0912
         geo_organization.id,
         name=PRIMARY_FACILITY,
         facility_type="Private Hospital",
+        **PRIMARY_SITE,
     )
     facility_id = facility.id
     log("Loading facility completed")
@@ -92,13 +110,19 @@ def create_foundation(base):  # noqa: PLR0915, PLR0912
     if admin_org:
         departments["Administration"] = admin_org
     for name in FACILITY_DEPARTMENTS:
-        departments[name] = base.create_facility_organization(facility_id, name=name)
+        departments[name] = base.create_facility_organization(
+            facility_id,
+            name=name,
+            org_type="dept",
+            description=DEPARTMENT_PROFILES[name],
+        )
     general_medicine = departments["General Medicine"]
     log("Loading departments completed")
 
     ward = base.create_location(
         facility_id,
         name="Ward A",
+        description=ROOM_PROFILES["Ward A"],
         form=FacilityLocationFormChoices.wa.value,
         mode=FacilityLocationModeChoices.kind.value,
         organizations=[general_medicine.id],
@@ -107,16 +131,23 @@ def create_foundation(base):  # noqa: PLR0915, PLR0912
         base.create_location(
             facility_id,
             name=f"Bed {idx}",
-            description=f"Bed {idx} in {ward.name}",
+            description=f"General medicine observation bed {idx} in {ward.name}.",
             parent=ward.id,
             form=FacilityLocationFormChoices.bd.value,
             mode=FacilityLocationModeChoices.instance.value,
+            operational_status=FacilityLocationOperationalStatusChoices.U.value,
             organizations=[general_medicine.id],
         )
     log("Loading locations completed")
 
-    for i in range(1, 6):
-        base.create_device(facility_id, registered_name=f"Device {i}")
+    for label, bedside_name, asset_code in EQUIPMENT:
+        base.create_device(
+            facility_id,
+            registered_name=label,
+            user_friendly_name=bedside_name,
+            identifier=f"EKM-{asset_code}",
+            serial_number=f"SIM-{asset_code}",
+        )
     log("Loading devices completed")
 
     roles = base.get_roles()
@@ -133,25 +164,45 @@ def create_foundation(base):  # noqa: PLR0915, PLR0912
                 }
             ],
             username=username,
+            **staff_details(username),
             email=f"{username}@care.test",
             password=password,
         )
         created_users[role_name] = user
     log("Loading users completed")
 
-    patients = []
-    for _ in range(10):
-        patients.append(base.create_patient(geo_organization.id))
+    clinic_time = getattr(base, "at", None) or timezone.localtime()
+    patients = [
+        base.create_patient(
+            geo_organization.id, **profile.registration(clinic_time.date(), index)
+        )
+        for index, profile in enumerate(PATIENTS)
+    ]
     log("Loading patients completed")
 
     encounters = {}
-    for patient in patients:
-        encounters[patient.id] = base.create_encounter(
+    morning = clinic_time.replace(hour=7, minute=0, second=0, microsecond=0)
+    for index, patient in enumerate(patients):
+        started = (morning + timedelta(minutes=index * 5)).isoformat()
+        visit = base.create_encounter(
             patient.id,
             facility_id,
             organizations=[general_medicine.id],
             status=StatusChoices.in_progress.value,
+            encounter_class="amb",
+            priority="routine",
+            period={"start": started},
         )
+        # The API stamps the initial status transition with wall-clock time. Keep it
+        # consistent with the clinic day without changing the registration timestamp.
+        Encounter.objects.filter(external_id=visit.id).update(
+            status_history={
+                "history": [
+                    {"status": StatusChoices.in_progress.value, "moved_at": started}
+                ]
+            }
+        )
+        encounters[patient.id] = visit
     log("Loading encounters completed")
 
     admin_org = departments.get("Administration")
@@ -169,7 +220,7 @@ def create_foundation(base):  # noqa: PLR0915, PLR0912
         geo_organization.id,
         name=SECONDARY_FACILITY,
         facility_type="Private Hospital",
-        is_public=True,
+        **REFERRAL_SITE,
     )
     log("Loading secondary facility completed")
 
@@ -232,6 +283,7 @@ def load_lab_definitions(base, facility_id, departments):
     lab_location = base.create_location(
         facility_id,
         name="Bio-Chemistry Lab",
+        description=ROOM_PROFILES["Bio-Chemistry Lab"],
         form=FacilityLocationFormChoices.ro.value,
         mode=FacilityLocationModeChoices.kind.value,
         organizations=[laboratory.id],
@@ -252,6 +304,8 @@ def load_lab_definitions(base, facility_id, departments):
     lab_service = base.create_healthcare_service(
         facility_id,
         name="Pathology Lab",
+        extra_details="Processes outpatient and ward specimens in the Bio-Chemistry Lab. Booking staff can track collection, sample receipt and the final report.",
+        managing_organization=laboratory.id,
         internal_type=HealthcareServiceInternalType.lab.value,
         styling_metadata={"careIcon": "microscope"},
         locations=[lab_location.id],
@@ -274,6 +328,7 @@ def load_inventory(base, facility_id, departments, suppliers, transfer_destinati
     pharmacy_location = base.create_location(
         facility_id,
         name="Pharmacy",
+        description=ROOM_PROFILES["Pharmacy"],
         form=FacilityLocationFormChoices.ro.value,
         mode=FacilityLocationModeChoices.kind.value,
         organizations=[pharmacy.id],
@@ -282,12 +337,15 @@ def load_inventory(base, facility_id, departments, suppliers, transfer_destinati
     base.create_healthcare_service(
         facility_id,
         name="Main Pharmacy",
+        extra_details="Dispenses outpatient prescriptions and supplies Ward A from the on-site pharmacy.",
+        managing_organization=pharmacy.id,
         internal_type=HealthcareServiceInternalType.pharmacy.value,
         styling_metadata={},
         locations=[pharmacy_location.id],
     )
 
-    category_names = {item["category"] for item in INVENTORY_ITEMS}
+    opening_items = [item for item in INVENTORY_ITEMS if item.get("stock_quantity")]
+    category_names = {item["category"] for item in opening_items}
     categories = {}
     for category_name in category_names:
         categories[category_name] = {
@@ -316,7 +374,7 @@ def load_inventory(base, facility_id, departments, suppliers, transfer_destinati
         supplier_orders[idx] = (request_order, delivery_order)
 
     transfer_seed = None
-    for idx, item in enumerate(INVENTORY_ITEMS):
+    for idx, item in enumerate(opening_items):
         request_order, delivery_order = supplier_orders[idx % len(suppliers)]
 
         product, product_knowledge = base.create_facility_product(
@@ -410,6 +468,7 @@ def setup_managing_organization(base, role_orgs, geo_id, password):
             user = base.create_user(
                 geo_id,
                 username=user_def["username"],
+                **staff_details(user_def["username"]),
                 email=f"{user_def['username']}@care.test",
                 password=password,
             )
@@ -481,7 +540,7 @@ def load_scheduling(base, facility_id, created_users, patients, departments, rol
                 facility_id,
                 slot_id=slots[idx].id,
                 patient_id=patient.id,
-                note=f"Auto-booked fixture appointment {idx + 1}",
+                note=STOCK_APPOINTMENT_NOTES[idx],
             )
 
 
