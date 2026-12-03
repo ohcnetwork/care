@@ -68,7 +68,7 @@ pipenv run python manage.py test care.emr --keepdb --parallel --shuffle   # host
 ```bash
 pipenv run ruff check --fix .
 pipenv run ruff format .
-pre-commit run --all-files     # what CI runs (on the PR diff)
+pre-commit run --all-files
 ```
 
 ## Code Style
@@ -132,7 +132,7 @@ A typical resource touches these pieces:
    - There is no list hook: do list authz in `get_queryset` and raise `PermissionDenied`.
 4. **Permissions**: `care/security/permissions/<x>.py`. An `Enum` of `Permission(name, description, PermissionContext.X, [roles])`. The member `.name` is the global slug. Register the enum in `PermissionController.internal_permission_handlers` (`care/security/permissions/base.py`). `manage.py sync_permissions_roles` writes them to the DB.
 5. **Authorization**: `care/security/authorization/<x>.py`. An `AuthorizationHandler` subclass with `can_*` / `get_*` methods. Register it with `AuthorizationController.register_internal_controller(...)` and import it in `care/security/authorization/__init__.py`. Call it as `AuthorizationController.call("can_x", user, obj)`.
-   - Handler method names are cached **globally by name**, so `can_*` / `get_*` names must be unique across handlers. Name helpers that must not be dispatched with another prefix (e.g. `check_permission_in_encounter`).
+   - Handler method names are cached **globally by name**; keep newly defined `can_*` / `get_*` names unique among internal handlers, while override handlers reuse names and later overrides win when the cache is built. Name helpers that must not be dispatched with another prefix (e.g. `check_permission_in_encounter`).
    - Org checks use `check_permission_in_facility_organization(perms, user, orgs=..., facility=..., root=...)` with an object's `facility_organization_cache`. Every encounter/location cache includes the facility's root org (`facility.default_internal_organization`).
    - Some FKs are nullable, e.g. `ServiceRequest.encounter`, `Specimen.service_request`, `Referral.encounter`. Authz and serializers must handle `None`.
 6. **Routes**: `config/api_router.py`. Add nested routers to the `urlpatterns` list at the bottom too.
@@ -141,9 +141,9 @@ A typical resource touches these pieces:
 
 ### Tests
 
-- API tests subclass `CareAPITestBase` (`care/utils/tests/base.py`). It provides `create_user`, `create_patient`, `create_facility(user=)`, `create_facility_organization`, `create_encounter`, `create_service_request`, `create_role_with_permissions([perm.name])`, `attach_role_facility_organization_user`, and `attach_role_organization_user`, all built with `model_bakery`. Authenticate with `self.client.force_authenticate(user=...)`.
+- API tests subclass `CareAPITestBase` (`care/utils/tests/base.py`). It provides `create_user`, `create_patient`, `create_facility(user=)`, `create_facility_organization`, `create_encounter`, `create_service_request`, `create_role_with_permissions([perm.name])`, `attach_role_facility_organization_user`, and `attach_role_organization_user`. Authenticate with `self.client.force_authenticate(user=...)`.
 - For facility-wide permissions, attach the role to `facility.default_internal_organization`. For patient-scoped permissions, create a `PatientUser(patient=, user=, role=)`.
-- Valueset validation is stubbed out globally in tests, so any code passes.
+- API tests stub valueset lookup by default; tests that restore `validate_valueset` can reject codes.
 - `model_to_dict(obj)` includes JSON fields at their model defaults (e.g. `body_site={}`), which pydantic specs may reject. Exclude them, or build payloads explicitly.
 
 ### Migrations
@@ -166,7 +166,7 @@ Keep these stable when changing core models or APIs. Don't commit a local `plugi
 
 - Default branch: `develop`. PRs are squash-merged.
 - Branches are named after the Jira ticket: `ENG-<number>` or `ENG-<number>-<slug>`.
-- PR titles **must** start with `[ENG-<number>]`; CI enforces this. Squashed commits read `[ENG-1314] Title (#3884)`.
+- PR titles **must** start with `[ENG-<number>]`; CI enforces this for non-bot PR authors. Squashed commits read `[ENG-1314] Title (#3884)`.
 - CI runs lint (pre-commit on the diff) and tests (Docker: checkmigration, load-fixtures, test-coverage).
 
 ## Autonomous AI Workflow
