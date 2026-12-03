@@ -68,7 +68,7 @@ pipenv run python manage.py test care.emr --keepdb --parallel --shuffle   # host
 ```bash
 pipenv run ruff check --fix .
 pipenv run ruff format .
-pre-commit run --all-files     # what CI runs (on the PR diff)
+pre-commit run --all-files
 ```
 
 ## Code Style
