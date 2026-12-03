@@ -141,7 +141,7 @@ A typical resource touches these pieces:
 
 ### Tests
 
-- API tests subclass `CareAPITestBase` (`care/utils/tests/base.py`). It provides `create_user`, `create_patient`, `create_facility(user=)`, `create_facility_organization`, `create_encounter`, `create_service_request`, `create_role_with_permissions([perm.name])`, `attach_role_facility_organization_user`, and `attach_role_organization_user`, all built with `model_bakery`. Authenticate with `self.client.force_authenticate(user=...)`.
+- API tests subclass `CareAPITestBase` (`care/utils/tests/base.py`). It provides `create_user`, `create_patient`, `create_facility(user=)`, `create_facility_organization`, `create_encounter`, `create_service_request`, `create_role_with_permissions([perm.name])`, `attach_role_facility_organization_user`, and `attach_role_organization_user`. Authenticate with `self.client.force_authenticate(user=...)`.
 - For facility-wide permissions, attach the role to `facility.default_internal_organization`. For patient-scoped permissions, create a `PatientUser(patient=, user=, role=)`.
 - Valueset validation is stubbed out globally in tests, so any code passes.
 - `model_to_dict(obj)` includes JSON fields at their model defaults (e.g. `body_site={}`), which pydantic specs may reject. Exclude them, or build payloads explicitly.
