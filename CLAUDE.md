@@ -166,7 +166,7 @@ Keep these stable when changing core models or APIs. Don't commit a local `plugi
 
 - Default branch: `develop`. PRs are squash-merged.
 - Branches are named after the Jira ticket: `ENG-<number>` or `ENG-<number>-<slug>`.
-- PR titles **must** start with `[ENG-<number>]`; CI enforces this. Squashed commits read `[ENG-1314] Title (#3884)`.
+- PR titles **must** start with `[ENG-<number>]`; CI enforces this for non-bot PR authors. Squashed commits read `[ENG-1314] Title (#3884)`.
 - CI runs lint (pre-commit on the diff) and tests (Docker: checkmigration, load-fixtures, test-coverage).
 
 ## Autonomous AI Workflow
