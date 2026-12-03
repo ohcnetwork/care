@@ -338,14 +338,22 @@ class FacilityOrganizationUsersViewSet(EMRModelViewSet):
                 "Cannot delete the last admin user in the root organization"
             )
 
+    def lock_organization(self):
+        # Removals and role changes lock the organization row first, so two of
+        # them can't both pass the last-admin checks before either is saved
+        FacilityOrganization.objects.select_for_update().get(
+            id=self.get_organization_obj().id
+        )
+
     def destroy(self, request, *args, **kwargs):
-        # Lock the organization so that two removals can't both pass
-        # validate_destroy before either is saved
         with transaction.atomic():
-            FacilityOrganization.objects.select_for_update().get(
-                id=self.get_organization_obj().id
-            )
+            self.lock_organization()
             return super().destroy(request, *args, **kwargs)
+
+    def handle_update(self, instance, request_data):
+        with transaction.atomic():
+            self.lock_organization()
+            return super().handle_update(instance, request_data)
 
     def authorize_destroy(self, instance):
         organization = self.get_organization_obj()
