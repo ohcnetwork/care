@@ -354,8 +354,13 @@ class FacilityOrganizationUsersViewSet(EMRModelViewSet):
         with transaction.atomic():
             self.lock_organization()
             # Read the membership again under the lock, so validate_data checks
-            # its current role rather than the one loaded before the lock
-            instance = get_object_or_404(FacilityOrganizationUser, id=instance.id)
+            # its current role rather than the one loaded before the lock. It
+            # must belong to the organization in the URL, which is the one locked.
+            instance = get_object_or_404(
+                FacilityOrganizationUser,
+                id=instance.id,
+                organization=self.get_organization_obj(),
+            )
             return super().handle_update(instance, request_data)
 
     def authorize_destroy(self, instance):

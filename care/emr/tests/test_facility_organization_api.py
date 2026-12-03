@@ -293,3 +293,48 @@ class FacilityOrganizationUserApiTestCases(CareAPITestBase):
             "Cannot delete the last user from the root organization",
             status_code=400,
         )
+
+    def test_upsert_through_child_organization_keeps_root_admin(self):
+        """
+        A role change sent through a child organization's URL cannot change a
+        member of the root organization, so the root keeps its only admin.
+        """
+
+        user = self.create_user()
+        facility = self.create_facility(user=user)
+        facility_root_organization = facility.default_internal_organization
+        admin_org_user = FacilityOrganizationUser.objects.get(
+            organization=facility_root_organization, user=user
+        )
+        admin_role = admin_org_user.role
+        child_organization = self.create_facility_organization(
+            facility=facility, parent=facility_root_organization, org_type="team"
+        )
+        staff_role = self.create_role_with_permissions(
+            permissions=[
+                FacilityOrganizationPermissions.can_view_facility_organization.name,
+            ],
+        )
+
+        self.client.force_authenticate(self.super_user)
+        response = self.client.post(
+            reverse(
+                "facility-organization-users-upsert",
+                kwargs={
+                    "facility_external_id": facility.external_id,
+                    "facility_organizations_external_id": child_organization.external_id,
+                },
+            ),
+            data={
+                "datapoints": [
+                    {
+                        "id": str(admin_org_user.external_id),
+                        "role": str(staff_role.external_id),
+                    }
+                ]
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        admin_org_user.refresh_from_db()
+        self.assertEqual(admin_org_user.role, admin_role)
