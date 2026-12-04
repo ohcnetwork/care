@@ -7,11 +7,13 @@ from pydantic.experimental.missing_sentinel import MISSING
 from care.emr.models.action import Action
 from care.emr.resources.base import EMRResource
 from care.emr.resources.facility.spec import FacilityReadSpec
+from care.facility.models import Facility
 
 
 class ActionContextOptions(str, Enum):
     APPOINTMENT = "APPOINTMENT"
     PATIENT = "PATIENT"
+    ENCOUNTER = "ENCOUNTER"
 
 
 class BaseActionConfigurationSpec(EMRResource):
@@ -29,6 +31,10 @@ class ActionConfigurationWriteSpec(BaseActionConfigurationSpec):
     performable: bool
     action_context: ActionContextOptions
     facility: UUID4 | None = None
+
+    def perform_extra_deserialization(self, is_update, obj):
+        if not is_update and self.facility:
+            obj.facility = Facility.objects.get(external_id=self.facility)
 
 
 class ActionConfigurationUpdateSpec(BaseActionConfigurationSpec):
