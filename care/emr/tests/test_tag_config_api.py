@@ -370,6 +370,207 @@ class TestTagConfigAPI(CareAPITestBase):
 
     # Test cases for update tagconfig
 
+    # Duplicate tag name validation
+    # Blocked cases
+
+    def assert_duplicate_blocked(self, response):
+        self.assertContains(
+            response, "A tag config with this name already exists", status_code=400
+        )
+
+    def test_create_duplicate_instance_tag_config(self):
+        """Instance tag with the same name as another instance tag is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP")
+        response = self.client.post(
+            self.base_url, self.generate_tag_config_data(display="VIP"), format="json"
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_create_duplicate_tag_config_ignores_case_and_whitespace(self):
+        """Name comparison ignores case and surrounding whitespace"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP")
+        response = self.client.post(
+            self.base_url,
+            self.generate_tag_config_data(display="  vip "),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_create_duplicate_tag_config_in_same_facility(self):
+        """Facility tag with the same name as another tag in that facility is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP", facility=self.facility)
+        response = self.client.post(
+            self.base_url,
+            self.generate_tag_config_data(
+                display="VIP", facility=self.facility.external_id
+            ),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_create_facility_tag_config_with_instance_tag_name(self):
+        """Facility tag with the same name as an instance tag is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP")
+        response = self.client.post(
+            self.base_url,
+            self.generate_tag_config_data(
+                display="VIP", facility=self.facility.external_id
+            ),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_create_duplicate_child_tag_config_under_same_parent(self):
+        """Instance child tag with the same name under the same parent is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        parent = self.create_tag_config(display="Severity")
+        self.create_tag_config(display="High", parent=parent)
+        response = self.client.post(
+            self.base_url,
+            self.generate_tag_config_data(display="High", parent=parent.external_id),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_create_duplicate_child_tag_config_under_same_parent_in_facility(self):
+        """Facility child tag with the same name under the same parent is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        parent = self.create_tag_config(display="Severity", facility=self.facility)
+        self.create_tag_config(display="High", parent=parent, facility=self.facility)
+        response = self.client.post(
+            self.base_url,
+            self.generate_tag_config_data(
+                display="High",
+                parent=parent.external_id,
+                facility=self.facility.external_id,
+            ),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_create_tag_config_with_archived_tag_name(self):
+        """Archived tags still reserve their name"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP", status=TagStatus.archived.value)
+        response = self.client.post(
+            self.base_url, self.generate_tag_config_data(display="VIP"), format="json"
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_update_instance_tag_config_to_duplicate_name(self):
+        """Renaming an instance tag to an existing instance tag name is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP")
+        tag_config = self.create_tag_config(display="Other")
+        response = self.client.put(
+            self.get_detail_url(tag_config.external_id),
+            self.generate_tag_config_data(display="vip"),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_update_facility_tag_config_to_duplicate_name_in_same_facility(self):
+        """Renaming a facility tag to another name in that facility is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP", facility=self.facility)
+        tag_config = self.create_tag_config(display="Other", facility=self.facility)
+        response = self.client.put(
+            self.get_detail_url(tag_config.external_id),
+            self.generate_tag_config_data(display="VIP"),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_update_facility_tag_config_to_instance_tag_name(self):
+        """Renaming a facility tag to an instance tag name is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP")
+        tag_config = self.create_tag_config(display="Other", facility=self.facility)
+        response = self.client.put(
+            self.get_detail_url(tag_config.external_id),
+            self.generate_tag_config_data(display="VIP"),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    def test_update_child_tag_config_to_sibling_name(self):
+        """Renaming a child tag to a sibling's name is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        parent = self.create_tag_config(display="Severity")
+        self.create_tag_config(display="High", parent=parent)
+        tag_config = self.create_tag_config(display="Low", parent=parent)
+        response = self.client.put(
+            self.get_detail_url(tag_config.external_id),
+            self.generate_tag_config_data(display="High"),
+            format="json",
+        )
+        self.assert_duplicate_blocked(response)
+
+    # Allowed cases
+
+    def assert_create_allowed(self, **data):
+        response = self.client.post(
+            self.base_url, self.generate_tag_config_data(**data), format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
+    def test_create_tag_config_with_same_name_for_different_resource(self):
+        """Same name is allowed for a different resource"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP", resource=TagResource.patient.value)
+        self.assert_create_allowed(display="VIP", resource=TagResource.encounter.value)
+
+    def test_create_tag_config_with_same_name_under_different_parent(self):
+        """Same name is allowed under a different parent"""
+        self.client.force_authenticate(user=self.superuser)
+        severity = self.create_tag_config(display="Severity")
+        priority = self.create_tag_config(display="Priority")
+        self.create_tag_config(display="High", parent=severity)
+        self.assert_create_allowed(display="High", parent=priority.external_id)
+
+    def test_create_child_tag_config_with_same_name_as_root_tag(self):
+        """Same name is allowed for a root tag and a child tag"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="High")
+        parent = self.create_tag_config(display="Severity")
+        self.assert_create_allowed(display="High", parent=parent.external_id)
+
+    def test_create_tag_config_with_same_name_in_different_facility(self):
+        """Same name is allowed in a different facility"""
+        self.client.force_authenticate(user=self.superuser)
+        other_facility = self.create_facility(
+            name="Other Facility", user=self.superuser
+        )
+        self.create_tag_config(display="VIP", facility=other_facility)
+        self.assert_create_allowed(display="VIP", facility=self.facility.external_id)
+
+    def test_create_instance_tag_config_with_facility_tag_name(self):
+        """Instance tag with the same name as a facility tag is allowed"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP", facility=self.facility)
+        self.assert_create_allowed(display="VIP")
+
+    def test_create_tag_config_with_deleted_tag_name(self):
+        """Deleted tags do not reserve their name"""
+        self.client.force_authenticate(user=self.superuser)
+        self.create_tag_config(display="VIP", deleted=True)
+        self.assert_create_allowed(display="VIP")
+
+    def test_update_tag_config_without_changing_name(self):
+        """Updating a tag without renaming it does not match itself"""
+        self.client.force_authenticate(user=self.superuser)
+        tag_config = self.create_tag_config(display="VIP", facility=self.facility)
+        response = self.client.put(
+            self.get_detail_url(tag_config.external_id),
+            self.generate_tag_config_data(display="VIP", priority=5),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
     def test_update_tag_config_as_superuser(self):
         """Test updating a tag config as superuser"""
         self.client.force_authenticate(user=self.superuser)

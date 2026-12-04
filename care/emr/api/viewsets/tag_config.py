@@ -1,6 +1,6 @@
 from django.db.models import Q
 from django_filters import rest_framework as filters
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
 
 from care.emr.api.viewsets.base import (
@@ -54,6 +54,30 @@ class TagConfigViewSet(
     filterset_class = TagConfigFilters
     filter_backends = [filters.DjangoFilterBackend, OrderingFilter]
     ordering_fields = ["priority", "created_date", "modified_date"]
+
+    def validate_data(self, instance, model_obj=None):
+        queryset = TagConfig.objects.filter(display__iexact=instance.display.strip())
+        if model_obj:
+            queryset = queryset.exclude(id=model_obj.id)
+            resource = model_obj.resource
+            parent = model_obj.parent
+            facility = model_obj.facility
+        else:
+            resource = instance.resource
+            parent = None
+            if instance.parent:
+                parent = get_object_or_404(TagConfig, external_id=instance.parent)
+            facility = None
+            if instance.facility:
+                facility = get_object_or_404(Facility, external_id=instance.facility)
+        queryset = queryset.filter(resource=resource, parent=parent)
+        if facility:
+            queryset = queryset.filter(Q(facility=facility) | Q(facility__isnull=True))
+        else:
+            queryset = queryset.filter(facility__isnull=True)
+        if queryset.exists():
+            raise ValidationError("A tag config with this name already exists")
+        return super().validate_data(instance, model_obj)
 
     def authorize_retrieve(self, model_instance):
         if model_instance.facility and not AuthorizationController.call(
