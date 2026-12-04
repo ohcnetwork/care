@@ -7,7 +7,7 @@ from care.security.roles.role import (
 )
 
 
-class ActivityDefinitionPermissions(enum.Enum):
+class ActionConfigurationPermissions(enum.Enum):
     can_write_facility_action_configuration = Permission(
         "Can Write Facility Action Configuration",
         "",
