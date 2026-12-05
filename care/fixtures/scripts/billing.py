@@ -3,13 +3,16 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from care.emr.models.account import Account
+from care.emr.models.charge_item import ChargeItem
 from care.emr.models.charge_item_definition import ChargeItemDefinition
+from care.emr.models.invoice import Invoice
 from care.emr.resources.account.sync_items import sync_account_items
 from care.emr.resources.charge_item.apply_charge_item_definition import (
     apply_charge_item_definition,
 )
 from care.emr.resources.charge_item.spec import ChargeItemResourceOptions
 from care.emr.resources.invoice.sync_items import sync_invoice_items
+from care.fixtures.base import slugify
 from care.fixtures.billing import BILLING_ACCOUNTS
 from care.fixtures.constants import (
     AGE_DISCOUNT_RULES,
@@ -70,8 +73,19 @@ def _charge(
     performer=None,
     note="",
 ):
-    # The same evaluator used by service-request creation applies catalogue discounts
-    # and the facility's monetary configuration before totals are copied onto a bill.
+    # Only an unbilled charge or a line on this same draft can be repriced.
+    protected = ChargeItem.objects.filter(
+        external_id=stable_id("emr.ChargeItem", key)
+    ).exclude(paid_invoice=None, status="billable")
+    if invoice and invoice.status == "draft":
+        protected = protected.exclude(paid_invoice=invoice)
+    if existing := protected.first():
+        # Older collection fees had an accession but no link to the requisition.
+        if resource_type and not existing.service_resource_id:
+            existing.service_resource = resource_type
+            existing.service_resource_id = str(order.external_id)
+            existing.save(update_fields=["service_resource", "service_resource_id"])
+        return existing
     encounter = order.encounter if order else account.primary_encounter
     calculated = apply_charge_item_definition(
         deepcopy(definition) if reverse else definition,
@@ -146,6 +160,7 @@ def _lab_charges(base, index, order, sample, account, *, invoice=None, paid_at=N
                 datetime.fromisoformat(sample.collection["collected_date_time"]),
                 invoice=invoice,
                 paid_at=paid_at,
+                resource_type=ChargeItemResourceOptions.service_request.value,
                 performer=sample.created_by,
                 note=f"Accession {sample.accession_identifier}",
             )
@@ -170,6 +185,14 @@ def _load_patient_accounts(base, fi, definitions, billed_visits):
     facility = base.facilities[fi]
     for i, encounter in enumerate(base.encounters):
         if encounter.facility_id != facility.pk or encounter.pk in billed_visits:
+            continue
+        existing = _posted_invoice(f"invoice-{i}")
+        if existing:
+            account = existing.account
+            base.visit_accounts[encounter.pk] = account
+            # Later services can accrue separately from the posted visit invoice.
+            _visit_lab_charges(base, encounter, i, account)
+            _refresh_account(account, existing.issue_date or existing.created_date)
             continue
         patient = base.patients[i]
         start = datetime.fromisoformat(encounter.period["start"])
@@ -308,9 +331,15 @@ def _load_patient_accounts(base, fi, definitions, billed_visits):
 
 def _upgrade_catalogue_rates(base):
     """Correct the original catalogue templates without repricing posted charge snapshots."""
-    titles = [test["charge_item_definition"]["title"] for test in LAB_TESTS]
+    slugs = [
+        ChargeItemDefinition.calculate_slug_from_facility(
+            facility.external_id, slugify(test["charge_item_definition"]["title"])
+        )
+        for facility in base.facilities
+        for test in LAB_TESTS
+    ]
     for definition in ChargeItemDefinition.objects.filter(
-        facility__in=base.facilities, title__in=titles
+        facility__in=base.facilities, slug__in=slugs
     ):
         legacy_taxes = [
             part
@@ -424,6 +453,15 @@ def prior_visit_account(base, encounter):
     return account
 
 
+def _posted_invoice(key):
+    return (
+        Invoice.objects.filter(external_id=stable_id("emr.Invoice", key))
+        .exclude(status="draft")
+        .select_related("account")
+        .first()
+    )
+
+
 def _pharmacy_invoice(base, key, dispense, account, at, *, credit=False):
     prefix = "CR" if credit else "RX"
     return base.put(
@@ -471,6 +509,23 @@ def _refresh_account(account, at):
     )
 
 
+def retire_unissued_pharmacy_charges(base, keys):
+    # Withdraw the accrued charge alongside its unissued fixture dispense.
+    if not base.cohort_exists or not keys:
+        return
+    charges = ChargeItem.objects.filter(
+        external_id__in=[
+            stable_id("emr.ChargeItem", f"pharmacy-issue-{key}") for key in keys
+        ],
+        paid_invoice=None,
+        status="billable",
+    )
+    accounts = set(charges.values_list("account_id", flat=True))
+    charges.update(deleted=True)
+    for account in Account.objects.filter(pk__in=accounts):
+        _refresh_account(account, base.at)
+
+
 def link_pharmacy_charge(base, key, dispense, at):
     account = base.visit_accounts.get(dispense.encounter_id)
     if not account:
@@ -481,12 +536,15 @@ def link_pharmacy_charge(base, key, dispense, at):
         return
     # Existing catalogue invoices remain posted. A new issue can still accrue to
     # their open account. A completed counter sale on a new account gets a receipt.
+    if dispense.charge_item_id and dispense.charge_item.paid_invoice_id:
+        return
+    sale_key = f"pharmacy-sale-{key}"
+    if _posted_invoice(sale_key):
+        return
     handed_over = dispense.when_handed_over
     invoice = None
     if handed_over and account.pk not in base.open_catalogue_accounts:
-        invoice = _pharmacy_invoice(
-            base, f"pharmacy-sale-{key}", dispense, account, handed_over
-        )
+        invoice = _pharmacy_invoice(base, sale_key, dispense, account, handed_over)
     charge = _charge(
         base,
         f"pharmacy-issue-{key}",
@@ -536,6 +594,8 @@ def credit_pharmacy_return(base, key, dispense, order, qty, at):
     if order.patient_invoice_id and order.patient_invoice.external_id != stable_id(
         "emr.Invoice", invoice_key
     ):
+        return
+    if _posted_invoice(invoice_key):
         return
     # CARE issues a negative invoice for accepted returns. Cash reimbursement is
     # a later action. Use the same visit account as the original dispensing.

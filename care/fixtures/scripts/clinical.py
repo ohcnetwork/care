@@ -328,18 +328,22 @@ def seed_visit(ctx, i, fi, clinician, nurse):
     stay, current = stay_for(i, fi)
     name, gender, dob = demographics(ctx, i, stay)
     locality, pincode = LOCALITIES[(i * 5 + fi) % len(LOCALITIES)]
-    patient = ctx.put(
+    patient, new_patient = ctx.put_with_status(
         "emr.Patient",
         f"patient-{i}",
-        name=name,
-        gender=gender,
-        date_of_birth=dob,
-        year_of_birth=dob.year,
-        blood_group=("O_positive", "A_positive", "B_positive", "AB_negative")[i % 4],
-        phone_number=f"+447700900{i:03}",
-        geo_organization=ctx.geo,
-        address=f"{HOUSES[i % len(HOUSES)]}, {STREETS[(i // 3) % len(STREETS)]}, {locality}, Kochi, Ernakulam, Kerala",
-        pincode=pincode,
+        initial_fields={
+            "name": name,
+            "gender": gender,
+            "date_of_birth": dob,
+            "year_of_birth": dob.year,
+            "blood_group": ("O_positive", "A_positive", "B_positive", "AB_negative")[
+                i % 4
+            ],
+            "phone_number": f"+447700900{i:03}",
+            "geo_organization": ctx.geo,
+            "address": f"{HOUSES[i % len(HOUSES)]}, {STREETS[(i // 3) % len(STREETS)]}, {locality}, Kochi, Ernakulam, Kerala",
+            "pincode": pincode,
+        },
         created_by=clinician,
         updated_by=nurse,
     )
@@ -416,7 +420,8 @@ def seed_visit(ctx, i, fi, clinician, nurse):
             assign_bed(ctx, i, encounter, beds[i % len(beds)], start, end)
         elif free:
             assign_bed(ctx, i, encounter, free[0], start, None)
-    ctx.stamp(patient, start - timedelta(days=40 + i % 100))
+    if new_patient:
+        ctx.stamp(patient, start - timedelta(days=40 + i % 100))
     if created:
         ctx.stamp(encounter, start)
     return patient, encounter, visit_start(encounter)
@@ -508,6 +513,8 @@ def seed_clinical(ctx):
     ):
         facility = encounter.facility
         active = encounter.status == "in_progress"
+        end = encounter.period.get("end")
+        end = datetime.fromisoformat(end) if end else None
         case = ctx.cases[i]
         cond_code, label, site_code, site, note = case[:5]
         onset = case.onset or ("Established before this visit" if case.chronic else "")
@@ -539,16 +546,24 @@ def seed_clinical(ctx):
             recorded_date=start,
             code=coding(SNOMED, cond_code, label),
             body_site=coding(SNOMED, site_code, site),
-            note=note,
+            initial_fields={"note": note},
             created_by=clinician,
             updated_by=clinician,
         )
-        ctx.stamp(condition, start + timedelta(minutes=10))
+        documented = start + timedelta(minutes=10)
+        ctx.stamp(condition, min(documented, end) if end else documented)
         ctx.conditions.append(condition)
+        if end and start + timedelta(minutes=3) > end:
+            ctx.first_vitals.append(None)
+            continue
         vitals = triage_vitals(
             ctx, i, start + timedelta(minutes=3), case, patient, nurse
         )
         ctx.first_vitals.append(vitals["pulse"])
+        if end and start + timedelta(minutes=20) > end:
+            continue
+        recorded = start + timedelta(minutes=25)
+        recorded = min(recorded, end) if end else recorded
         proc = ctx.put(
             "emr.Procedure",
             f"procedure-{i}",
@@ -556,7 +571,7 @@ def seed_clinical(ctx):
             encounter=encounter,
             status="completed",
             is_primary_source=True,
-            recorded_date=start + timedelta(minutes=25),
+            recorded_date=recorded,
             occurrence={
                 "occurrence_datetime": (start + timedelta(minutes=20)).isoformat()
             },
@@ -566,7 +581,7 @@ def seed_clinical(ctx):
             created_by=clinician,
             updated_by=clinician,
         )
-        ctx.stamp(proc, start + timedelta(minutes=25))
+        ctx.stamp(proc, recorded)
         alert = None
         if i == 0:
             alert = (
@@ -592,7 +607,7 @@ def seed_clinical(ctx):
                 vitals["spo2"],
                 "Breathing and oxygen requirements reassessed at the bedside.",
             )
-        if alert:
+        if alert and (not end or start + timedelta(minutes=26) <= end):
             category, severity, resource_type, resource, mitigation_note = alert
             issue = ctx.put(
                 "emr.DetectedIssue",
@@ -613,22 +628,23 @@ def seed_clinical(ctx):
                 resource_type=resource_type,
                 resource_id=resource.external_id,
             )
-            mitigation = ctx.put(
-                "emr.DetectedIssueMitigation",
-                f"mitigation-{i}",
-                detected_issue=issue,
-                note=mitigation_note,
-                created_by=clinician,
-                updated_by=clinician,
-            )
-            ctx.stamp(mitigation, start + timedelta(minutes=33))
+            if not end or start + timedelta(minutes=33) <= end:
+                mitigation = ctx.put(
+                    "emr.DetectedIssueMitigation",
+                    f"mitigation-{i}",
+                    detected_issue=issue,
+                    note=mitigation_note,
+                    created_by=clinician,
+                    updated_by=clinician,
+                )
+                ctx.stamp(mitigation, start + timedelta(minutes=33))
         # The facility's adult recall programme is offered at stable chronic-care visits.
         if (
             not ctx.stays[i]
             and case.chronic
             and age_at(patient, start.date()) >= ADULT_AGE
         ):
-            completed = i % 2 == 0
+            completed = i % 2 == 0 and (not end or start + timedelta(minutes=32) <= end)
             group = ctx.put(
                 "emr.ImmunizationRecommendation",
                 f"group-{i}",

@@ -484,7 +484,7 @@ LAB_TESTS = [
                 "A venous blood specimen collected for the quantitative "
                 "measurement of glucose concentration in blood."
             ),
-            "type_collected": HL7_PLASMA,
+            "type_collected": HL7_BLDV,
             "patient_preparation": [SNOMED_AFTER_FASTING],
             "collection": {"code": SNOMED_PUNCTURE},
             "type_tested": make_type_tested(
@@ -497,6 +497,7 @@ LAB_TESTS = [
                     "Invert gently 8-10 times to mix anticoagulant.",
                     2.0,
                 ),
+                is_derived=True,
                 requirement=(
                     "Refrigerated (2-8°C). Specimen must be centrifuged and "
                     "plasma separated within 2 hours of collection."
@@ -619,7 +620,7 @@ LAB_TESTS = [
                 "Venous blood specimen collected to evaluate cholesterol "
                 "levels including total cholesterol, HDL, LDL, and triglycerides."
             ),
-            "type_collected": HL7_SERUM,
+            "type_collected": HL7_BLDV,
             "patient_preparation": [SNOMED_AFTER_FASTING],
             "collection": {"code": SNOMED_PUNCTURE},
             "type_tested": make_type_tested(
@@ -632,6 +633,7 @@ LAB_TESTS = [
                     2.0,
                 ),
                 single_use=True,
+                is_derived=True,
                 requirement=(
                     "Refrigerated (2-8°C). Allow blood to clot at room "
                     "temperature for 30 minutes."
@@ -741,6 +743,7 @@ def routine_lab(
     title, code, analytes, tube_title, cap, specimen_label, specimen_type, price
 ):
     """Build a laboratory activity with its specimen, results and tariff."""
+    derived = specimen_type in (HL7_PLASMA, HL7_SERUM)
     if cap == HL7_LIGHT_BLUE_CAP:
         container = make_container(
             cap,
@@ -755,10 +758,11 @@ def routine_lab(
         "specimen": {
             "title": tube_title,
             "description": specimen_label,
-            "type_collected": specimen_type,
+            "type_collected": HL7_BLDV if derived else specimen_type,
             "collection": {"code": SNOMED_PUNCTURE},
             "type_tested": make_type_tested(
                 container,
+                is_derived=derived,
                 requirement=specimen_label,
                 retention_unit=UCUM_H,
                 retention_value=24,

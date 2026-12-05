@@ -5,12 +5,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from django.core.management import CommandError
+
 from care.emr.models.activity_definition import ActivityDefinition
 from care.emr.models.diagnostic_report import DiagnosticReport
 from care.emr.models.healthcare_service import HealthcareService
 from care.emr.models.location import FacilityLocation
+from care.emr.models.observation import Observation
 from care.emr.models.observation_definition import ObservationDefinition
 from care.emr.models.resource_category import ResourceCategory
+from care.emr.models.specimen import Specimen
 from care.emr.models.specimen_definition import SpecimenDefinition
 from care.fixtures.base import slugify
 from care.fixtures.constants import LAB_ANALYTES, LAB_TESTS, UCUM_H, analyte_definition
@@ -157,21 +161,36 @@ def _add_test(base, site, facility, test):
 
 
 def _definition_for_analyte(base, facility, analyte):
-    slug = ObservationDefinition.calculate_slug_from_facility(
-        facility.external_id, slugify(analyte.label)
+    expected = analyte_definition(analyte)
+    # A local definition may already occupy the friendly slug. Use a distinct
+    # LOINC-based slug in that case, preserving the local definition and its uses.
+    for slug_value in (slugify(analyte.label), f"demo-loinc-{analyte.code}"):
+        slug = ObservationDefinition.calculate_slug_from_facility(
+            facility.external_id, slug_value
+        )
+        existing = ObservationDefinition.objects.filter(
+            facility=facility, slug=slug
+        ).first()
+        if not existing:
+            created = base.api.create_observation_definition(
+                facility=facility.external_id,
+                title=analyte.label,
+                slug_value=slug_value,
+                category="laboratory",
+                **expected,
+            )
+            return ObservationDefinition.objects.get(external_id=created.id)
+        if existing.permitted_data_type == expected["permitted_data_type"] and all(
+            (getattr(existing, field) or {}).get(key)
+            == (expected.get(field) or {}).get(key)
+            for field in ("code", "permitted_unit")
+            for key in ("system", "code")
+        ):
+            return existing
+    message = (
+        f"Incompatible observation definitions for {analyte.label} at {facility.name}."
     )
-    existing = ObservationDefinition.objects.filter(
-        facility=facility, slug=slug
-    ).first()
-    if existing:
-        return existing
-    created = base.api.create_observation_definition(
-        facility=facility.external_id,
-        title=analyte.label,
-        category="laboratory",
-        **analyte_definition(analyte),
-    )
-    return ObservationDefinition.objects.get(external_id=created.id)
+    raise CommandError(message)
 
 
 def _update_fields(obj, changes):
@@ -182,6 +201,15 @@ def _update_fields(obj, changes):
             changed.append(key)
     if changed:
         obj.save(update_fields=changed)
+
+
+def _stock_definition(model, facility, title, activity):
+    slug = model.calculate_slug_from_facility(facility.external_id, slugify(title))
+    try:
+        return model.objects.get(facility=facility, slug=slug)
+    except (model.DoesNotExist, model.MultipleObjectsReturned) as exc:
+        message = f"Cannot identify {title!r} for activity {activity.title!r} at {facility.name}."
+        raise CommandError(message) from exc
 
 
 def facility_catalogue(base, site, facility):
@@ -197,13 +225,26 @@ def facility_catalogue(base, site, facility):
         if not activities.exists():
             _add_test(base, site, facility, test)
         activity = activities.get()
-        tube = SpecimenDefinition.objects.get(pk=activity.specimen_requirements[0])
-        _update_fields(tube, {"type_collected": test["specimen"]["type_collected"]})
-        # The original definitions and their UUIDs remain the order's source of truth.
-        panel = ObservationDefinition.objects.get(
-            pk=activity.observation_result_requirements[0]
-        )
+        # The API-created stock definitions have facility-scoped slugs. A local
+        # activity revision may reorder its requirements or leave them empty.
+        specimen = test["specimen"]
         data = test["observation"]
+        tube = _stock_definition(
+            SpecimenDefinition, facility, specimen["title"], activity
+        )
+        panel = _stock_definition(
+            ObservationDefinition, facility, data["title"], activity
+        )
+        _update_fields(
+            tube,
+            {
+                "type_collected": specimen["type_collected"],
+                "type_tested": {
+                    **(tube.type_tested or specimen["type_tested"]),
+                    "is_derived": specimen["type_tested"]["is_derived"],
+                },
+            },
+        )
         _update_fields(
             panel,
             {
@@ -232,6 +273,7 @@ def facility_catalogue(base, site, facility):
             dict.fromkeys(
                 [
                     *activity.observation_result_requirements,
+                    panel.pk,
                     *(d.pk for d in definitions),
                 ]
             )
@@ -240,6 +282,9 @@ def facility_catalogue(base, site, facility):
             activity,
             {
                 "observation_result_requirements": required,
+                "specimen_requirements": list(
+                    dict.fromkeys([*activity.specimen_requirements, tube.pk])
+                ),
                 "diagnostic_report_codes": test["activity"]["diagnostic_report_codes"],
             },
         )
@@ -348,7 +393,7 @@ def _result(
         subject_type="encounter",
         subject_id=report.encounter.external_id,
         effective_datetime=moment,
-        status="amended" if correction else "final",
+        status="amended" if correction is not None else "final",
         value_type=definition.permitted_data_type,
         value=result_value,
         main_code=analyte.coding(),
@@ -360,7 +405,7 @@ def _result(
         reference_range=ranges,
         interpretation=interpretation,
         note=f"Corrected after technical review. Previously reported as {correction} {analyte.unit}."
-        if correction
+        if correction is not None
         else "",
     )
     base.stamp(result, moment)
@@ -385,9 +430,28 @@ def _report(
     previous_value=None,
     overrides=None,
 ):
-    partial = state in {"partial", "preliminary"}
+    partial = state == "partial"
     registered = state == "registered"
     status = "final" if state == "corrected" else state
+    unverified = state == "preliminary"
+    conclusion = {
+        "registered": "Specimen received; results pending verification.",
+        "partial": "First results released; remaining measurements are pending.",
+        "corrected": "Technical review complete. A corrected result has been issued.",
+        "final": "Results verified and released.",
+    }.get(state)
+    if unverified:
+        analyte = study.analytes[0]
+        value = (overrides or {}).get(
+            analyte.code,
+            analyte.values[_sample_column(sample_number, len(analyte.values))],
+        )
+        if previous_value is not None:
+            value = previous_value
+        initial_result = (
+            f"Preliminary {analyte.label}: {value} {analyte.unit or ''}".rstrip()
+        )
+        conclusion = f"{initial_result}. Verification pending."
     report = base.put(
         "emr.DiagnosticReport",
         key,
@@ -401,18 +465,19 @@ def _report(
         note="Amended result. The previous value and reason for correction are recorded on the observation."
         if state == "corrected"
         else "",
-        conclusion={
-            "registered": "Specimen received; results pending verification.",
-            "partial": "First results released; remaining measurements are pending.",
-            "preliminary": "Initial result available for review.",
-            "corrected": "Technical review complete. A corrected result has been issued.",
-            "final": "Results verified and released.",
-        }[state],
+        conclusion=conclusion,
         created_by=actor,
         updated_by=actor,
     )
     base.stamp(report, moment)
-    if registered:
+    if unverified:
+        # CARE observations support verified, amended and entered-in-error states.
+        # Until verified, keep the measurement on the preliminary report.
+        Observation.objects.filter(
+            external_id=stable_id("emr.Observation", first_reading),
+            diagnostic_report=report,
+        ).update(deleted=True)
+    if registered or unverified:
         return report
     measurements = list(zip(study.analytes, study.definitions, strict=True))
     if partial:
@@ -420,8 +485,6 @@ def _report(
     for index, (analyte, definition) in enumerate(measurements):
         value = analyte.values[_sample_column(sample_number, len(analyte.values))]
         value = (overrides or {}).get(analyte.code, value)
-        if state == "preliminary" and previous_value is not None:
-            value = previous_value
         _result(
             base,
             report,
@@ -456,7 +519,16 @@ def _seed_order(
     at,
     *,
     overrides=None,
+    end=None,
 ):
+    end_value = encounter.period.get("end")
+    if end_value:
+        encounter_end = datetime.fromisoformat(end_value)
+        end = min(end, encounter_end) if end else encounter_end
+    collected = state != "draft"
+    collection_at = at + timedelta(minutes=6 + number % 11)
+    if end and (collection_at if collected else at) > end:
+        return None, None
     site = base.site_by_facility[encounter.facility_id]
     clinician = attending_clinician(base, encounter)
     collector = base.staff[2 + site * 6]
@@ -488,8 +560,6 @@ def _seed_order(
         updated_by=clinician,
     )
     base.stamp(order, at)
-    collected = state != "draft"
-    collection_at = at + timedelta(minutes=6 + number % 11)
     received_at = collection_at + timedelta(minutes=5 + number % 8)
     sample_status = {"draft": "draft", "unsatisfactory": "unsatisfactory"}.get(
         state, "available"
@@ -514,10 +584,7 @@ def _seed_order(
                 },
                 fasting_status_duration={"value": 8 + number % 5, "unit": UCUM_H},
             )
-        if (
-            study.tube.type_collected["code"] in {"SER", "PLAS"}
-            and state != "unsatisfactory"
-        ):
+        if study.tube.type_tested.get("is_derived") and state != "unsatisfactory":
             processing = [
                 {
                     "description": "Separated by centrifugation before chemistry analysis.",
@@ -557,13 +624,19 @@ def _seed_order(
             service_request=order,
             specimen_definition=study.tube,
             specimen_type=study.tube.type_collected,
-            status="draft",
+            initial_fields={"status": "draft"},
             accession_identifier=f"{sample.accession_identifier}-R",
             note=f"Recollect after insufficient volume on {sample.accession_identifier}.",
             created_by=analyst,
             updated_by=analyst,
         )
         base.stamp(replacement, received_at)
+    elif final:
+        Specimen.objects.filter(
+            external_id=stable_id("emr.Specimen", f"{keys.specimen}-recollection"),
+            service_request=order,
+            status="draft",
+        ).update(deleted=True)
     if state in {"draft", "unsatisfactory"}:
         return order, None
     # Preliminary values precede final sign-off.
@@ -585,6 +658,7 @@ def _seed_order(
             f"{keys.preliminary}-reading",
             number,
             previous_value,
+            overrides,
         )
     return order, _report(
         base,
@@ -723,6 +797,9 @@ def load_diagnostic_history(base):
         observed, case = base.conditions[i], base.cases[i]
         # A symptom can also be the recorded diagnosis, such as undifferentiated fever.
         complaints = case.symptoms or ((None,) if case.code in SYMPTOM_CODES else ())
+        end = encounter.period.get("end")
+        if end and at + timedelta(minutes=3) > datetime.fromisoformat(end):
+            complaints = ()
         for order, complaint in enumerate(complaints):
             symptom = base.put(
                 "emr.Condition",

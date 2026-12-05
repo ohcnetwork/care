@@ -17,9 +17,11 @@ from care.emr.models.activity_definition import ActivityDefinition
 from care.emr.models.allergy_intolerance import AllergyIntolerance
 from care.emr.models.charge_item import ChargeItem
 from care.emr.models.condition import Condition
+from care.emr.models.device import Device
 from care.emr.models.diagnostic_report import DiagnosticReport
 from care.emr.models.encounter import Encounter
 from care.emr.models.invoice import Invoice
+from care.emr.models.location import FacilityLocation
 from care.emr.models.medication_dispense import MedicationDispense
 from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.notes import NoteMessage
@@ -224,10 +226,14 @@ class DefaultFixtureUpgradeTests(TestCase):
         )
         self.assertFalse(Patient.objects.exists())
 
-    @staticmethod
-    def create_original_hospitals():
+    @classmethod
+    def create_original_hospitals(cls):
         with care_fixture_context() as base:
             original = create_foundation(base)
+            primary = Facility.objects.get(external_id=original["facilities"][0])
+            base.load_questionnaires_from_file(
+                [str(primary.geo_organization.external_id)]
+            )
         facility, secondary = [
             Facility.objects.get(external_id=identity)
             for identity in original["facilities"]
@@ -237,6 +243,7 @@ class DefaultFixtureUpgradeTests(TestCase):
         facility.save(update_fields=["name"])
         secondary.name = "SECONDARY FACILITY"
         secondary.save(update_fields=["name"])
+        cls.set_legacy_device_names(facility)
         return facility, secondary
 
     def test_upgrade_and_replay_extend_the_existing_billed_visits(self):
@@ -245,7 +252,7 @@ class DefaultFixtureUpgradeTests(TestCase):
         stock_form = Questionnaire.objects.filter(
             slug="respiratory-support", auth_context="instance"
         )
-        self.assertFalse(stock_form.exists())
+        original_form_id = stock_form.get().external_id
         self.assertIn("Kadavanthra", facility.address)
         self.assertTrue(
             User.objects.filter(
@@ -282,7 +289,7 @@ class DefaultFixtureUpgradeTests(TestCase):
 
         self.assertEqual(Patient.objects.exclude(pk=unrelated.pk).count(), 24)
         self.assertEqual(Facility.objects.count(), 3)
-        self.assertEqual(stock_form.count(), 1)
+        self.assertEqual(stock_form.get().external_id, original_form_id)
         self.assertSetEqual(
             set(
                 Procedure.objects.filter(
@@ -311,6 +318,7 @@ class DefaultFixtureUpgradeTests(TestCase):
         self.assert_safe_prescribing_and_clinic_day()
 
         self.assert_replay_keeps_public_ids(clinic, secondary, referral)
+        self.assertEqual(stock_form.get().external_id, original_form_id)
         first_chart.refresh_from_db()
         self.assertEqual(first_chart.name, "Locally edited patient")
         self.assertEqual(billed_history(original_account_visits), original_billing)
@@ -319,12 +327,40 @@ class DefaultFixtureUpgradeTests(TestCase):
         admin.refresh_from_db()
         self.assertTrue(admin.check_password("changed-after-initial-fixtures"))
 
+    @staticmethod
+    def set_legacy_device_names(facility):
+        original = Device.objects.filter(facility=facility)
+        for identifier, number, nickname in (
+            ("EKM-ECG-01", 1, ""),
+            ("EKM-MON-01", 2, "Recovery monitor"),
+        ):
+            original.filter(identifier=identifier).update(
+                identifier=f"DEV-{number:04d}",
+                registered_name=f"Device {number}",
+                user_friendly_name=nickname,
+                serial_number="",
+            )
+
+    def assert_legacy_device_names(self, facility):
+        original = Device.objects.filter(facility=facility)
+        recorder = original.get(identifier="DEV-0001")
+        self.assertEqual(recorder.registered_name, "Portable ECG recorder")
+        self.assertEqual(recorder.user_friendly_name, "Cardiology ECG cart")
+        monitor = original.get(identifier="DEV-0002")
+        self.assertEqual(monitor.registered_name, "Device 2")
+        self.assertEqual(monitor.user_friendly_name, "Recovery monitor")
+
     def assert_replay_keeps_public_ids(self, clinic, secondary, referral):
         # A saved preview cohort can have both an old default and a local name.
         clinic.name = "Harborview Family Clinic"
         clinic.save(update_fields=["name"])
         secondary.name = "Custom Demo Hospital"
         secondary.save(update_fields=["name"])
+        room = FacilityLocation.objects.get(
+            external_id=stable_id("emr.FacilityLocation", "room-0-0")
+        )
+        room.name = "Local triage room"
+        room.save(update_fields=["name"])
         cohort_models = (
             Facility,
             Patient,
@@ -348,6 +384,8 @@ class DefaultFixtureUpgradeTests(TestCase):
             for model in cohort_models
         }
         call_command("load_fixtures", stdout=StringIO())
+        room.refresh_from_db()
+        self.assertEqual(room.name, "Local triage room")
         clinic.refresh_from_db()
         secondary.refresh_from_db()
         self.assertEqual(clinic.name, "OHC Family Clinic")
@@ -398,6 +436,7 @@ class DefaultFixtureUpgradeTests(TestCase):
         return stock_labs, lot_ids
 
     def assert_catalogue_upgraded_in_place(self, facility, stock_labs, lot_ids):
+        self.assert_legacy_device_names(facility)
         # Catalogue enrichment keeps the stock public IDs, including historical
         # links from the original purchases and billed catalogue entries.
         upgraded_labs = original_lab_definitions(facility)
@@ -481,17 +520,25 @@ class DefaultFixtureUpgradeTests(TestCase):
         self.assertEqual(haemoglobin.main_code["code"], "718-7")
         self.assertEqual(haemoglobin.value["unit"]["code"], "g/dL")
         self.assertEqual(haemoglobin.status, "amended")
-        previous = Observation.objects.get(
-            diagnostic_report__service_request=order,
-            diagnostic_report__status="preliminary",
-            main_code__code="718-7",
+        previous = DiagnosticReport.objects.get(
+            service_request=order, status="preliminary"
         )
-        self.assertNotEqual(previous.value, haemoglobin.value)
+        self.assertFalse(
+            Observation.objects.filter(diagnostic_report=previous).exists()
+        )
+        self.assertIn("Preliminary Hemoglobin: 11.6 g/dL", previous.conclusion)
+        self.assertIn("11.6 g/dL", haemoglobin.note)
+        self.assertEqual(haemoglobin.value["value"], "13.7")
         self.assertGreater(results.count(), 1)
-        charge = ChargeItem.objects.get(
+        charges = ChargeItem.objects.filter(
             service_resource="service_request",
             service_resource_id=str(order.external_id),
         )
+        charge = charges.get(
+            charge_item_definition_id__in=order.activity_definition.charge_item_definitions
+        )
+        collection = charges.get(note=f"Accession {sample.accession_identifier}")
+        self.assertEqual(collection.account_id, charge.account_id)
         self.assertEqual(
             (charge.patient_id, charge.encounter_id, charge.facility_id),
             (maya.pk, order.encounter_id, order.facility_id),

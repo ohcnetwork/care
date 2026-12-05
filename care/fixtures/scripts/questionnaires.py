@@ -12,6 +12,7 @@ from care.emr.resources.common import Coding
 from care.emr.resources.questionnaire.spec import QuestionnaireCreateSpec
 from care.emr.resources.questionnaire.utils import validate_questionnaire_response
 from care.emr.resources.questionnaire_response.spec import QuestionnaireSubmitResult
+from care.fixtures.scripts.cohort import stable_id
 from care.fixtures.scripts.network import attending_clinician
 
 # Published LOINC term for the room environmental reading on each readiness form.
@@ -634,20 +635,47 @@ def seed_handover_revisions(base, site, facility, encounters):
             ],
         )
     )
-    latest = form(base, site, "shift-handover", "Shift handover", "encounter", items)
-    Questionnaire.objects.filter(pk=latest.pk).update(internal_revision=2)
-    latest.internal_revision = 2
+    revised_at = base.at - timedelta(days=6)
+    handover_revision = 2
+    latest = (
+        Questionnaire._base_manager.select_for_update()  # noqa: SLF001 -- include archived fixture forms.
+        .filter(
+            external_id=stable_id(
+                "emr.Questionnaire", f"form-{site}-facility-shift-handover"
+            )
+        )
+        .first()
+    )
+    if latest is None:
+        latest = form(
+            base, site, "shift-handover", "Shift handover", "encounter", items
+        )
+        latest.internal_revision = handover_revision
+        latest.save(update_fields=["internal_revision"])
+        base.stamp(latest, revised_at)
+    elif latest.deleted:
+        latest.deleted = False
+        latest.save(update_fields=["deleted"])
+    # A live edit moves the previous definition to a history row. Seeded answers
+    # continue to use the two definitions that were available on the clinic day.
+    revision_two = (
+        latest
+        if latest.internal_revision == handover_revision
+        else Questionnaire.objects.get(
+            latest_revision=latest, internal_revision=handover_revision
+        )
+    )
     historical = base.put(
         "emr.Questionnaire",
         f"shift-handover-revision-{site}",
-        version=latest.version,
-        title=latest.title,
-        slug=latest.slug,
-        subject_type=latest.subject_type,
-        status=latest.status,
+        version=revision_two.version,
+        title=revision_two.title,
+        slug=revision_two.slug,
+        subject_type=revision_two.subject_type,
+        status=revision_two.status,
         facility=facility,
-        auth_context=latest.auth_context,
-        description=latest.description,
+        auth_context=revision_two.auth_context,
+        description=revision_two.description,
         latest_revision=latest,
         internal_revision=1,
         questions=old,
@@ -655,12 +683,10 @@ def seed_handover_revisions(base, site, facility, encounters):
             json.dumps(old, sort_keys=True).encode()
         ).hexdigest(),
     )
-    revised_at = base.at - timedelta(days=6)
     base.stamp(historical, base.at - timedelta(days=100))
-    base.stamp(latest, revised_at)
     for index, encounter in enumerate(encounters[:18]):
         at = datetime.fromisoformat(encounter.period["start"]) + timedelta(minutes=19)
-        snapshot = historical if at < revised_at else latest
+        snapshot = historical if at < revised_at else revision_two
         values = {
             "next": (
                 "Check whether the laboratory report has returned."

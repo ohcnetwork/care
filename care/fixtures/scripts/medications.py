@@ -7,7 +7,9 @@ from django.apps import apps
 from django.utils import timezone
 
 from care.emr.models.inventory_item import InventoryItem
+from care.emr.models.medication_administration import MedicationAdministration
 from care.emr.models.medication_dispense import MedicationDispense
+from care.emr.models.medication_statement import MedicationStatement
 from care.emr.models.supply_delivery import DeliveryOrder
 from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
     sync_inventory_item,
@@ -17,6 +19,7 @@ from care.fixtures.scripts.billing import (
     credit_pharmacy_return,
     link_pharmacy_charge,
     prior_visit_account,
+    retire_unissued_pharmacy_charges,
 )
 from care.fixtures.scripts.casebook import (
     BLOOD_PRESSURE,
@@ -55,7 +58,7 @@ def reconcile(base, key, encounter, course, item, nurse, *, fatigue=False):
     if status == "completed":
         period["end"] = (at - timedelta(days=1)).isoformat()
     row = base.put(
-        "emr.MedicationStatement",
+        MedicationStatement,
         f"home-med-{key}",
         encounter=encounter,
         patient=encounter.patient,
@@ -266,10 +269,11 @@ def chart_administrations(base, key, dispense, course, nurse):
     """Record observed ward doses only when their time falls inside the visit."""
     if not dispense.when_handed_over or dispense.encounter.encounter_class != "imp":
         return False
-    at = visit_time(dispense.encounter, 40)
+    admitted = datetime.fromisoformat(dispense.encounter.period["start"])
+    at = admitted + timedelta(minutes=40)
     if course.stock == "enoxaparin":
         # The fixture's hip surgery is on admission day. This is a postoperative dose.
-        at = visit_time(dispense.encounter, 3 * 60) + timedelta(hours=12)
+        at = admitted + timedelta(hours=15)
     elif course.home_dose and not course.as_needed:
         hour = 18 if course.stock in {"metformin", "atorvastatin", "cetirizine"} else 8
         at = at.astimezone(timezone.get_default_timezone()).replace(
@@ -297,7 +301,7 @@ def chart_administrations(base, key, dispense, course, nurse):
 def chart_dose(base, key, dispense, course, nurse, at):
     instruction = dispense.dosage_instruction[0]
     row = base.put(
-        "emr.MedicationAdministration",
+        MedicationAdministration,
         f"mar-{key}",
         patient=dispense.patient,
         encounter=dispense.encounter,
@@ -327,6 +331,8 @@ def chart_dose(base, key, dispense, course, nurse, at):
 
 
 def record_return(base, key, dispense, operator, *, accepted):
+    # A return without a mapped billing account stays at the counter for review.
+    accepted = accepted and dispense.encounter_id in base.visit_accounts
     at = dispense.when_handed_over + timedelta(hours=2)
     order = base.put(
         "emr.DeliveryOrder",
@@ -428,28 +434,41 @@ def retire_legacy_rows(base, unused):
 
 
 def protected_dispensings(all_indices, former_ids):
-    # A user may have finalized a previous fixture's stock return. Keep its
-    # posted invoice, original lot, authorizing prescription and ledger intact.
+    # Retain stock and prescription history for posted sales and operator charges.
+    protected, completed, stock_ids = set(), set(), set()
+    for dispense in MedicationDispense.objects.filter(
+        external_id__in=former_ids
+    ).select_related("charge_item"):
+        key = former_ids[dispense.external_id]
+        stock_ids.add(dispense.item_id)
+        if dispense.status == "completed":
+            completed.add(key)
+        charge = dispense.charge_item
+        if charge and (
+            charge.paid_invoice_id
+            or charge.external_id
+            != stable_id("emr.ChargeItem", f"pharmacy-issue-{key}")
+            or charge.status != "billable"
+        ):
+            protected.add(key)
     old_returns = {
         stable_id("emr.DeliveryOrder", f"return-{i}"): i for i in all_indices
     }
-    protected = {
-        old_returns[order_id]
-        for order_id, invoice_id in DeliveryOrder.objects.filter(
-            external_id__in=old_returns, patient_invoice__isnull=False
-        ).values_list("external_id", "patient_invoice__external_id")
-        if invoice_id
-        != stable_id("emr.Invoice", f"pharmacy-credit-{old_returns[order_id]}")
-    }
-    protected.update(
-        former_ids[dispense_id]
-        for dispense_id, charge_id in MedicationDispense.objects.filter(
-            external_id__in=former_ids, charge_item__isnull=False
-        ).values_list("external_id", "charge_item__external_id")
-        if charge_id
-        != stable_id("emr.ChargeItem", f"pharmacy-issue-{former_ids[dispense_id]}")
-    )
-    return protected
+    protected_returns = set()
+    for order in DeliveryOrder.objects.filter(
+        external_id__in=old_returns
+    ).select_related("patient_invoice"):
+        index = old_returns[order.external_id]
+        if order.patient_invoice_id or order.status in {
+            "entered_in_error",
+            "abandoned",
+        }:
+            protected_returns.add(index)
+        if order.patient_invoice_id and order.patient_invoice.external_id != stable_id(
+            "emr.Invoice", f"pharmacy-credit-{index}"
+        ):
+            protected.add(index)
+    return protected, protected_returns, completed, stock_ids
 
 
 def record_prior_refill(base, index, prior, course, item, operator):
@@ -474,18 +493,18 @@ def record_prior_refill(base, index, prior, course, item, operator):
 def load_medication_history(base):
     all_indices = set(range(len(base.encounters)))
     former_ids = {
-        stable_id("emr.MedicationDispense", f"dispense-{i}"): i for i in all_indices
+        stable_id("emr.MedicationDispense", f"dispense-{key}"): key
+        for i in all_indices
+        for key in (i, f"prior-{i}", f"{i}-maintenance")
     }
-    protected = protected_dispensings(all_indices, former_ids)
-    editable = all_indices - protected
-    ordered, administered, returns = set(), set(), set()
-    # Recalculating former lots matters when upgrading a site previously seeded
-    # with a generic substitute. Other patients' or operators' dispenses are untouched.
-    stock_ids = set(
-        MedicationDispense.objects.filter(external_id__in=former_ids).values_list(
-            "item_id", flat=True
-        )
+    protected, protected_returns, completed, stock_ids = protected_dispensings(
+        all_indices, former_ids
     )
+    editable = all_indices - protected
+    # Dispensed stock and completed returns still belong in the historical record
+    # when a corrected date of birth makes the adult regimen ineligible.
+    retirable = editable - completed - protected_returns
+    ordered, administered, returns = set(), set(), set()
     for index, encounter in enumerate(base.encounters):
         facility_index = site_for_encounter(base, encounter)
         doctor = attending_clinician(base, encounter)
@@ -521,11 +540,13 @@ def load_medication_history(base):
             and base.cases[index].chronic
             and course.home_dose
             and adult_at_visit(prior)
+            and f"prior-{index}" not in protected
         ):
             record_prior_refill(base, index, prior, course, item, operator)
             stock_ids.add(item.pk)
 
-        key = f"review-{index}" if index in protected else index
+        if index not in editable:
+            continue
         state = fill_state(index, encounter, course)
         status = (
             "completed"
@@ -534,17 +555,21 @@ def load_medication_history(base):
             and state == "complete"
             else "active"
         )
-        rx = write_prescription(base, key, encounter, course, doctor, status)
+        rx = write_prescription(base, index, encounter, course, doctor, status)
         dispense = write_dispense(
-            base, key, encounter, rx, course, item, operator, state
+            base, index, encounter, rx, course, item, operator, state
         )
-        link_pharmacy_charge(base, key, dispense, dispense.when_prepared)
+        link_pharmacy_charge(base, index, dispense, dispense.when_prepared)
         stock_ids.add(item.pk)
         ordered.add(index)
-        if chart_administrations(base, key, dispense, course, nurse):
+        if chart_administrations(base, index, dispense, course, nurse):
             administered.add(index)
 
-        if course in (DIABETES, BLOOD_PRESSURE) and index % 12 in (2, 9):
+        if (
+            course in (DIABETES, BLOOD_PRESSURE)
+            and index % 12 in (2, 9)
+            and f"{index}-maintenance" not in protected
+        ):
             stock_ids.add(
                 record_coexisting_treatment(
                     base,
@@ -560,7 +585,8 @@ def load_medication_history(base):
                 )
             )
         if (
-            dispense.when_handed_over
+            index not in protected_returns
+            and dispense.when_handed_over
             and dispense.when_handed_over + timedelta(hours=2) <= base.at
             and encounter.encounter_class == "amb"
             and item.product.product_knowledge.base_unit["code"]
@@ -568,21 +594,26 @@ def load_medication_history(base):
             and dispense.quantity > 1
             and index % 18 in (0, 4)
         ):
-            record_return(base, key, dispense, operator, accepted=index % 18 == 0)
+            record_return(base, index, dispense, operator, accepted=index % 18 == 0)
             returns.add(index)
 
     retire_legacy_rows(
         base,
         [
-            ("emr.MedicationRequestPrescription", "rx", editable - ordered),
-            ("emr.MedicationRequest", "med", editable - ordered),
-            ("emr.DispenseOrder", "dispense-order", editable - ordered),
-            ("emr.MedicationDispense", "dispense", editable - ordered),
-            ("emr.MedicationAdministration", "mar", editable - administered),
-            ("emr.SupplyDelivery", "return-line", editable - returns),
-            ("emr.DeliveryOrder", "return", editable - returns),
+            ("emr.MedicationRequestPrescription", "rx", retirable - ordered),
+            ("emr.MedicationRequest", "med", retirable - ordered),
+            ("emr.DispenseOrder", "dispense-order", retirable - ordered),
+            ("emr.MedicationDispense", "dispense", retirable - ordered),
+            ("emr.MedicationAdministration", "mar", retirable - administered),
+            (
+                "emr.SupplyDelivery",
+                "return-line",
+                editable - protected_returns - returns,
+            ),
+            ("emr.DeliveryOrder", "return", editable - protected_returns - returns),
         ],
     )
+    retire_unissued_pharmacy_charges(base, retirable - ordered)
     for item in InventoryItem.objects.filter(pk__in=stock_ids).select_related(
         "product", "location"
     ):

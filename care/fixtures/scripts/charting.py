@@ -214,6 +214,8 @@ def ward_observations(base, i, encounter, stay, start, end, nurse):
 
 
 def ward_notes(base, i, encounter, stay, start, end, doctor, nurse):
+    if start + timedelta(minutes=45) > end:
+        return
     thread = base.put(
         "emr.NoteThread",
         f"ward-notes-{i}",
@@ -260,7 +262,7 @@ def ward_notes(base, i, encounter, stay, start, end, doctor, nurse):
         base.stamp(message, at)
 
 
-def stay_procedure(base, i, encounter, stay, start, doctor):
+def stay_procedure(base, i, encounter, stay, start, end, doctor):
     procedure = STAY_PROCEDURES.get(stay.diagnosis.code)
     if not procedure:
         return
@@ -269,6 +271,9 @@ def stay_procedure(base, i, encounter, stay, start, doctor):
         at = start + timedelta(minutes=10)
     else:
         at = start + timedelta(hours=1 if stay.days < 1 else 3)
+    if at > end:
+        return
+    recorded = min(at + timedelta(minutes=40), end)
     row = base.put(
         "emr.Procedure",
         f"stay-procedure-{i}",
@@ -276,7 +281,7 @@ def stay_procedure(base, i, encounter, stay, start, doctor):
         encounter=encounter,
         status="completed",
         is_primary_source=True,
-        recorded_date=at + timedelta(minutes=40),
+        recorded_date=recorded,
         occurrence={"occurrence_datetime": at.isoformat()},
         code=coding(SNOMED, code, display),
         outcome="successful",
@@ -288,7 +293,7 @@ def stay_procedure(base, i, encounter, stay, start, doctor):
         created_by=doctor,
         updated_by=doctor,
     )
-    base.stamp(row, at + timedelta(minutes=40))
+    base.stamp(row, recorded)
     if code not in CONSENTED:
         return
     signed = at - timedelta(minutes=30)
@@ -321,12 +326,16 @@ def daily_results(base, i, encounter, stay, start, end):
     if not stay.trend:
         return
     test, code, values = stay.trend
-    main_test = base.service_requests[i].activity_definition_id
+    main_order = base.service_requests[i]
     study = base.lab_catalogue[encounter.facility_id][test]
     for day, value in enumerate(values):
         at = (start + timedelta(days=day)).replace(hour=6, minute=15 + i % 30)
         # The admission order already carries the first value of its own test.
-        if day == 0 and study.activity.pk == main_test:
+        if (
+            day == 0
+            and main_order
+            and study.activity.pk == main_order.activity_definition_id
+        ):
             continue
         if at < start:
             at = start + timedelta(minutes=50)
@@ -349,6 +358,7 @@ def daily_results(base, i, encounter, stay, start, end):
             f"Day {day + 1} monitoring on the ward.",
             at,
             overrides={code: value},
+            end=end,
         )
 
 
@@ -404,15 +414,15 @@ def load_bedside_records(base):
     for i, encounter in enumerate(base.encounters):
         doctor, nurse = _staff(base, encounter)
         start = datetime.fromisoformat(encounter.period["start"])
-        if i % 5 == 3:  # noqa: PLR2004 -- one chart in five has a recorded allergy.
+        end = encounter.period.get("end")
+        end = datetime.fromisoformat(end) if end else base.at
+        if i % 5 == 3 and start + timedelta(minutes=6) <= end:  # noqa: PLR2004 -- one chart in five has a recorded allergy.
             record_allergy(base, i, encounter, nurse, start + timedelta(minutes=6))
         if not base.stays[i]:
             continue
         stay = base.stays[i][0]
-        end = encounter.period.get("end")
-        end = datetime.fromisoformat(end) if end else base.at
         ward_observations(base, i, encounter, stay, start, end, nurse)
         ward_notes(base, i, encounter, stay, start, end, doctor, nurse)
-        stay_procedure(base, i, encounter, stay, start, doctor)
+        stay_procedure(base, i, encounter, stay, start, end, doctor)
         daily_results(base, i, encounter, stay, start, end)
     place_equipment(base)

@@ -289,8 +289,11 @@ def load_site_rooms(base, site, facility):
     building = base.put(
         "emr.FacilityLocation",
         f"building-{site}",
-        **(room_fields | {"name": "Main Building", "form": "bu"}),
-        initial_fields={"description": ROOM_PROFILES["Main Building"]},
+        **(room_fields | {"form": "bu"}),
+        initial_fields={
+            "name": "Main Building",
+            "description": ROOM_PROFILES["Main Building"],
+        },
     )
     teams, rooms = [], []
     clinic_rooms = list(zip(DEPARTMENTS, LOCATIONS, strict=True))
@@ -319,8 +322,10 @@ def load_site_rooms(base, site, facility):
                 "emr.FacilityLocation",
                 f"location-{site}-{index}",
                 **room_fields,
-                name=room_name,
-                initial_fields={"description": ROOM_PROFILES[room_name]},
+                initial_fields={
+                    "name": room_name,
+                    "description": ROOM_PROFILES[room_name],
+                },
                 parent=building,
                 inventory_usage=usage,
             )
@@ -341,7 +346,8 @@ def load_site_rooms(base, site, facility):
     ward = base.put(
         "emr.FacilityLocation",
         f"observation-unit-{site}",
-        **(room_fields | {"name": "Short-stay Observation Unit", "form": "wa"}),
+        **(room_fields | {"form": "wa"}),
+        initial_fields={"name": "Short-stay Observation Unit"},
         parent=building,
         description="Short-stay assessment and monitoring before discharge or referral.",
     )
@@ -352,11 +358,11 @@ def load_site_rooms(base, site, facility):
             "emr.FacilityLocation",
             f"bed-{site}-{i}",
             facility=facility,
-            name=f"Observation bay {i + 1:02}",
             parent=ward,
             form="bd",
             mode="instance",
             initial_fields={
+                "name": f"Observation bay {i + 1:02}",
                 "description": f"Short-stay observation space {i + 1} for monitored reviews.",
                 "status": "active",
                 "operational_status": "U",
@@ -506,12 +512,11 @@ def load_wards(base, site, facility, building, departments, observation_beds):
             "emr.FacilityLocation",
             f"room-{site}-{order}",
             **shared,
-            name=name,
             form="ro",
             mode="kind",
             parent=building,
             operational_status="O",
-            initial_fields={"description": description},
+            initial_fields={"name": name, "description": description},
         )
         _share_location(
             base,
@@ -526,12 +531,11 @@ def load_wards(base, site, facility, building, departments, observation_beds):
             "emr.FacilityLocation",
             f"ward-{site}-{code}",
             **shared,
-            name=name,
             form="wa",
             mode="kind",
             parent=building,
             operational_status="O",
-            initial_fields={"description": description},
+            initial_fields={"name": name, "description": description},
         )
         _share_location(base, f"ward-{site}-{code}", ward, facility, team)
         beds = []
@@ -540,11 +544,11 @@ def load_wards(base, site, facility, building, departments, observation_beds):
                 "emr.FacilityLocation",
                 f"ward-bed-{site}-{code}-{number}",
                 facility=facility,
-                name=f"{code}-{number:02}",
                 parent=ward,
                 form="bd",
                 mode="instance",
                 initial_fields={
+                    "name": f"{code}-{number:02}",
                     "description": f"{name} bed {number}.",
                     "status": "active",
                     "operational_status": "U",

@@ -14,6 +14,7 @@ def apply_timed_tag(resource, tag, expires):
     # Use the normal resource fields and deletion schedule, anchored to the event
     # date. A rerun preserves tags applied outside the fixture.
     manager = SingleFacilityTagManager()
+    resource = manager.lock_resource(resource)
     ids = list(manager.get_resource_tag(resource))
     if tag.pk not in ids:
         ids.append(tag.pk)

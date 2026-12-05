@@ -1,5 +1,6 @@
 """Report templates, uploaded referral summaries and generated patient documents."""
 
+import hashlib
 from datetime import datetime, timedelta
 from html import escape
 from urllib.parse import urlsplit
@@ -124,6 +125,17 @@ def load_report_templates(base, site, facility):
         )
 
 
+def store_pdf(upload, content):
+    # A rolled-back replay must leave the previously committed PDF readable.
+    digest = hashlib.sha256(content).hexdigest()
+    upload.internal_name = f"{upload.external_id}-{digest}.pdf"
+    upload.files_manager.put_object(upload, content, ContentType="application/pdf")
+    upload.upload_completed = True
+    upload.save(
+        update_fields=["internal_name", "upload_completed"], skip_internal_name=True
+    )
+
+
 def load_documents(base):
     """Write synthetic PDFs to configured patient and report storage."""
     # Check both effective write endpoints; role-based AWS has no explicit endpoint.
@@ -169,17 +181,9 @@ def load_documents(base):
             file_category="unspecified",
             associating_id=str(referral.external_id),
             name=f"Referral summary {str(referral.external_id)[:8]}",
-            upload_completed=True,
-            is_archived=False,
-            archived_by=None,
-            archive_reason="",
-            archived_datetime=None,
             meta={"mime_type": "application/pdf", "size": len(pdf)},
         )
-        # Stable keys also make S3 writes replayable if the SQL transaction is rolled back.
-        file.internal_name = f"{file.external_id}.pdf"
-        file.save(update_fields=["internal_name"], skip_internal_name=True)
-        file.files_manager.put_object(file, pdf, ContentType="application/pdf")
+        store_pdf(file, pdf)
         base.stamp(file, created)
         base.put(
             "emr.ReferralResource",
@@ -246,11 +250,12 @@ def seed_report_archive(base):
                     "associating_id": str(target.external_id),
                     "template": template,
                     "report_type": template.template_type,
-                    "upload_completed": False,
-                    "is_archived": archived,
-                    "archived_by": base.staff[0] if archived else None,
-                    "archive_reason": "Replaced at handover." if archived else "",
-                    "archived_datetime": created if archived else None,
+                    "initial_fields": {
+                        "is_archived": archived,
+                        "archived_by": base.staff[0] if archived else None,
+                        "archive_reason": "Replaced at handover." if archived else "",
+                        "archived_datetime": created if archived else None,
+                    },
                     "meta": {
                         "output_format": "pdf",
                         "mime_type": "application/pdf",
@@ -261,13 +266,5 @@ def seed_report_archive(base):
                 report = base.put(
                     "emr.ReportUpload", f"stored-{slug}-{i}-{archived}", **update
                 )
-                report.internal_name = f"{report.external_id}.pdf"
-                report.files_manager.put_object(
-                    report, binary, ContentType="application/pdf"
-                )
-                report.upload_completed = True
-                report.save(
-                    update_fields=["internal_name", "upload_completed"],
-                    skip_internal_name=True,
-                )
+                store_pdf(report, binary)
                 base.stamp(report, at)
