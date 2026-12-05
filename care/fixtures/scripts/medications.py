@@ -590,7 +590,7 @@ def load_medication_history(base):
             and dispense.when_handed_over + timedelta(hours=2) <= base.at
             and encounter.encounter_class == "amb"
             and item.product.product_knowledge.base_unit["code"]
-            in {"{tbl}", "{capsule}"}
+            in {"{tbl}", "{Capsule}"}
             and dispense.quantity > 1
             and index % 18 in (0, 4)
         ):
