@@ -79,3 +79,40 @@ class ConfigurationReplayTests(CareAPITestBase):
             stock.resolved_questionnaire.questions[0]["text"],
             "What needs attention at the next handover?",
         )
+
+    def test_deleted_handover_is_restored_only_when_its_slug_is_available(self):
+        seed_handover_revisions(self.base, 0, self.facility, [self.encounter])
+        latest = Questionnaire.objects.get(slug="shift-handover", latest_revision=None)
+        response = QuestionnaireResponse.objects.get(questionnaire=latest)
+        original_questions = response.resolved_questionnaire.questions
+        self.client.force_authenticate(self.user)
+        detail = reverse(
+            "questionnaire-detail", kwargs={"external_id": latest.external_id}
+        )
+        self.assertEqual(self.client.delete(detail).status_code, 204)
+
+        seed_handover_revisions(self.base, 0, self.facility, [self.encounter])
+        self.assertTrue(Questionnaire.objects.filter(pk=latest.pk).exists())
+        self.assertEqual(self.client.delete(detail).status_code, 204)
+        replacement = self.client.post(
+            reverse("questionnaire-list"),
+            {
+                "title": "Local shift checklist",
+                "slug": latest.slug,
+                "status": latest.status,
+                "subject_type": latest.subject_type,
+                "auth_context": latest.auth_context,
+                "facility": str(self.facility.external_id),
+                "questions": [],
+            },
+            format="json",
+        )
+        self.assertEqual(replacement.status_code, 200, replacement.data)
+
+        seed_handover_revisions(self.base, 0, self.facility, [self.encounter])
+        active = Questionnaire.objects.get(slug=latest.slug, latest_revision=None)
+        self.assertEqual(str(active.external_id), replacement.data["id"])
+        self.assertEqual(active.title, "Local shift checklist")
+        response.refresh_from_db()
+        self.assertEqual(response.questionnaire_id, latest.pk)
+        self.assertEqual(response.resolved_questionnaire.questions, original_questions)

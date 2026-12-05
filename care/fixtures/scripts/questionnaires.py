@@ -6,6 +6,8 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, uuid5
 
+from django.db import IntegrityError, transaction
+
 from care.emr.models.device import Device
 from care.emr.models.questionnaire import Questionnaire
 from care.emr.resources.common import Coding
@@ -602,6 +604,27 @@ def seed_resource_forms(base, site, facility, team, audit):
                 base.stamp(row, time)
 
 
+def restore_handover(questionnaire):
+    active = Questionnaire.objects.filter(
+        facility=questionnaire.facility,
+        auth_context="facility",
+        slug__iexact=questionnaire.slug,
+        latest_revision=None,
+    )
+    if active.exists():
+        return False
+    try:
+        with transaction.atomic():
+            questionnaire.deleted = False
+            questionnaire.save(update_fields=["deleted"])
+    except IntegrityError:
+        # A new form may have claimed the slug since the availability check.
+        if active.exists():
+            return False
+        raise
+    return True
+
+
 def seed_handover_revisions(base, site, facility, encounters):
     old = [
         question(
@@ -653,9 +676,8 @@ def seed_handover_revisions(base, site, facility, encounters):
         latest.internal_revision = handover_revision
         latest.save(update_fields=["internal_revision"])
         base.stamp(latest, revised_at)
-    elif latest.deleted:
-        latest.deleted = False
-        latest.save(update_fields=["deleted"])
+    elif latest.deleted and not restore_handover(latest):
+        return
     # A live edit moves the previous definition to a history row. Seeded answers
     # continue to use the two definitions that were available on the clinic day.
     revision_two = (
