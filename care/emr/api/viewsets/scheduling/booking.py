@@ -126,6 +126,10 @@ class TokenBookingViewSet(
     def get_facility_from_instance(self, instance):
         return instance.token_slot.resource.facility
 
+    def validate_data(self, instance, model_obj=None):
+        if model_obj and model_obj.status in CANCELLED_STATUS_CHOICES:
+            raise ValidationError("Cannot update a cancelled booking")
+
     def authorize_update(self, request_obj, model_instance):
         resource = model_instance.token_slot.resource
         if not AuthorizationController.call(
