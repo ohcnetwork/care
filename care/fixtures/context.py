@@ -1,20 +1,25 @@
 import logging
-import sys
 import warnings
 from contextlib import contextmanager
 from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import transaction
 from rest_framework.test import APIClient
 
-import care.emr.utils.valueset_coding_type  # noqa: F401
-
 from .base import CareFixtureBase
 
-sys.modules["care.emr.utils.valueset_coding_type"].validate_valueset = lambda f, s, c: c
+
+@contextmanager
+def fixture_time(at):
+    """Run dated API operations with the same clock for CARE and Django."""
+    with (
+        patch("django.utils.timezone.now", return_value=at),
+        patch("care.utils.time_util.now", return_value=at),
+    ):
+        yield
 
 
 class _NoOpLock:
@@ -32,7 +37,7 @@ class _NoOpLock:
 
 @contextmanager
 def care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase):
-    if not settings.DEBUG:
+    if not settings.DEBUG or settings.IS_PRODUCTION:
         msg = "This command should not be run in production. Exiting..."
         raise RuntimeError(msg)
 
@@ -43,9 +48,12 @@ def care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase):
     try:
         call_command("sync_permissions_roles")
         call_command("sync_valueset")
-
         with (
             transaction.atomic(),
+            patch(
+                "care.emr.utils.valueset_coding_type.validate_valueset",
+                new=lambda _field, _slug, coding: coding,
+            ),
             patch("care.emr.api.viewsets.patient.PatientCreateLock", _NoOpLock),
             patch(
                 "care.emr.api.viewsets.encounter.FacilityEncounterCreateLock",
@@ -60,7 +68,7 @@ def care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase):
             )
 
             user_model = get_user_model()
-            superuser, _ = user_model.objects.get_or_create(
+            superuser, created = user_model.objects.get_or_create(
                 username="admin",
                 defaults={
                     "first_name": "Admin",
@@ -70,10 +78,15 @@ def care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase):
                     "is_staff": True,
                 },
             )
-            superuser.set_password("admin")
-            superuser.is_superuser = True
-            superuser.is_staff = True
-            superuser.save()
+            if created:
+                superuser.set_password("admin")
+                superuser.is_superuser = True
+                superuser.is_staff = True
+                superuser.save()
+            elif not superuser.is_superuser or not superuser.is_active:
+                raise CommandError(
+                    "The existing fixture admin must be an active superuser."
+                )
 
             client = APIClient()
             client.force_authenticate(user=superuser)
