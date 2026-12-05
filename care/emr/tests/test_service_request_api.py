@@ -329,6 +329,44 @@ class TestServiceRequestViewSet(CareAPITestBase):
             status_code=400,
         )
 
+    def test_create_service_request_with_unknown_healthcare_service(self):
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        invalid_data = self.service_request_data.copy()
+        invalid_data["healthcare_service"] = str(uuid.uuid4())
+        response = self.client.post(
+            self.url,
+            invalid_data,
+            format="json",
+        )
+        self.assertContains(
+            response,
+            "No HealthcareService matches the given query.",
+            status_code=404,
+        )
+
+    def test_update_service_request_with_unknown_healthcare_service(self):
+        self.client.force_authenticate(user=self.superuser)
+        update_data = {
+            "title": "Updated Service Request",
+            "status": ServiceRequestStatusChoices.active.value,
+            "healthcare_service": str(uuid.uuid4()),
+        }
+        response = self.client.put(
+            self.get_detail_url(
+                self.facility.external_id, self.service_request.external_id
+            ),
+            update_data,
+            format="json",
+        )
+        self.assertContains(
+            response,
+            "No HealthcareService matches the given query.",
+            status_code=404,
+        )
+
     def test_create_service_request_without_requester(self):
         self.client.force_authenticate(user=self.user)
         self.attach_role_facility_organization_user(
