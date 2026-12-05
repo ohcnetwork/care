@@ -390,10 +390,12 @@ def load_questionnaires(base):
         )
         workspace.sync_facility_org_cache()
         if site == 0:
+            # The walkthrough doctor opens visits here. The admin account keeps
+            # the standard encounter pages.
             base.put(
                 "emr.WorkSpaceUserDefault",
                 "presenter-workspace",
-                user=actor,
+                user=base.anchors["users"]["Doctor"],
                 workspace=workspace,
                 attribute="scope",
                 value="all",
