@@ -12,6 +12,7 @@ from care.emr.resources.common import Coding
 from care.emr.resources.questionnaire.spec import QuestionnaireCreateSpec
 from care.emr.resources.questionnaire.utils import validate_questionnaire_response
 from care.emr.resources.questionnaire_response.spec import QuestionnaireSubmitResult
+from care.fixtures.scripts.network import attending_clinician
 
 # Published LOINC term for the room environmental reading on each readiness form.
 # https://loinc.org/60832-3/
@@ -409,14 +410,9 @@ def load_form_responses(base, visits, choices, intake, doctor_notes, audit):
             continue
         visit = visits[encounter.facility_id]
         contact = choices[i % len(choices)]
-        callback = contact != "Patient portal"
+        callback = contact == "Phone"
         values = {
-            "reason": (
-                "Review and specialist handover",
-                "Follow-up after discharge",
-                "Review outstanding orders",
-                "Scheduled ambulatory review",
-            )[i % 4],
+            "reason": base.cases[i].note,
             "callback": "true" if callback else "false",
             "contact": contact,
         }
@@ -435,24 +431,25 @@ def load_form_responses(base, visits, choices, intake, doctor_notes, audit):
         when = datetime.fromisoformat(encounter.period["start"]) + timedelta(minutes=7)
         base.stamp(response, when)
         if doctor_notes and i % 4 == 0:
+            doctor = attending_clinician(base, encounter)
             note = base.put(
                 "emr.QuestionnaireResponse",
                 f"discussion-note-{i}",
                 **answers(
                     doctor_notes,
                     {
-                        "2": "Reviewed the available findings and follow-up plan with the patient.",
-                        "3": "Return with the requested investigation results for review.",
+                        "2": base.cases[i].note,
+                        "3": "Follow-up plan discussed with the patient.",
                     },
                 ),
                 patient=encounter.patient,
                 encounter=encounter,
                 subject_id=encounter.external_id,
-                created_by=encounter.created_by or actor,
-                updated_by=encounter.created_by or actor,
+                created_by=doctor,
+                updated_by=doctor,
             )
             base.stamp(note, when + timedelta(minutes=5))
-        if i % 8 == 0:
+        if encounter.status == "in_progress" and i % 8 == 0:
             # Format used by the web client's server draft restore path.
             item = visit.questions[0]
             draft = base.put(
@@ -477,7 +474,7 @@ def load_form_responses(base, visits, choices, intake, doctor_notes, audit):
                                 "values": [
                                     {
                                         "type": "text",
-                                        "value": "Awaiting the receiving team's update.",
+                                        "value": base.cases[i].note,
                                     }
                                 ],
                             }
@@ -489,7 +486,7 @@ def load_form_responses(base, visits, choices, intake, doctor_notes, audit):
             )
             base.stamp(draft, when + timedelta(minutes=2))
     for i, patient in enumerate(base.patients):
-        base.put(
+        response = base.put(
             "emr.QuestionnaireResponse",
             f"contact-pref-{i}",
             **answers(
@@ -505,6 +502,7 @@ def load_form_responses(base, visits, choices, intake, doctor_notes, audit):
             subject_id=patient.external_id,
             **audit,
         )
+        base.stamp(response, datetime.fromisoformat(base.encounters[i].period["start"]))
 
 
 def seed_resource_forms(base, site, facility, team, audit):
@@ -532,7 +530,7 @@ def seed_resource_forms(base, site, facility, team, audit):
     for subject, resource, title in [
         ("facility", facility, "Facility opening checklist"),
         ("location", base.locations[site][0], "Room readiness"),
-        ("device", model, "Monitor readiness"),
+        ("device", model, "Device readiness"),
     ]:
         record = form(
             base,

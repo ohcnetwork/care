@@ -86,6 +86,11 @@ HL7_YELLOW_CAP = {
     "system": "http://terminology.hl7.org/CodeSystem/container-cap",
     "display": "yellow cap",
 }
+HL7_LIGHT_BLUE_CAP = {
+    "code": "light-blue",
+    "system": "http://terminology.hl7.org/CodeSystem/container-cap",
+    "display": "light blue cap",
+}
 HL7_DARK_YELLOW_CAP = {
     "code": "dark-yellow",
     "system": "http://terminology.hl7.org/CodeSystem/container-cap",
@@ -388,6 +393,9 @@ URINE_ANALYTES = (
         (1.015, 1.020, 1.010, 1.025, 1.018, 1.013),
     ),
     LabAnalyte("5803-2", "Urine pH", "[pH]", 5, 8, (6, 6.5, 5.5, 7, 6, 5)),
+    LabAnalyte("5799-2", "Urine leukocyte esterase", "", None, None, ("Negative",)),
+    LabAnalyte("5802-4", "Urine nitrite", "", None, None, ("Negative",)),
+    LabAnalyte("5794-3", "Urine blood", "", None, None, ("Negative",)),
     LabAnalyte(
         "20454-5",
         "Urine protein",
@@ -542,13 +550,12 @@ LAB_TESTS = [
             "type_tested": make_type_tested(
                 make_container(
                     HL7_LAVENDER_CAP,
-                    10.0,
-                    "Purple top EDTA tube",
+                    3.0,
+                    "Lavender-top EDTA whole blood tube",
                     "Invert gently 8-10 times immediately after "
                     "collection to mix with anticoagulant.",
                     3.0,
                 ),
-                is_derived=True,
                 single_use=True,
                 requirement=(
                     "Collected in EDTA tube to prevent clotting.\n"
@@ -672,7 +679,7 @@ LAB_TESTS = [
                 "analysis of physical, chemical, and microscopic properties."
             ),
             "type_collected": HL7_UR,
-            "patient_preparation": [SNOMED_SAME_DAY_BEFORE],
+            "patient_preparation": [],
             "collection": {"code": SNOMED_URINE_CLEAN_CATCH},
             "type_tested": make_type_tested(
                 make_container(
@@ -695,7 +702,7 @@ LAB_TESTS = [
             "Urinalysis Observation",
             LOINC_URINE,
             URINE_ANALYTES,
-            "Specific gravity, pH and urine protein by test strip.",
+            "Urine dipstick for specific gravity, pH, protein, blood, nitrite and leukocyte esterase.",
         ),
         "charge_item_definition": {
             "title": "Urinalysis Test",
@@ -733,7 +740,17 @@ LAB_TESTS = [
 def routine_lab(
     title, code, analytes, tube_title, cap, specimen_label, specimen_type, price
 ):
-    """Use the same source catalogue for facility setup and subsequent activity orders."""
+    """Build a laboratory activity with its specimen, results and tariff."""
+    if cap == HL7_LIGHT_BLUE_CAP:
+        container = make_container(
+            cap,
+            3,
+            specimen_label,
+            "Fill the citrate tube to its marked draw volume.",
+            3,
+        )
+    else:
+        container = make_container(cap, 5, specimen_label, "Label at collection.", 3)
     return {
         "specimen": {
             "title": tube_title,
@@ -741,9 +758,7 @@ def routine_lab(
             "type_collected": specimen_type,
             "collection": {"code": SNOMED_PUNCTURE},
             "type_tested": make_type_tested(
-                make_container(
-                    cap, 5, specimen_label, "Routine outpatient collection.", 3
-                ),
+                container,
                 requirement=specimen_label,
                 retention_unit=UCUM_H,
                 retention_value=24,
@@ -759,7 +774,7 @@ def routine_lab(
             "title": title,
             "code": code,
             "description": title,
-            "usage": "Routine outpatient assessment and follow-up.",
+            "usage": title,
             "diagnostic_report_codes": [code],
         },
     }
@@ -1286,11 +1301,6 @@ ESR_ANALYTES = (
         (12, 18, 9, 34, 14, 22),
     ),
 )
-HL7_LIGHT_BLUE_CAP = {
-    "code": "light-blue",
-    "system": "http://terminology.hl7.org/CodeSystem/container-cap",
-    "display": "light blue cap",
-}
 SERUM_TUBE = (HL7_YELLOW_CAP, "Serum separator tube", HL7_SERUM)
 EDTA_TUBE = (HL7_LAVENDER_CAP, "EDTA whole blood", HL7_BLDV)
 ADDITIONAL_LABS = (

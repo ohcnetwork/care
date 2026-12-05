@@ -1,6 +1,7 @@
 import os
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 
 from care.emr.models.encounter import Encounter
@@ -11,14 +12,7 @@ from care.emr.resources.location.spec import (
     FacilityLocationOperationalStatusChoices,
 )
 from care.emr.resources.organization.spec import OrganizationTypeChoices
-from care.fixtures.billing import load_billing, load_catalogue_invoices
-from care.fixtures.charting import load_bedside_records
-from care.fixtures.clinical import (
-    seed_clinical,
-    seed_history_and_medicines,
-    seed_referrals,
-)
-from care.fixtures.configuration import load_configuration
+from care.fixtures.billing import load_billing
 from care.fixtures.constants import (
     DEFAULT_AVAILABILITY,
     FACILITY_DEPARTMENTS,
@@ -27,9 +21,18 @@ from care.fixtures.constants import (
     MANAGING_ORG_USERS,
     HealthcareServiceInternalType,
 )
-from care.fixtures.context import care_fixture_context
-from care.fixtures.diagnostics import load_specimens
-from care.fixtures.foundation import (
+from care.fixtures.context import care_fixture_context, fixture_time
+from care.fixtures.scripts.billing import load_visit_accounts
+from care.fixtures.scripts.charting import load_bedside_records
+from care.fixtures.scripts.clinical import (
+    seed_clinical,
+    seed_history,
+    seed_referrals,
+)
+from care.fixtures.scripts.cohort import DefaultCohort, lock_cohort
+from care.fixtures.scripts.configuration import load_configuration
+from care.fixtures.scripts.diagnostics import load_diagnostic_history, load_specimens
+from care.fixtures.scripts.foundation import (
     DEFAULT_USERS,
     PRIMARY_FACILITY,
     SECONDARY_FACILITY,
@@ -37,13 +40,14 @@ from care.fixtures.foundation import (
     materialize_foundation,
     remember_foundation,
 )
-from care.fixtures.network import seed_network
-from care.fixtures.operations import (
+from care.fixtures.scripts.medications import load_medication_history
+from care.fixtures.scripts.network import seed_network
+from care.fixtures.scripts.operations import (
     STOCK_APPOINTMENT_NOTES,
     load_clinic_sessions,
     load_stock_movements,
 )
-from care.fixtures.profiles import (
+from care.fixtures.scripts.profiles import (
     DEPARTMENT_PROFILES,
     EQUIPMENT,
     ERNAKULAM,
@@ -55,15 +59,15 @@ from care.fixtures.profiles import (
     SUPPLIERS,
     staff_details,
 )
-from care.fixtures.questionnaires import load_questionnaires
-from care.fixtures.reports import load_documents
+from care.fixtures.scripts.questionnaires import load_questionnaires
+from care.fixtures.scripts.reports import load_documents
 
 
 def log(message):
     print(message)  # noqa: T201
 
 
-def create_foundation(base):  # noqa: PLR0915
+def create_foundation(base, clinic_time=None):  # noqa: PLR0915
     password = "Ohcn@123"
 
     geo_organization = base.create_organization(
@@ -172,7 +176,7 @@ def create_foundation(base):  # noqa: PLR0915
         created_users[role_name] = user
     log("Loading users completed")
 
-    clinic_time = getattr(base, "at", None) or timezone.localtime()
+    clinic_time = clinic_time or timezone.localtime()
     patients = [
         base.create_patient(
             geo_organization.id, **profile.registration(clinic_time.date(), index)
@@ -234,10 +238,12 @@ def create_foundation(base):  # noqa: PLR0915
     load_inventory(base, facility_id, departments, suppliers, ward)
     log("Loading inventory completed")
 
-    load_catalogue_invoices(base, facility_id, patients, encounters)
+    load_billing(base, facility_id, patients, encounters, at=clinic_time)
     log("Loading billing (accounts, charge items, invoices) completed")
 
-    load_scheduling(base, facility_id, created_users, patients, departments, roles)
+    load_scheduling(
+        base, facility_id, created_users, patients, departments, roles, clinic_time
+    )
     log("Loading scheduling completed")
 
     setup_managing_organization(base, role_orgs, geo_organization.id, password)
@@ -248,26 +254,32 @@ def create_foundation(base):  # noqa: PLR0915
     )
 
 
-def load_fixtures(base):
+def load_fixtures(api):
     """Extend the standard fixture's facilities, staff, patients and catalogues."""
-    with base.initialize_cohort():
+    # API date validation, appointment availability and age-based tariffs all
+    # use the clinic day, including when replaying a historical cohort.
+    with DefaultCohort(api).initialize_cohort() as base, fixture_time(base.at):
         identities = base.cohort_metadata
         if not base.cohort_exists:
-            identities.update(existing_foundation(base) or create_foundation(base))
+            identities.update(
+                existing_foundation(api) or create_foundation(api, base.at)
+            )
         base.anchors = materialize_foundation(identities)
-        base.load_questionnaires_from_file([str(base.anchors["geo"].external_id)])
+        api.load_questionnaires_from_file([str(base.anchors["geo"].external_id)])
         seed_network(base)
         seed_clinical(base)
+        seed_history(base)
         load_questionnaires(base)
         load_specimens(base)
+        load_diagnostic_history(base)
+        load_bedside_records(base)
         seed_referrals(base)
         for site in range(len(base.facilities)):
             load_stock_movements(base, site)
-        load_billing(base)
+        load_visit_accounts(base)
         for site in range(len(base.facilities)):
             load_clinic_sessions(base, site)
-        seed_history_and_medicines(base)
-        load_bedside_records(base)
+        load_medication_history(base)
         load_configuration(base)
         if os.environ.get("CARE_DEMO_FILES") == "1":
             load_documents(base)
@@ -481,9 +493,11 @@ def setup_managing_organization(base, role_orgs, geo_id, password):
             base.assign_org_role(managing_org_id, user_data.id, role_id)
 
 
-def load_scheduling(base, facility_id, created_users, patients, departments, roles):
+def load_scheduling(
+    base, facility_id, created_users, patients, departments, roles, clinic_time
+):
     """Create schedules, token slots, queues, and sample appointments."""
-    now = timezone.now()
+    now = clinic_time
     valid_from = (now + timedelta(days=1)).strftime("%Y-%m-%dT00:00:00")
     valid_to = (now + timedelta(days=8)).strftime("%Y-%m-%dT23:59:59")
 
@@ -547,5 +561,8 @@ def load_scheduling(base, facility_id, created_users, patients, departments, rol
 
 
 if __name__ == "__main__":
-    with care_fixture_context(default_cohort=True) as base:
-        load_fixtures(base)
+    # Serialize the default load before syncing roles or creating the fixture admin.
+    with transaction.atomic():
+        lock_cohort()
+        with care_fixture_context() as base:
+            load_fixtures(base)

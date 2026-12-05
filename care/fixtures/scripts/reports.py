@@ -152,8 +152,7 @@ def load_documents(base):
         if not referral:
             continue
         facility = encounter.facility
-        created = datetime.fromisoformat(encounter.period["start"]) + timedelta(hours=2)
-        archived = i % 5 == 3  # noqa: PLR2004 -- every fourth case in five has a superseded PDF.
+        created = referral.created_date
         title = "Referral summary"
         clinical_note = base.conditions[i].note
         doc = f"""<style>@page {{size:A5;margin:19mm}}body{{font:12pt sans-serif;color:#142635}}
@@ -171,12 +170,10 @@ def load_documents(base):
             associating_id=str(referral.external_id),
             name=f"Referral summary {str(referral.external_id)[:8]}",
             upload_completed=True,
-            is_archived=archived,
-            archived_by=base.staff[0] if archived else None,
-            archive_reason="Superseded by the receiving service's review."
-            if archived
-            else "",
-            archived_datetime=created + timedelta(hours=2) if archived else None,
+            is_archived=False,
+            archived_by=None,
+            archive_reason="",
+            archived_datetime=None,
             meta={"mime_type": "application/pdf", "size": len(pdf)},
         )
         # Stable keys also make S3 writes replayable if the SQL transaction is rolled back.
@@ -206,8 +203,10 @@ def seed_report_archive(base):
             .order_by("pk")
             .first()
         )
-        created = datetime.fromisoformat(encounter.period["start"]) + timedelta(
-            minutes=53
+        created = (
+            datetime.fromisoformat(encounter.period["end"])
+            if encounter.period.get("end")
+            else max(base.at, datetime.fromisoformat(encounter.period["start"]))
         )
         documents = [
             ("visit-handover", encounter),

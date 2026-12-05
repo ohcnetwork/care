@@ -3,21 +3,15 @@ import re
 import secrets
 import string
 from collections import UserDict
-from contextlib import contextmanager
-from datetime import datetime, time
 from pathlib import Path
 from secrets import choice
 
-from django.apps import apps
-from django.core.management import CommandError
-from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 from faker import Faker
 from rest_framework import status as http_status
 
 from care.emr.models.invoice import Invoice
-from care.emr.models.patient import Patient
 from care.emr.models.questionnaire import Questionnaire
 from care.emr.resources.device.spec import (
     DeviceAvailabilityStatusChoices,
@@ -39,7 +33,6 @@ from care.emr.resources.location.spec import StatusChoices as LocationStatusChoi
 from care.emr.resources.patient.spec import BloodGroupChoices, GenderChoices
 from care.emr.resources.questionnaire.spec import QuestionnaireAuthContext
 from care.facility.models.facility import REVERSE_FACILITY_TYPES, FacilityFeature
-from care.fixtures.cohort import MARKER_KEY, cohort_options, lock_cohort, stable_id
 from care.fixtures.constants import build_price_components
 
 
@@ -95,93 +88,6 @@ class CareFixtureBase:
     def __init__(self, client):
         self.client = client
         self.user = None
-        self.cohort_lock_held = False
-        self.field_cache = {}
-        self.staff = []
-
-    @contextmanager
-    def initialize_cohort(self):
-        """Load the default cohort as one unit, remembering its dates and stock IDs."""
-        with transaction.atomic(savepoint=False):
-            if not self.cohort_lock_held:
-                lock_cohort()
-            patient_id = stable_id("emr.Patient", "patient-0")
-            meta = (
-                Patient._base_manager.filter(external_id=patient_id)  # noqa: SLF001 -- include soft-deleted fixture records.
-                .values_list("meta", flat=True)
-                .first()
-                or {}
-            )
-            saved = meta.get(MARKER_KEY, {})
-            if not saved and "care31_fixture" in meta:
-                raise CommandError(
-                    "This database contains the standalone Care 3.1 demo hospital. "
-                    "Run the default fixtures in a separate development database."
-                )
-            day, self.population = cohort_options(saved)
-            self.cohort_exists = bool(saved)
-            self.cohort_metadata = dict(saved.get("anchors", {}))
-            self.at = datetime.combine(
-                day, time(9, 30), tzinfo=timezone.get_default_timezone()
-            )
-            self.facilities, self.teams, self.locations, self.beds = [], [], [], []
-            self.staff, self.patients, self.encounters, self.service_requests = (
-                [],
-                [],
-                [],
-                [],
-            )
-            self.conditions, self.first_vitals, self.reports = [], [], []
-            self.cases, self.stays = [], []
-            yield
-            if (
-                len(self.encounters) != self.population
-                or len(self.service_requests) != self.population
-            ):
-                raise CommandError("Incomplete primary patient cohort.")
-            primary = Patient.objects.get(external_id=patient_id)
-            primary.meta = {
-                **meta,
-                **primary.meta,
-                MARKER_KEY: {
-                    "day": day.isoformat(),
-                    "population": self.population,
-                    "anchors": self.cohort_metadata,
-                },
-            }
-            primary.save(update_fields=["meta"])
-
-    def put(self, model, key, **fields):
-        """Update only the record owned by this fixture's stable model/key pair."""
-        obj, _ = self.put_with_status(model, key, **fields)
-        return obj
-
-    def put_with_status(self, model, key, *, initial_fields=None, **fields):
-        """Return the object and creation flag. Initialize workflow fields only at creation."""
-        if isinstance(model, str):
-            model = apps.get_model(model)
-        meta = model._meta  # noqa: SLF001 -- Django model metadata API
-        if model not in self.field_cache:
-            self.field_cache[model] = {field.name for field in meta.fields}
-        if self.staff and meta.label_lower != "users.user":
-            for field in ("created_by", "updated_by"):
-                if field in self.field_cache[model]:
-                    fields.setdefault(field, self.staff[0])
-        if "deleted" in self.field_cache[model]:
-            fields.setdefault("deleted", False)
-        # The default manager hides soft-deleted rows, which still own their unique UUIDs.
-        return model._base_manager.update_or_create(  # noqa: SLF001 -- Django's unfiltered manager.
-            external_id=stable_id(meta.label, key),
-            defaults=fields,
-            create_defaults={**fields, **(initial_fields or {})},
-        )
-
-    @staticmethod
-    def stamp(obj, at):
-        obj.__class__.objects.filter(pk=obj.pk).update(
-            created_date=at, modified_date=at
-        )
-        obj.created_date = obj.modified_date = at
 
     def post(self, url, data):
         response = self.client.post(url, data, format="json")

@@ -1,6 +1,6 @@
 """Medication reconciliation, prescribing and pharmacy records for the clinic visits."""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from dateutil.relativedelta import relativedelta
 from django.apps import apps
@@ -12,15 +12,20 @@ from care.emr.models.supply_delivery import DeliveryOrder
 from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
     sync_inventory_item,
 )
-from care.fixtures.billing import credit_pharmacy_return, link_pharmacy_charge
-from care.fixtures.casebook import (
+from care.fixtures.constants import ACTUATION, GRAM, MILLIGRAM, UCUM_ML
+from care.fixtures.scripts.billing import (
+    credit_pharmacy_return,
+    link_pharmacy_charge,
+    prior_visit_account,
+)
+from care.fixtures.scripts.casebook import (
     BLOOD_PRESSURE,
     DIABETES,
     KNEE_PAIN,
     THERAPY_BY_CONDITION,
 )
-from care.fixtures.cohort import stable_id
-from care.fixtures.network import site_for_encounter
+from care.fixtures.scripts.cohort import stable_id
+from care.fixtures.scripts.network import attending_clinician, site_for_encounter
 
 ADULT_AGE = 18
 SHORT_COURSE_DAYS = 14
@@ -36,13 +41,9 @@ def visit_time(encounter, minutes):
     return min(moment, datetime.fromisoformat(end)) if end else moment
 
 
-def reconcile(base, key, encounter, course, item, nurse, *, fatigue=False, minor=False):
+def reconcile(base, key, encounter, course, item, nurse, *, fatigue=False):
     at = visit_time(encounter, 5)
-    if minor:
-        status, dose = "not_taken", None
-        reason = "Caregiver medication reconciliation"
-        note = "Caregiver reported no use of this adult-strength product."
-    elif fatigue:
+    if fatigue:
         status, dose = "completed", "One 500 mg tablet taken for an earlier headache."
         reason = "Prior headache, resolved"
         note = "Patient reported one occasional analgesic dose last week. Home medicines reviewed during the fatigue assessment; no new medicine prescribed."
@@ -53,8 +54,6 @@ def reconcile(base, key, encounter, course, item, nurse, *, fatigue=False, minor
     period = {"start": since.isoformat()}
     if status == "completed":
         period["end"] = (at - timedelta(days=1)).isoformat()
-    if minor:
-        period = {"start": at.isoformat()}
     row = base.put(
         "emr.MedicationStatement",
         f"home-med-{key}",
@@ -65,7 +64,7 @@ def reconcile(base, key, encounter, course, item, nurse, *, fatigue=False, minor
         reason=reason,
         dosage_text=dose,
         effective_period=period,
-        information_source="related_person" if minor else "patient",
+        information_source="patient",
         note=note,
         created_by=nurse,
         updated_by=nurse,
@@ -73,44 +72,71 @@ def reconcile(base, key, encounter, course, item, nurse, *, fatigue=False, minor
     base.stamp(row, at)
 
 
+# The unit issued from stock and the quantity administered can be different.
+DOSE_QUANTITIES = {
+    "salbutamol": ("2", ACTUATION),
+    "ceftriaxone": ("1", GRAM),
+    "saline-infusion": ("500", UCUM_ML),
+    "enoxaparin": ("40", MILLIGRAM),
+}
+
+
+def adult_at_visit(encounter):
+    patient = encounter.patient
+    born = patient.date_of_birth
+    if born is None and patient.year_of_birth:
+        born = date(patient.year_of_birth, 12, 31)
+    return bool(
+        born and relativedelta(visit_time(encounter, 0).date(), born).years >= ADULT_AGE
+    )
+
+
 def directions(course, item):
-    return [
-        {
-            "sequence": 1,
-            "text": course.directions,
-            "patient_instruction": course.directions,
-            "as_needed_boolean": course.as_needed,
-            "route": course.route,
-            "dose_and_rate": {
-                "type": "ordered",
-                "dose_quantity": {
-                    "value": "1",
-                    "unit": item.product.product_knowledge.base_unit,
-                },
+    value, unit = DOSE_QUANTITIES.get(
+        course.stock, ("1", item.product.product_knowledge.base_unit)
+    )
+    instruction = {
+        "sequence": 1,
+        "text": course.directions,
+        "patient_instruction": course.directions,
+        "as_needed_boolean": course.as_needed,
+        "route": course.route,
+        "dose_and_rate": {
+            "type": "ordered",
+            "dose_quantity": {
+                "value": value,
+                "unit": unit,
             },
-            "timing": {
-                "repeat": {
-                    "frequency": 1,
-                    "period": course.interval_hours,
-                    "period_unit": "h",
-                    "bounds_duration": {"value": course.days, "unit": "d"},
-                }
-            },
+        },
+    }
+    # CARE's fixed-frequency timing cannot encode a dose after each loose stool
+    # or a one-off repeat if a migraine recurs. Keep those directions verbatim.
+    if course.stock not in {"ors", "sumatriptan"}:
+        instruction["timing"] = {
+            "repeat": {
+                "frequency": 1,
+                "period": course.interval_hours,
+                "period_unit": "h",
+                "bounds_duration": {"value": course.days, "unit": "d"},
+            }
         }
-    ]
+    return [instruction]
 
 
-def fill_state(index, encounter):
+def fill_state(index, encounter, course):
     # Only visits still in progress have collections waiting at the counter.
-    if encounter.status != "in_progress":
+    if encounter.status != "in_progress" or encounter.encounter_class == "imp":
         return "complete"
-    return {
+    state = {
         2: "partial",
         6: "in_progress",
         9: "partial",
         10: "preparation",
         13: "in_progress",
     }.get(index % 18, "complete")
+    if state == "partial" and (course.units or course.days == 1):
+        return "complete"
+    return state
 
 
 def write_prescription(base, key, encounter, course, doctor, status):
@@ -147,7 +173,7 @@ def write_dispense(
     collection=None,
 ):
     doctor, product = prescription.prescribed_by, item.product.product_knowledge
-    at = visit_time(encounter, 15)
+    at = prescription.created_date
     instruction = directions(course, item)
     handed = state in ("complete", "partial")
     inpatient = encounter.encounter_class == "imp"
@@ -176,7 +202,9 @@ def write_dispense(
     base.stamp(request, at)
     ready = visit_time(encounter, 24)
     handoff = visit_time(encounter, 31) if handed else None
-    days_supplied = min(7, course.days) if state == "partial" else course.days
+    days_supplied = (
+        min(7, max(1, course.days // 2)) if state == "partial" else course.days
+    )
     if state == "partial":
         note = f"Initial {days_supplied}-day supply collected. Remainder of the {course.days}-day prescription pending."
     elif handed:
@@ -239,9 +267,11 @@ def chart_administrations(base, key, dispense, course, nurse):
     if not dispense.when_handed_over or dispense.encounter.encounter_class != "imp":
         return False
     at = visit_time(dispense.encounter, 40)
-    if not course.as_needed:
-        # Continue the documented evening meal or morning regimen.
-        hour = 18 if course.stock == "metformin" else 8
+    if course.stock == "enoxaparin":
+        # The fixture's hip surgery is on admission day. This is a postoperative dose.
+        at = visit_time(dispense.encounter, 3 * 60) + timedelta(hours=12)
+    elif course.home_dose and not course.as_needed:
+        hour = 18 if course.stock in {"metformin", "atorvastatin", "cetirizine"} else 8
         at = at.astimezone(timezone.get_default_timezone()).replace(
             hour=hour, minute=0, second=0, microsecond=0
         )
@@ -254,9 +284,13 @@ def chart_administrations(base, key, dispense, course, nurse):
     if at > cutoff:
         return False
     chart_dose(base, key, dispense, course, nurse, at)
-    following = at + timedelta(hours=course.interval_hours)
-    if following <= cutoff and dispense.quantity > 1:
-        chart_dose(base, f"{key}-next", dispense, course, nurse, following)
+    if not course.as_needed:
+        for dose in range(1, int(dispense.quantity)):
+            following = at + timedelta(hours=course.interval_hours * dose)
+            if following > cutoff:
+                break
+            suffix = "next" if dose == 1 else dose + 1
+            chart_dose(base, f"{key}-{suffix}", dispense, course, nurse, following)
     return True
 
 
@@ -393,8 +427,7 @@ def retire_legacy_rows(base, unused):
             )
 
 
-def load_medication_history(base):
-    all_indices = set(range(len(base.encounters)))
+def protected_dispensings(all_indices, former_ids):
     # A user may have finalized a previous fixture's stock return. Keep its
     # posted invoice, original lot, authorizing prescription and ledger intact.
     old_returns = {
@@ -408,9 +441,6 @@ def load_medication_history(base):
         if invoice_id
         != stable_id("emr.Invoice", f"pharmacy-credit-{old_returns[order_id]}")
     }
-    former_ids = {
-        stable_id("emr.MedicationDispense", f"dispense-{i}"): i for i in all_indices
-    }
     protected.update(
         former_ids[dispense_id]
         for dispense_id, charge_id in MedicationDispense.objects.filter(
@@ -419,6 +449,34 @@ def load_medication_history(base):
         if charge_id
         != stable_id("emr.ChargeItem", f"pharmacy-issue-{former_ids[dispense_id]}")
     )
+    return protected
+
+
+def record_prior_refill(base, index, prior, course, item, operator):
+    previous_key = f"prior-{index}"
+    previous = write_prescription(
+        base,
+        previous_key,
+        prior,
+        course,
+        attending_clinician(base, prior),
+        "completed",
+    )
+    prior_visit_account(base, prior)
+    earlier_dispense = write_dispense(
+        base, previous_key, prior, previous, course, item, operator, "complete"
+    )
+    link_pharmacy_charge(
+        base, previous_key, earlier_dispense, earlier_dispense.when_prepared
+    )
+
+
+def load_medication_history(base):
+    all_indices = set(range(len(base.encounters)))
+    former_ids = {
+        stable_id("emr.MedicationDispense", f"dispense-{i}"): i for i in all_indices
+    }
+    protected = protected_dispensings(all_indices, former_ids)
     editable = all_indices - protected
     ordered, administered, returns = set(), set(), set()
     # Recalculating former lots matters when upgrading a site previously seeded
@@ -430,9 +488,9 @@ def load_medication_history(base):
     )
     for index, encounter in enumerate(base.encounters):
         facility_index = site_for_encounter(base, encounter)
-        doctor, nurse, operator = base.staff[
-            1 + 6 * facility_index : 4 + 6 * facility_index
-        ]
+        doctor = attending_clinician(base, encounter)
+        nurse = base.staff[2 + 6 * facility_index]
+        operator = base.pharmacists[facility_index]
         stock = base.pharmacy_stock[facility_index]
         code = base.conditions[index].code["code"]
         course = THERAPY_BY_CONDITION.get(code)
@@ -440,10 +498,10 @@ def load_medication_history(base):
             continue
         item = stock[(course or KNEE_PAIN).stock]
         at = visit_time(encounter, 0)
-        dob = encounter.patient.date_of_birth
-        minor = bool(dob and relativedelta(at.date(), dob).years < ADULT_AGE)
         # Home medicines are reconciled for long-term and as-needed treatment.
         # A new acute course has no history to reconcile.
+        if not adult_at_visit(encounter):
+            continue
         if course is None or course.home_dose:
             reconcile(
                 base,
@@ -453,27 +511,22 @@ def load_medication_history(base):
                 item,
                 nurse,
                 fatigue=course is None,
-                minor=minor,
             )
-        if not course or minor:
+        if not course:
             continue
 
         prior = base.prior_encounters.get(index)
-        if prior and (
-            not dob
-            or relativedelta(visit_time(prior, 0).date(), dob).years >= ADULT_AGE
+        if (
+            prior
+            and base.cases[index].chronic
+            and course.home_dose
+            and adult_at_visit(prior)
         ):
-            previous_key = f"prior-{index}"
-            previous = write_prescription(
-                base, previous_key, prior, course, doctor, "completed"
-            )
-            write_dispense(
-                base, previous_key, prior, previous, course, item, operator, "complete"
-            )
+            record_prior_refill(base, index, prior, course, item, operator)
             stock_ids.add(item.pk)
 
         key = f"review-{index}" if index in protected else index
-        state = fill_state(index, encounter)
+        state = fill_state(index, encounter, course)
         status = (
             "completed"
             if (course.as_needed or course.days <= SHORT_COURSE_DAYS)
@@ -506,7 +559,15 @@ def load_medication_history(base):
                     operator,
                 )
             )
-        if dispense.when_handed_over and index % 18 in (0, 4):
+        if (
+            dispense.when_handed_over
+            and dispense.when_handed_over + timedelta(hours=2) <= base.at
+            and encounter.encounter_class == "amb"
+            and item.product.product_knowledge.base_unit["code"]
+            in {"{tbl}", "{capsule}"}
+            and dispense.quantity > 1
+            and index % 18 in (0, 4)
+        ):
             record_return(base, key, dispense, operator, accepted=index % 18 == 0)
             returns.add(index)
 

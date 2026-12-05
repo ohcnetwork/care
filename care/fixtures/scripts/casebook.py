@@ -44,8 +44,7 @@ class Presentation(NamedTuple):
     site: str
     note: str
     referral: str
-    # Reported symptoms. Chronic reviews have none; an empty tuple on an acute
-    # visit records the presenting complaint itself.
+    # Symptoms the patient actually reported at this encounter.
     symptoms: tuple = ()
     chronic: bool = False
     paediatric: bool = False
@@ -54,6 +53,7 @@ class Presentation(NamedTuple):
     oxygen: int = 98
     breaths: int = 16
     pulse: int = 0
+    onset: str = ""
 
 
 # The first six entries, and their order, are the original walkthrough charts.
@@ -64,6 +64,7 @@ PRESENTATIONS = (
         *KNEE,
         "Mobility review after several weeks of knee discomfort.",
         "Mobility and rehabilitation review",
+        onset="Several weeks before the visit",
     ),
     Presentation(
         *FEVER,
@@ -94,7 +95,7 @@ PRESENTATIONS = (
         "Wrist pain",
         "8205005",
         "Wrist region",
-        "Review of wrist movement and daily activities.",
+        "Persistent wrist pain with morning stiffness. Range of movement and difficulty with daily activities reviewed.",
         "Hand and wrist assessment",
     ),
     Presentation(
@@ -110,6 +111,7 @@ PRESENTATIONS = (
         "Upper respiratory tract structure",
         "Three days of sore throat, dry cough and nasal congestion. Eating and drinking normally.",
         "ENT opinion for recurrent throat infections",
+        onset="Three days before the visit",
         symptoms=(COUGH, ("267102003", "Sore throat")),
         paediatric=True,
         temperature=37.9,
@@ -121,6 +123,7 @@ PRESENTATIONS = (
         *STOMACH,
         "Loose stools and two episodes of vomiting since yesterday. Tolerating oral fluids.",
         "Gastroenterology review for recurrent symptoms",
+        onset="The day before the visit",
         symptoms=(("62315008", "Diarrhoea"), VOMITING),
         paediatric=True,
         temperature=37.4,
@@ -145,6 +148,7 @@ PRESENTATIONS = (
         "Structure of lumbar region of back",
         "Lower back pain for two weeks after lifting at work. No leg weakness or bladder symptoms.",
         "Physiotherapy and orthopaedic assessment",
+        onset="Two weeks before the visit",
     ),
     Presentation(
         "68566005",
@@ -153,6 +157,7 @@ PRESENTATIONS = (
         "Urinary bladder structure",
         "Burning on passing urine and frequency for two days. No flank pain.",
         "Urology review for recurrent infection",
+        onset="Two days before the visit",
         symptoms=(("49650001", "Dysuria"),),
         temperature=37.5,
     ),
@@ -250,6 +255,7 @@ PNEUMONIA = _admit(
     "Community acquired pneumonia",
     LUNG,
     "Four days of fever, productive cough and breathlessness. Right lower zone crackles.",
+    onset="Four days before admission",
     symptoms=(FEVER, COUGH, DYSPNEA),
     severity="moderate",
     temperature=38.6,
@@ -262,6 +268,7 @@ DENGUE = _admit(
     "Dengue",
     BODY,
     "Five days of high fever, body ache and vomiting. NS1 antigen positive; admitted for platelet monitoring.",
+    onset="Five days before admission",
     symptoms=(FEVER, VOMITING, HEADACHE),
     severity="moderate",
     temperature=38.9,
@@ -272,6 +279,7 @@ NSTEMI = _admit(
     "Acute non-ST segment elevation myocardial infarction",
     HEART,
     "Central chest pain for two hours with sweating. ECG shows ST depression; troponin raised.",
+    onset="Two hours before admission",
     symptoms=(CHEST_PAIN, DYSPNEA),
     severity="severe",
     oxygen=95,
@@ -293,6 +301,7 @@ COPD = _admit(
     "Acute exacerbation of chronic obstructive pulmonary disease",
     LUNG,
     "Worsening breathlessness and wheeze for three days with increased sputum.",
+    onset="Three days before admission",
     symptoms=(DYSPNEA, COUGH),
     severity="moderate",
     oxygen=90,
@@ -304,6 +313,7 @@ CELLULITIS = _admit(
     "Cellulitis of lower leg",
     LOWER_LIMB,
     "Spreading redness, warmth and swelling of the right lower leg for three days.",
+    onset="Three days before admission",
     symptoms=(FEVER,),
     severity="moderate",
     temperature=38.1,
@@ -312,7 +322,7 @@ APPENDICITIS = _admit(
     "85189001",
     "Acute appendicitis",
     ("66754008", "Appendix structure"),
-    "Right iliac fossa pain with vomiting. Laparoscopic appendicectomy performed on the day of admission.",
+    "Right iliac fossa pain with vomiting and localised guarding. Surgical review requested.",
     symptoms=(ABDOMINAL_PAIN, VOMITING),
     severity="moderate",
     temperature=37.9,
@@ -322,7 +332,8 @@ STROKE = _admit(
     "422504002",
     "Ischemic stroke",
     BRAIN,
-    "Sudden right-sided weakness and slurred speech. CT head shows no haemorrhage.",
+    "Sudden right-sided weakness and slurred speech. Urgent stroke assessment started.",
+    symptoms=(("289195008", "Slurred speech"),),
     severity="severe",
     pulse=6,
 )
@@ -331,6 +342,7 @@ HEART_FAILURE = _admit(
     "Congestive heart failure",
     HEART,
     "Increasing breathlessness on lying flat and ankle swelling over one week.",
+    onset="One week before admission",
     symptoms=(DYSPNEA,),
     severity="moderate",
     oxygen=92,
@@ -351,7 +363,8 @@ HIP_FRACTURE = _admit(
     "5913000",
     "Fracture of neck of femur",
     ("29836001", "Hip region structure"),
-    "Fall at home with left hip pain and inability to bear weight. Hemiarthroplasty completed.",
+    "Fall at home with left hip pain and inability to bear weight. Radiograph shows a displaced femoral neck fracture.",
+    symptoms=(("49218002", "Pain of hip region"),),
     severity="moderate",
     pulse=8,
 )
@@ -360,12 +373,13 @@ BRONCHIOLITIS = _admit(
     "Acute bronchiolitis",
     LUNG,
     "Three days of cough and noisy breathing with reduced feeding.",
+    onset="Three days before admission",
     symptoms=(COUGH, ("56018004", "Wheezing")),
     severity="moderate",
     temperature=37.8,
     oxygen=93,
     breaths=44,
-    pulse=50,
+    pulse=22,
     paediatric=True,
 )
 FEBRILE_CONVULSION = _admit(
@@ -375,27 +389,28 @@ FEBRILE_CONVULSION = _admit(
     "Brief generalized seizure at home during a high fever. Alert and playful on arrival.",
     symptoms=(FEVER,),
     temperature=38.7,
-    pulse=40,
+    pulse=20,
     breaths=28,
     paediatric=True,
 )
 CHILD_GASTROENTERITIS = PRESENTATIONS[7]._replace(
     note="Frequent loose stools and vomiting with reduced urine output. Admitted for rehydration.",
     severity="moderate",
-    pulse=36,
+    pulse=18,
     breaths=26,
 )
 NORMAL_DELIVERY = _admit(
     "72892002",
     "Normal pregnancy",
     ("35039007", "Uterine structure"),
-    "Admitted in active labour at 39 weeks. Uncomplicated vaginal delivery of a healthy baby.",
+    "Regular painful contractions at 39 weeks. Fetal heart rate reassuring on admission to the labour room.",
+    symptoms=(("247412007", "Labour pain"),),
 )
 PRE_ECLAMPSIA = _admit(
     "398254007",
     "Pre-eclampsia",
     ("35039007", "Uterine structure"),
-    "Raised blood pressure with headache at 35 weeks. Admitted for monitoring.",
+    "New hypertension at 35 weeks with proteinuria and headache. Admitted for maternal and fetal monitoring.",
     symptoms=(HEADACHE,),
     severity="moderate",
 )
@@ -428,12 +443,12 @@ HAND_LACERATION = _admit(
     "284549007",
     "Laceration of hand",
     ("85562004", "Hand structure"),
-    "Kitchen knife cut across the left palm. Wound cleaned and closed with sutures.",
+    "Kitchen knife cut across the left palm. Finger movement and sensation intact on examination.",
 )
 CHEST_PAIN_VISIT = _admit(
     *CHEST_PAIN,
     HEART,
-    "Left-sided chest discomfort after exertion. ECG normal; awaiting second troponin.",
+    "Left-sided chest discomfort after exertion. ECG and serial troponin requested.",
     symptoms=(CHEST_PAIN,),
     pulse=12,
 )
@@ -734,11 +749,9 @@ THERAPY_BY_CONDITION = {
     "42343007": DIURETIC,
     "36689008": IV_ANTIBIOTIC,
     "5913000": THROMBOPROPHYLAXIS,
-    "72892002": IRON,
     "82271004": ANALGESIA,
     "17329003": ANALGESIA,
     "284549007": ANALGESIA,
-    "29857009": ANTIPLATELET,
 }
 
 
@@ -781,7 +794,9 @@ CURRENT_STAYS = (
             1,
             priority="emergency",
             trend=("metabolic", "2345-7", (486, 212)),
-            progress=_rounds("review", "stable"),
+            progress=(
+                "Glucose and acidosis improving on the insulin infusion. Potassium and fluid balance reviewed.",
+            ),
         ),
         Stay(
             "MAT",
@@ -791,7 +806,9 @@ CURRENT_STAYS = (
             priority="routine",
             gender="female",
             age=27,
-            progress=_rounds("stable"),
+            progress=(
+                "Mother comfortable after vaginal delivery. Bleeding within expected limits and baby feeding.",
+            ),
         ),
         Stay("MMW", CELLULITIS, 2, progress=_rounds("review", "improving")),
         Stay(
@@ -799,7 +816,10 @@ CURRENT_STAYS = (
             BRONCHIOLITIS,
             2,
             age=1,
-            progress=_rounds("review", "improving"),
+            progress=(
+                "Still needs help with feeds. Work of breathing and wet nappies reviewed.",
+                "Taking usual feeds. Breathing comfortably in room air.",
+            ),
         ),
         Stay(
             "SUR",
@@ -821,7 +841,10 @@ CURRENT_STAYS = (
             2,
             age=68,
             priority="emergency",
-            progress=_rounds("review", "stable"),
+            progress=(
+                "Oxygen requirement and work of breathing reviewed.",
+                "Breathing easier on the ward.",
+            ),
         ),
         Stay(
             "MAT",
@@ -830,7 +853,10 @@ CURRENT_STAYS = (
             source="outp",
             gender="female",
             age=31,
-            progress=_rounds("review", "stable"),
+            progress=(
+                "Headache settling. Blood pressure and fetal movements reviewed.",
+                "Blood pressure improving. Obstetric team reviewed the monitoring plan.",
+            ),
         ),
         Stay(
             "ED",
@@ -998,7 +1024,7 @@ PAST_STAYS = (
             priority="routine",
             gender="female",
             age=25,
-            advice="Postnatal review and newborn immunization visit in six weeks.",
+            advice="Early postnatal follow-up arranged for mother and baby. Return urgently for heavy bleeding, fever or feeding difficulties.",
         ),
         Stay("MMW", CELLULITIS, 4, advice=HOME_ADVICE),
         Stay(
@@ -1027,7 +1053,13 @@ PAST_STAYS = (
             age=72,
             advice="Daily physiotherapy at home. Blood pressure diary and neurology review in two weeks.",
         ),
-        Stay("CCU", ATRIAL_FIBRILLATION, 2, age=60, advice=CARDIAC_ADVICE),
+        Stay(
+            "CCU",
+            ATRIAL_FIBRILLATION,
+            2,
+            age=60,
+            advice="Pulse and symptoms reviewed before discharge. Cardiology follow-up arranged to reassess rate control and stroke risk.",
+        ),
         Stay(
             "SPW",
             HEART_FAILURE,
@@ -1083,7 +1115,7 @@ WARDS = (
             "SUR",
             "Surgical Ward",
             8,
-            "Orthopedics",
+            "General Surgery",
             "Pre-operative and post-operative beds for surgery and orthopaedics.",
         ),
         (
@@ -1132,7 +1164,7 @@ ROOMS = (
     (
         (
             "Operation Theatre",
-            "Orthopedics",
+            "General Surgery",
             "Two-table theatre suite with a recovery bay.",
         ),
         (

@@ -1,9 +1,10 @@
 """Appointment, stock and dispensing scenarios for the shared fixture cohort."""
 
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+from care.emr.models.account import Account
 from care.emr.models.charge_item_definition import ChargeItemDefinition
 from care.emr.models.inventory_item import InventoryItem
 from care.emr.models.product import Product
@@ -12,12 +13,21 @@ from care.emr.models.resource_category import ResourceCategory
 from care.emr.models.scheduling.booking import TokenBooking
 from care.emr.models.scheduling.schedule import Schedule
 from care.emr.models.supply_delivery import DeliveryOrder
+from care.emr.resources.account.sync_items import sync_account_items
+from care.emr.resources.charge_item.apply_charge_item_definition import (
+    apply_charge_item_definition,
+)
+from care.emr.resources.charge_item.spec import ChargeItemResourceOptions
 from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
     sync_inventory_item,
 )
+from care.emr.resources.scheduling.slot.spec import CANCELLED_STATUS_CHOICES
 from care.fixtures.base import slugify
-from care.fixtures.casebook import THERAPY_BY_CONDITION, units_supplied
 from care.fixtures.constants import INVENTORY_ITEMS
+from care.fixtures.scripts.casebook import THERAPY_BY_CONDITION, units_supplied
+from care.fixtures.scripts.clinical import age_at, vital_signs
+from care.fixtures.scripts.cohort import stable_id
+from care.fixtures.scripts.network import fill_missing
 
 
 def _care_team_member(doctor):
@@ -38,43 +48,140 @@ STOCK_APPOINTMENT_NOTES = (
 )
 
 
+CLINIC_DAYS = (0, 1, -1, -2)
+MORNING_SLOTS = 16
+
+
+def _existing_bookings(base, fi):
+    """Respect appointments already made by the stock fixture or a clinic user."""
+    existing = (
+        TokenBooking.objects.filter(
+            token_slot__start_datetime__gte=(base.at - timedelta(days=2)).replace(
+                hour=0, minute=0
+            ),
+            token_slot__start_datetime__lt=(base.at + timedelta(days=2)).replace(
+                hour=0, minute=0
+            ),
+        )
+        .exclude(
+            external_id__in=[
+                stable_id("emr.TokenBooking", f"booking-{fi}-{clinic}-{day}-{slot}")
+                for clinic in range(2)
+                for day in CLINIC_DAYS
+                for slot in range(MORNING_SLOTS)
+            ]
+        )
+        .exclude(status__in=CANCELLED_STATUS_CHOICES)
+    )
+    patients, allocations = set(), Counter()
+    for start, patient_id, slot in existing.values_list(
+        "token_slot__start_datetime", "patient_id", "token_slot__external_id"
+    ):
+        patients.add((start.astimezone(base.at.tzinfo).date(), patient_id))
+        allocations[slot] += 1
+    return patients, allocations
+
+
+def _extend_stock_schedule(base, doctor, questionnaire_id, tariffs):
+    facility = base.facilities[0]
+    # The original fixture booked patients into this practitioner's schedule.
+    # Add the new defaults directly, preserving bookings, slots and its identity.
+    original = Schedule.objects.filter(
+        resource__facility=facility,
+        resource__user=base.anchors["users"]["Doctor"],
+        name="Doctor Consultation Schedule",
+    )
+    for schedule in original:
+        fill_missing(
+            schedule,
+            {
+                "encounter_type": "amb",
+                "organizations": [base.teams[0][0].pk],
+                "questionnaire_id": questionnaire_id,
+                "charge_item_definition": tariffs["outpatient-consultation"],
+                "care_team": [_care_team_member(doctor)],
+            },
+        )
+    # Replace the old three placeholder notes only on their original bookings.
+    for number, ((patient, _), note) in enumerate(
+        zip(base.anchors["visits"], STOCK_APPOINTMENT_NOTES, strict=False), start=1
+    ):
+        TokenBooking.objects.filter(
+            patient=patient,
+            token_slot__availability__schedule__in=original,
+            note=f"Auto-booked fixture appointment {number}",
+        ).update(note=note)
+
+
+def _booking_charge(base, booking, schedule, booked_at):
+    """Charge once at booking, using CARE's patient/facility account and pricing rules."""
+    if booking.charge_item_id:
+        return
+    tariff = schedule.charge_item_definition
+    patient = booking.patient
+    facility = schedule.resource.facility
+    account = Account.objects.filter(
+        patient=patient, facility=facility, status="active", billing_status="open"
+    ).first()
+    if account is None:
+        account = base.put(
+            "emr.Account",
+            f"booking-account-{booking.external_id}",
+            patient=patient,
+            facility=facility,
+            name=f"{patient.name} {booked_at.date()}",
+            status="active",
+            billing_status="open",
+            service_period={"start": booked_at.isoformat()},
+        )
+        base.stamp(account, booked_at)
+    charge = apply_charge_item_definition(
+        tariff, patient, facility, account=account, quantity=1
+    )
+    charge.external_id = stable_id("emr.ChargeItem", f"booking-{booking.external_id}")
+    charge.service_resource = ChargeItemResourceOptions.appointment.value
+    charge.service_resource_id = str(booking.external_id)
+    charge.created_by = charge.updated_by = booking.booked_by
+    charge.save()
+    base.stamp(charge, booked_at)
+    booking.charge_item = charge
+    booking.save(update_fields=["charge_item"])
+    sync_account_items(account)
+    account.save(update_fields=["total_billable_charge_items"])
+
+
+def _booking_status(day_offset, slot_index, patient_index):
+    if day_offset < 0:
+        return "noshow" if patient_index % 9 == 0 else "fulfilled"
+    if day_offset > 0:
+        return "booked"
+    # At 09:30 the 09:15 patient is being seen, with the next patients waiting.
+    return (
+        ["fulfilled"] * 5
+        + ["in_consultation", "checked_in", "arrived"]
+        + ["booked"] * 4
+    )[slot_index]
+
+
 def load_clinic_sessions(base, fi):
     """Schedule location clinics around the real visits at each facility."""
     facility = base.facilities[fi]
     doctor = base.staff[1 + fi * 6]
     tariffs = base.visit_tariffs[facility.pk]
-    questionnaire = base.visit_questionnaires.get(facility.pk)
-    questionnaire_id = str(questionnaire.external_id) if questionnaire else None
-    # Admitted patients are on the wards, not in the outpatient appointment book.
+    questionnaire_id = str(base.visit_questionnaires[facility.pk].external_id)
+    # Book return visits after the previous encounter has closed.
     site_visits = [
         i
         for i, encounter in enumerate(base.encounters)
-        if encounter.facility_id == facility.pk and not base.stays[i]
+        if encounter.facility_id == facility.pk
+        and not base.stays[i]
+        and encounter.status == "completed"
+        and encounter.period.get("end")
     ]
     if fi == 0:
-        # The original fixture booked patients into this practitioner's schedule.
-        # Add the new defaults directly, preserving bookings, slots and its identity.
-        original = Schedule.objects.filter(
-            resource__facility=facility,
-            resource__user=base.anchors["users"]["Doctor"],
-            name="Doctor Consultation Schedule",
-        )
-        original.update(
-            encounter_type="amb",
-            organizations=[base.teams[fi][0].pk],
-            questionnaire_id=questionnaire_id,
-            charge_item_definition=tariffs[0],
-            care_team=[_care_team_member(doctor)],
-        )
-        # Replace the old three placeholder notes only on their original bookings.
-        for number, ((patient, _), note) in enumerate(
-            zip(base.anchors["visits"], STOCK_APPOINTMENT_NOTES, strict=False), start=1
-        ):
-            TokenBooking.objects.filter(
-                patient=patient,
-                token_slot__availability__schedule__in=original,
-                note=f"Auto-booked fixture appointment {number}",
-            ).update(note=note)
+        _extend_stock_schedule(base, doctor, questionnaire_id, tariffs)
+        # The stock practitioner keeps their own clinic while the second doctor runs OPD.
+        doctor = base.specialists[fi]["General Medicine"]
     category = base.put(
         "emr.TokenCategory",
         f"token-routine-{fi}",
@@ -89,9 +196,28 @@ def load_clinic_sessions(base, fi):
         {"day_of_week": day, "start_time": "08:00:00", "end_time": "12:00:00"}
         for day in range(7)
     ]
+    booked_patients, allocations = _existing_bookings(base, fi)
+    chronic_clinic = "Cardiology" not in base.specialists[fi]
+    specialty_visits = {
+        i
+        for i in site_visits
+        if (
+            base.cases[i].chronic
+            if chronic_clinic
+            else base.cases[i].code in {"38341003", "55822004"}
+        )
+    }
     for clinic in range(2):
         key = f"{fi}-{clinic}"
-        title = ("Outpatient clinic", "Specialty review")[clinic]
+        title = (
+            "Outpatient clinic",
+            "Chronic disease review" if chronic_clinic else "Specialty review",
+        )[clinic]
+        clinician = (
+            base.specialists[fi]["General Medicine" if chronic_clinic else "Cardiology"]
+            if clinic
+            else doctor
+        )
         resource = base.put(
             "emr.SchedulableResource",
             f"resource-{key}",
@@ -107,12 +233,16 @@ def load_clinic_sessions(base, fi):
             valid_from=base.at - timedelta(days=42),
             valid_to=base.at + timedelta(days=35),
             organizations=[base.teams[fi][clinic].pk],
-            care_team=[_care_team_member(doctor)],
+            care_team=[_care_team_member(clinician)],
             encounter_type="amb",
             is_public=clinic == 0,
-            charge_item_definition=tariffs[clinic],
+            charge_item_definition=tariffs[
+                "specialty-review"
+                if clinic and not chronic_clinic
+                else "outpatient-consultation"
+            ],
             revisit_allowed_days=14,
-            revisit_charge_item_definition=tariffs[3],
+            revisit_charge_item_definition=tariffs["follow-up"],
             questionnaire_id=questionnaire_id if clinic == 0 else None,
         )
         availability = base.put(
@@ -144,16 +274,25 @@ def load_clinic_sessions(base, fi):
             is_primary=True,
             date=base.at.date(),
         )
-        partition = site_visits[clinic::2]
-        # Two preceding days and the following day provide useful calendar navigation.
-        for day_offset in (-2, -1, 0, 1):
-            booked_slots = 12 if day_offset <= 0 else 6
-            for slot_index in range(16):
-                start = (base.at + timedelta(days=day_offset)).replace(
-                    hour=8, minute=0
-                ) + timedelta(minutes=slot_index * 15)
+        partition = [i for i in site_visits if (i in specialty_visits) == bool(clinic)]
+        # Each patient occupies at most one slot across the four clinic days.
+        for sequence, day_offset in enumerate(CLINIC_DAYS):
+            day = base.at + timedelta(days=day_offset)
+            booked_slots = 6 if day_offset > 0 else 12
+            patients = partition[sequence :: len(CLINIC_DAYS)][:booked_slots]
+            bookings = {
+                index * booked_slots // len(patients): i
+                for index, i in enumerate(patients)
+                if (day.date(), base.patients[i].pk) not in booked_patients
+                and datetime.fromisoformat(base.encounters[i].period["end"])
+                < day.replace(hour=8, minute=0)
+            }
+            for slot_index in range(MORNING_SLOTS):
+                start = day.replace(hour=8, minute=0) + timedelta(
+                    minutes=slot_index * 15
+                )
                 slot_key = f"{key}-{day_offset}-{slot_index}"
-                has_booking = bool(partition) and slot_index < booked_slots
+                reserved = allocations[stable_id("emr.TokenSlot", f"slot-{slot_key}")]
                 slot = base.put(
                     "emr.TokenSlot",
                     f"slot-{slot_key}",
@@ -161,40 +300,36 @@ def load_clinic_sessions(base, fi):
                     availability=availability,
                     start_datetime=start,
                     end_datetime=start + timedelta(minutes=15),
-                    allocated=int(has_booking),
+                    allocated=reserved or int(slot_index in bookings),
                 )
-                if not has_booking:
+                if reserved or slot_index not in bookings:
                     continue
-                i = partition[
-                    (slot_index + {0: 0, -1: 12, -2: 24, 1: 36}[day_offset])
-                    % len(partition)
-                ]
-                if day_offset < 0:
-                    status = "noshow" if slot_index == booked_slots - 1 else "fulfilled"
-                elif day_offset > 0:
-                    status = "booked"
-                else:
-                    status = (
-                        ["fulfilled"] * 3
-                        + ["in_consultation", "checked_in", "arrived"]
-                        + ["booked"] * 6
-                    )[slot_index]
+                i = bookings[slot_index]
+                status = _booking_status(day_offset, slot_index, i)
                 booking = base.put(
                     "emr.TokenBooking",
                     f"booking-{slot_key}",
                     token_slot=slot,
                     patient=base.patients[i],
-                    booked_by=doctor,
+                    booked_by=base.staff[4 + fi * 6],
+                    created_by=base.staff[4 + fi * 6],
+                    updated_by=base.staff[4 + fi * 6],
                     status=status,
                     note=base.conditions[i].note,
                     token=None,
                     associated_encounter=None,
                 )
-                booked_at = start - timedelta(days=2, minutes=5 + slot_index)
+                booked_at = max(
+                    datetime.fromisoformat(base.encounters[i].period["end"]),
+                    start - timedelta(days=2, minutes=5 + slot_index),
+                )
                 base.stamp(booking, booked_at)
                 type(booking).objects.filter(pk=booking.pk).update(booked_on=booked_at)
-                if day_offset == 0 and status in ("fulfilled", "in_consultation"):
-                    _todays_visit(base, fi, clinic, slot_key, i, booking, start, doctor)
+                _booking_charge(base, booking, schedule, booked_at)
+                if status in ("fulfilled", "in_consultation"):
+                    _appointment_visit(
+                        base, fi, clinic, slot_key, i, booking, start, clinician
+                    )
                 if day_offset == 0 and status != "booked":
                     token_status = {
                         "fulfilled": "FULFILLED",
@@ -221,11 +356,11 @@ def load_clinic_sessions(base, fi):
                         )
 
 
-def _todays_visit(base, fi, clinic, slot_key, i, booking, start, doctor):
-    """Open the consultation for a patient seen from today's appointment list."""
+def _appointment_visit(base, fi, clinic, slot_key, i, booking, start, doctor):
+    """Record a consultation in the same slot as the attended appointment."""
     patient, case, nurse = base.patients[i], base.cases[i], base.staff[2 + fi * 6]
     done = booking.status == "fulfilled"
-    end = start + timedelta(minutes=18)
+    end = start + timedelta(minutes=15)
     history = [{"status": "in_progress", "moved_at": start.isoformat()}]
     if done:
         history.append({"status": "completed", "moved_at": end.isoformat()})
@@ -236,7 +371,7 @@ def _todays_visit(base, fi, clinic, slot_key, i, booking, start, doctor):
         facility=base.facilities[fi],
         appointment=booking,
         care_team=[_care_team_member(doctor)],
-        external_identifier=f"OPD-{fi + 1}{clinic}-{start:%H%M}",
+        external_identifier=f"OPD-{fi + 1}{clinic}-{start:%Y%m%d-%H%M}",
         initial_fields={
             "status": "completed" if done else "in_progress",
             "encounter_class": "amb",
@@ -259,17 +394,12 @@ def _todays_visit(base, fi, clinic, slot_key, i, booking, start, doctor):
         organization=base.teams[fi][clinic],
     )
     type(booking).objects.filter(pk=booking.pk).update(associated_encounter=visit)
+    vitals = vital_signs(i, age_at(patient, start.date()))
     readings = (
-        (
-            "8867-4",
-            "Heart rate",
-            68 + (i * 5) % 22 + case.pulse // 2,
-            "/min",
-            "beats/min",
-        ),
-        ("8480-6", "Systolic blood pressure", 114 + i % 27, "mm[Hg]", "mmHg"),
-        ("8462-4", "Diastolic blood pressure", 70 + i % 15, "mm[Hg]", "mmHg"),
-        ("8310-5", "Body temperature", round(36.6 + (i % 5) / 10, 1), "Cel", "°C"),
+        ("8867-4", "Heart rate", vitals["pulse"], "/min", "beats/min"),
+        ("8480-6", "Systolic blood pressure", vitals["systolic"], "mm[Hg]", "mmHg"),
+        ("8462-4", "Diastolic blood pressure", vitals["diastolic"], "mm[Hg]", "mmHg"),
+        ("8310-5", "Body temperature", vitals["temperature"], "Cel", "°C"),
     )
     for code, display, value, unit, unit_display in readings:
         vital = base.put(
@@ -308,7 +438,7 @@ def _todays_visit(base, fi, clinic, slot_key, i, booking, start, doctor):
         f"today-condition-{slot_key}",
         patient=patient,
         encounter=visit,
-        clinical_status="active",
+        clinical_status="active" if case.chronic or not done else "resolved",
         verification_status="confirmed",
         category="chronic_condition" if case.chronic else "encounter_diagnosis",
         severity=case.severity,
@@ -316,7 +446,8 @@ def _todays_visit(base, fi, clinic, slot_key, i, booking, start, doctor):
         recorded_date=start + timedelta(minutes=8),
         code=base.conditions[i].code,
         body_site=base.conditions[i].body_site,
-        note=f"Follow-up appointment. {case.note}",
+        note=f"Follow-up for {case.label.lower()}. "
+        + ("Ongoing care plan reviewed." if case.chronic else "Symptoms reassessed."),
         created_by=doctor,
         updated_by=doctor,
     )
@@ -332,15 +463,7 @@ def _consultant_clinics(base, fi, tariffs):
     ]
     for team_name, consultant in base.specialists[fi].items():
         key = f"{fi}-{team_name.lower().replace(' ', '-')}"
-        team = next(
-            (
-                member.organization
-                for member in consultant.facilityorganizationuser_set.filter(
-                    organization__facility=facility
-                )
-            ),
-            None,
-        )
+        team = base.departments[fi][team_name]
         resource = base.put(
             "emr.SchedulableResource",
             f"consultant-resource-{key}",
@@ -355,13 +478,17 @@ def _consultant_clinics(base, fi, tariffs):
             resource=resource,
             valid_from=base.at - timedelta(days=42),
             valid_to=base.at + timedelta(days=60),
-            organizations=[team.pk] if team else [],
+            organizations=[team.pk],
             care_team=[_care_team_member(consultant)],
             encounter_type="amb",
             is_public=True,
-            charge_item_definition=tariffs[1],
+            charge_item_definition=tariffs[
+                "outpatient-consultation"
+                if team_name == "General Medicine"
+                else "specialty-review"
+            ],
             revisit_allowed_days=14,
-            revisit_charge_item_definition=tariffs[3],
+            revisit_charge_item_definition=tariffs["follow-up"],
         )
         base.put(
             "emr.Availability",
@@ -576,7 +703,10 @@ def load_stock_movements(base, fi):
     ]
     # Historical stock visits retain their real dates even when a different demo
     # day is requested. Their generated follow-ups can reach another month back.
-    first_receipt = min(base.at - timedelta(days=160), min(starts) - timedelta(days=60))
+    first_receipt = min(
+        base.at - timedelta(days=160),
+        min(starts) - timedelta(days=len(INVENTORY_ITEMS) + 40),
+    )
     last_visit = max(starts)
     # A course can be dispensed at the current visit and its earlier follow-up.
     # Charts with two long-term medicines also draw on the second stock line.
@@ -585,8 +715,8 @@ def load_stock_movements(base, fi):
         course = THERAPY_BY_CONDITION.get(condition.code["code"])
         if course:
             demand[course.stock] += 2 * units_supplied(course)
-    demand["amlodipine"] += demand["metformin"]
-    demand["metformin"] += demand["amlodipine"]
+    combined = demand["amlodipine"] + demand["metformin"]
+    demand["amlodipine"] = demand["metformin"] = combined
     if not hasattr(base, "pharmacy_stock"):
         base.pharmacy_stock = {}
     base.pharmacy_stock[fi] = {}
@@ -605,7 +735,12 @@ def load_stock_movements(base, fi):
                 knowledge,
                 definition,
                 opening,
-                last_visit + timedelta(days=65 + lot * 180 + j * 6),
+                last_visit
+                + timedelta(
+                    days=min(
+                        65 + lot * 180 + j * 6, (date.max - last_visit.date()).days
+                    )
+                ),
             )
             store_item = InventoryItem.objects.filter(
                 location=stores, product=product
@@ -643,8 +778,11 @@ def load_stock_movements(base, fi):
                 origin=None,
                 destination=stores,
             )
+            # Leave enough time to receive and transfer every second lot before clinic day.
             when = (
-                first_receipt if lot == 0 else base.at - timedelta(days=28)
+                first_receipt
+                if lot == 0
+                else base.at - timedelta(days=len(INVENTORY_ITEMS) + 3)
             ) + timedelta(days=j)
             base.stamp(receive_order, when)
             receipt = base.put(

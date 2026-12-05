@@ -8,14 +8,18 @@ from care.facility.models.facility import FacilityFeature
 # Contacts use Ofcom's reserved London drama numbers. Real subscribers in Kerala
 # should never receive calls intended for these fictional staff or patients.
 PRIMARY_SITE = {
-    "description": "Community hospital in Kadavanthra, Ernakulam. General medicine runs outpatient reviews and a short-stay ward, supported by an on-site laboratory and pharmacy.",
+    "description": "Community hospital in Kadavanthra, Ernakulam, with emergency, medical, surgical, maternity and paediatric wards, intensive care, a laboratory and a pharmacy.",
     "address": "18 Rain Tree Lane, Kadavanthra, Kochi, Ernakulam, Kerala",
     "pincode": 682020,
     "latitude": 9.9663,
     "longitude": 76.3015,
     "phone_number": "+442079460740",
     "is_public": True,
-    "features": [FacilityFeature.X_RAY_FACILITY, FacilityFeature.MATERNITY_CARE],
+    "features": [
+        FacilityFeature.X_RAY_FACILITY,
+        FacilityFeature.MATERNITY_CARE,
+        FacilityFeature.OPERATION_THEATER,
+    ],
 }
 REFERRAL_SITE = {
     "description": "Specialty referral centre in Kakkanad, Ernakulam. The receiving team coordinates cardiology, diagnostic imaging and rehabilitation consultations.",
@@ -56,6 +60,7 @@ SUPPLIERS = (
 DEPARTMENT_PROFILES = {
     "Administration": "Registration, bed coordination and discharge administration.",
     "General Medicine": "First assessments, chronic disease follow-up and Ward A rounds.",
+    "General Surgery": "Emergency surgical assessment, operating theatre lists and postoperative ward rounds.",
     "Emergency": "Triage, urgent assessment and stabilization before transfer to a ward.",
     "Laboratory": "Phlebotomy, specimen reception, biochemistry and haematology reporting.",
     "Pharmacy": "Prescription review, outpatient dispensing and ward stock replenishment.",
@@ -83,6 +88,7 @@ ROOM_PROFILES = {
     "Ward A": "Five-bed general medicine ward for observation and short inpatient stays.",
     "Outpatient Medicine": "Consultation rooms for routine reviews and same-day reassessments.",
     "Specialty Review": "Consultation room for visiting specialists and referral follow-up.",
+    "Chronic Disease Clinic": "Scheduled follow-up for diabetes and other chronic conditions.",
     "Bio-Chemistry Lab": "Specimen reception and processing for chemistry and haematology.",
     "Diagnostic Services": "Specimen collection, order tracking and release of verified results.",
     "Pharmacy": "Dispensing counter and secure working stock for outpatient and ward orders.",

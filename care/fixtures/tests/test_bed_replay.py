@@ -5,8 +5,9 @@ from django.utils import timezone
 
 from care.emr.models.location import FacilityLocationEncounter
 from care.fixtures.base import CareFixtureBase
-from care.fixtures.clinical import seed_visit
-from care.fixtures.network import load_site_rooms
+from care.fixtures.scripts.clinical import seed_visit
+from care.fixtures.scripts.cohort import DefaultCohort
+from care.fixtures.scripts.network import load_site_rooms
 from care.utils.tests.base import CareAPITestBase
 
 
@@ -20,8 +21,7 @@ class AdmissionReplayTests(CareAPITestBase):
         self.at = timezone.now()
 
     def seed_admission(self):
-        base = CareFixtureBase(self.client)
-        base.field_cache = {}
+        base = DefaultCohort(CareFixtureBase(self.client))
         base.at = self.at
         base.geo = self.geo
         base.facilities = [self.facility]

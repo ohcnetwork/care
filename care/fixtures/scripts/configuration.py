@@ -5,8 +5,7 @@ from datetime import timedelta
 from care.emr.models.scheduling.booking import TokenBooking
 from care.emr.models.tag_config import TagDeleteRequest
 from care.emr.tagging.base import SingleFacilityTagManager
-from care.fixtures.diagnostics import load_diagnostic_history
-from care.fixtures.reports import load_report_templates
+from care.fixtures.scripts.reports import load_report_templates
 from care.security.models import RoleModel
 from care.security.roles.role import STAFF_ROLE
 
@@ -53,7 +52,6 @@ def seed_tags(base, site, facility, encounters):
 
 
 def load_configuration(base):
-    load_diagnostic_history(base)
     role = RoleModel.objects.get(name=STAFF_ROLE.name)
     for site, facility in enumerate(base.facilities):
         encounters = [enc for enc in base.encounters if enc.facility_id == facility.pk]

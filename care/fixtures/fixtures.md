@@ -29,7 +29,7 @@ docker compose exec -e CARE_DEMO_PATIENTS=24 backend python manage.py load_fixtu
 
 Run the ordinary command again to replay the same cohort. The fixture retains the date, patient count and links chosen on its first run. Explicitly choosing a different date or population on an existing cohort raises an error. Use a separate development database to try a different cohort. An installation that already contains the original default dataset can run the same command to add the new records to those facilities and patients.
 
-On an upgrade, CARE identifies the original two facilities and ten visits together. A partial or ambiguous match stops the transaction and leaves the database untouched. A database previously filled by the standalone Care 3.1 demo seed also keeps its existing hospital. Use a separate development database to load this default fixture in that case.
+On an upgrade, CARE identifies the original two facilities and ten visits together. A partial or ambiguous match stops the transaction and leaves the database untouched. A database previously filled by the standalone Care 3.1 demo seed also keeps its existing hospital. Use a separate development database for a hospital seeded by the standalone demo or an earlier preview of this PR. Those previews attached posted charges to clinical orders and dispensings that have since changed.
 
 To include downloadable synthetic PDFs, configure local MinIO or LocalStack patient and report buckets, then run the same command with `CARE_DEMO_FILES=1`. You can enable files on a later run. The default run seeds the clinical and operational records without requiring object storage.
 
@@ -42,7 +42,7 @@ On a fresh load, **FACILITY WITH PATIENTS** is the community hospital in Kadavan
 | Wards and beds | Under **Encounters**, open **Search by Location**. Each ward lists its occupied and free beds with the admitting consultant. The Intensive Care Unit and Emergency Department beds have a bedside monitor attached. |
 | An admission | At the primary hospital, open **Nila George** (`CG-00019`) in the Female Medical Ward. Her chart has the fever, vomiting and headache she reported, a positive dengue antigen, a daily blood count with a falling and recovering platelet count, eight-hourly observations and the ward-round notes. **Biju Panicker** (`CG-00016`) shows the same for pneumonia with a falling C-reactive protein. |
 | Cardiac care | At the secondary hospital, open **Ravi Rajan** (`CG-00014`) in the Cardiac Care Unit to follow serial troponin results, the recorded consent and the coronary intervention. |
-| Today's clinic | Open **Appointments** on the clinic day. Patients already seen have a completed consultation linked to their booking; one consultation is in progress at each desk. Each department's consultant also has an afternoon clinic open for new bookings. |
+| Today's clinic | Open **Appointments** on the clinic day. Patients already seen have a completed consultation linked to their booking. The booking and consultation identify the same patient and clinician. Each department's consultant also has an afternoon clinic open for new bookings. |
 | Patient chart and referrals | Search for **Maya Nair**, identifier `CG-00001`, at the primary hospital. Open **Mobility and rehabilitation review** to read the referring note, linked diagnostic report and reply from the specialty team. |
 | Specimen and results | From Maya’s referral, open **Complete Blood Count (CBC) Panel**. Accession `LAB-1-0EC06834` links the specimen to the order. Compare the preliminary hemoglobin with the amended value of **13.7 g/dL** on the final report, then inspect the other four measurements. In the facility worklist, compare this with an order awaiting collection and a specimen marked unsatisfactory. |
 | Pharmacy | Open Maya’s prescription `DEMO-ORDER-0000`, then her completed collection `DEMO-RX-1001`. Both show the directions for paracetamol. The collection identifies the issuing location and lot. |
@@ -56,11 +56,12 @@ On a fresh load, **FACILITY WITH PATIENTS** is the community hospital in Kadavan
 | Component | Responsibility |
 | --- | --- |
 | `care/fixtures/scripts/default_fixtures.py` | Coordinates the bundled dataset and links its clinical and operational records. |
-| `care/fixtures/base.py` | Provides `CareFixtureBase` API helpers and fixture-owned record helpers. |
+| `care/fixtures/base.py` | Provides the shared `CareFixtureBase` API client and resource helpers for fixture scripts. |
 | `care/fixtures/context.py` | Provides an authenticated development client and transaction boundaries. |
 | `care/fixtures/constants.py` | Contains reusable codes, price and container builders, and stock catalogue definitions. |
-| `care/fixtures/casebook.py` | Lists the outpatient presentations, admissions, treatment courses, wards and procedure rooms. Add a presentation or an admission here. |
-| `care/fixtures/charting.py` | Writes ward observations, progress notes, daily results, allergies, consents and bedside equipment for admitted patients. |
+| `care/fixtures/scripts/cohort.py` | Keeps the bundled dataset’s identities, dates and historical records stable on replay. |
+| `care/fixtures/scripts/casebook.py` | Lists the outpatient presentations, admissions, treatment courses, wards and procedure rooms. Add a presentation or an admission here. |
+| `care/fixtures/scripts/charting.py` | Writes ward observations, progress notes, daily results, allergies, consents and bedside equipment for admitted patients. |
 | `care/fixtures/billing.py` | Creates stock accounts, charge items, invoices and reconciled payments through the API. |
 
 The resource creation helpers use Django REST Framework’s `APIClient`, invoking normal viewset validation and side effects. The default fixture also writes related historical records with stable identifiers through the ORM, so records and links can be found again on replay.
@@ -162,7 +163,7 @@ Each method builds the request payload, calls the API, and returns an
 - `set_invoice_expression(facility_id, expression)` — sets the facility's invoice-number expression (e.g. `"f'#INV-{invoice_count + 100}-{current_year_yy}'"`, evaluated as a Python f-string) so generated invoices get numbers.
 - `create_payment_reconciliation(facility_id, account_id, tendered_amount, returned_amount=0, target_invoice=None, **kwargs)` — records a payment against an account (and optionally a specific invoice); the net `amount` is computed server-side as `tendered − returned`.
 
-The default fixture uses `load_catalogue_invoices(base, facility_id, patients, encounters)` to create the original billing examples. Accounts link to primary encounters, catalogue charge items cover lab tests, medicines and consumables, and numbered invoices cover draft, issued, balanced, cancelled and entered-in-error states. Balanced invoices have payments. The subsequent `load_billing(base)` step populates the rest of the cohort and retains the original accounts and payments. Custom scripts can continue to call `load_billing(base, facility_id, patients, encounters=None)` for the catalogue examples.
+The default fixture uses the shared `load_billing(base, facility_id, patients, encounters)` helper to create the original billing examples. Accounts link to primary encounters, catalogue charge items cover lab tests, medicines and consumables, and numbered invoices cover draft, issued, balanced, cancelled and entered-in-error states. Balanced invoices have payments. The default script links later consultations, orders and pharmacy transactions to their visit accounts in `care/fixtures/scripts/billing.py`.
 
 ### Inventory
 
@@ -271,8 +272,7 @@ along with metadata (`name`, `slug_value`, `template_type`, `context`,
 ]
 ```
 
-`default_fixtures.py` calls `base.load_templates_from_file(facility=facility_id)`
-after questionnaires, so every template is scoped to the seeded facility.
+`default_fixtures.py` loads the JSON templates through `base.load_templates_from_file(facility=facility_id)` during facility setup.
 Add a new template by appending an entry to the JSON file.
 
 ---
@@ -280,12 +280,12 @@ Add a new template by appending an entry to the JSON file.
 ## Fixture context
 
 ```python
-care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase, *, default_cohort=False)
+care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase)
 ```
 
 A context manager that handles all setup and teardown:
 
-- Authenticates the fixture administrator via `APIClient.force_authenticate()`. The bundled cohort preserves an existing administrator’s password.
+- Authenticates the fixture administrator via `APIClient.force_authenticate()`. An existing fixture administrator keeps their password.
 - Wraps everything in `transaction.atomic()` — if any `create_*` call raises, **everything rolls back**.
 - Replaces the patient and facility encounter creation locks while the fixture transaction runs.
 - Bypasses valueset validation (so fixtures aren't blocked by external code-system lookups).

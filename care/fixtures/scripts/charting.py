@@ -2,10 +2,16 @@
 
 from datetime import datetime, timedelta
 
-from care.fixtures.casebook import SNOMED, THERAPY_BY_CONDITION
-from care.fixtures.clinical import coding, observation
-from care.fixtures.diagnostics import LabKeys, _seed_order
-from care.fixtures.network import site_for_encounter
+from care.fixtures.scripts.casebook import KETOACIDOSIS, SNOMED, THERAPY_BY_CONDITION
+from care.fixtures.scripts.clinical import (
+    VITALS,
+    age_at,
+    coding,
+    observation,
+    vital_signs,
+)
+from care.fixtures.scripts.diagnostics import LabKeys, _seed_order
+from care.fixtures.scripts.network import attending_clinician, site_for_encounter
 
 # Substance, category, criticality and the reaction history recorded at registration.
 ALLERGIES = (
@@ -83,7 +89,7 @@ STAY_PROCEDURES = {
     "385093006": ("57485005", "Oxygen therapy"),
     "195951007": ("57485005", "Oxygen therapy"),
     "42343007": ("57485005", "Oxygen therapy"),
-    "5505005": ("56251003", "Nebuliser therapy"),
+    "5505005": ("699463009", "Intermittent pulse oximetry"),
     "195967001": ("56251003", "Nebuliser therapy"),
     "284549007": ("391906003", "Closure of skin by suture"),
     "449711005": ("182531007", "Dressing of wound"),
@@ -92,7 +98,6 @@ STAY_PROCEDURES = {
     "69776003": ("392231009", "Intravenous cannulation"),
     "36689008": ("392231009", "Intravenous cannulation"),
     "422504002": ("303653007", "CT of head"),
-    "82271004": ("303653007", "CT of head"),
     "29857009": ("29303009", "Electrocardiographic procedure"),
     "49436004": ("29303009", "Electrocardiographic procedure"),
     "17329003": ("45036003", "Ultrasonography of abdomen"),
@@ -107,28 +112,33 @@ WARD_EQUIPMENT = (
 )
 MANUFACTURER = "Northlight Medical Systems"
 
-VITALS = (
-    ("pulse", "8867-4", "Heart rate", ("/min", "beats/min")),
-    ("systolic", "8480-6", "Systolic blood pressure", ("mm[Hg]", "mmHg")),
-    ("diastolic", "8462-4", "Diastolic blood pressure", ("mm[Hg]", "mmHg")),
-    ("temperature", "8310-5", "Body temperature", ("Cel", "°C")),
-    (
-        "spo2",
-        "59408-5",
-        "Oxygen saturation in Arterial blood by Pulse oximetry",
-        ("%", "%"),
-    ),
-    ("respiration", "9279-1", "Respiratory rate", ("/min", "breaths/min")),
+OBSERVATION_INTERVAL = {
+    "ED": timedelta(minutes=30),
+    "ICU": timedelta(hours=1),
+    "CCU": timedelta(hours=2),
+    "OBS": timedelta(hours=1),
+}
+# First-day bedside meter readings during treatment, at two-hour intervals.
+DKA_CAPILLARY_GLUCOSE = (
+    482,
+    374,
+    282,
+    235,
+    208,
+    197,
+    202,
+    186,
+    196,
+    205,
+    191,
+    204,
+    210,
 )
-OBSERVATION_INTERVAL_HOURS = 8
 
 
 def _staff(base, encounter):
     site = site_for_encounter(base, encounter)
-    doctor = base.staff[1 + 6 * site]
-    if encounter.care_team_users:
-        doctor = base.clinicians.get(encounter.care_team_users[0], doctor)
-    return doctor, base.staff[2 + 6 * site]
+    return attending_clinician(base, encounter), base.staff[2 + 6 * site]
 
 
 def record_allergy(base, i, encounter, nurse, at):
@@ -159,35 +169,48 @@ def record_allergy(base, i, encounter, nurse, at):
 
 def ward_observations(base, i, encounter, stay, start, end, nurse):
     """Chart observations each shift, settling towards normal as the stay progresses."""
-    case = stay.diagnosis
+    age = age_at(encounter.patient, start.date())
     recovery = timedelta(days=max(stay.days, 1.5))
-    moment, round_number = start + timedelta(hours=2), 0
+    interval = OBSERVATION_INTERVAL.get(stay.ward, timedelta(hours=8))
+    moment = start + min(interval, timedelta(hours=2))
+    round_number = 0
     while moment <= end:
         remaining = max(0.0, 1 - (moment - start) / recovery)
         wobble = (i + round_number * 3) % 5 - 2
-        values = {
-            "pulse": 72 + (i * 7) % 12 + case.pulse * remaining + wobble,
-            "systolic": 118 + (i % 17) + wobble * 2,
-            "diastolic": 74 + (i % 9) + wobble,
-            "temperature": 36.7 + (case.temperature - 36.7) * remaining + wobble / 20,
-            "spo2": min(99, 98 - (98 - case.oxygen) * remaining),
-            "respiration": 16 + (case.breaths - 16) * remaining + wobble / 2,
-        }
+        values = vital_signs(
+            i, age, stay.diagnosis, remaining=remaining, variation=wobble
+        )
         for suffix, code, display, units in VITALS:
-            value = values[suffix]
             observation(
                 base,
                 i,
                 f"ward-{round_number}-{suffix}",
                 moment,
-                round(value, 1) if suffix == "temperature" else round(value),
+                values[suffix],
                 code,
                 display,
                 units,
                 nurse,
             )
-        moment += timedelta(hours=OBSERVATION_INTERVAL_HOURS)
+        moment += interval
         round_number += 1
+    if stay.diagnosis == KETOACIDOSIS:
+        for index, glucose in enumerate(DKA_CAPILLARY_GLUCOSE):
+            at = start + timedelta(hours=2 * index, minutes=5)
+            if at > end:
+                break
+            observation(
+                base,
+                i,
+                f"bedside-glucose-{index}",
+                at,
+                glucose,
+                "41653-7",
+                "Glucose [Mass/volume] in Capillary blood by Glucometer",
+                ("mg/dL", "mg/dL"),
+                nurse,
+                category=("laboratory", "Laboratory"),
+            )
 
 
 def ward_notes(base, i, encounter, stay, start, end, doctor, nurse):
@@ -213,7 +236,10 @@ def ward_notes(base, i, encounter, stay, start, end, doctor, nurse):
         (
             start + timedelta(hours=1, minutes=30),
             nurse,
-            "Settled in the bed. Identity band checked, allergies confirmed and call bell explained.",
+            "Identity band checked with parent. Feeding and fluid intake reviewed."
+            if stay.diagnosis.paediatric
+            and age_at(encounter.patient, start.date()) < 18  # noqa: PLR2004
+            else "Settled in the bed. Identity band checked, allergies confirmed and call bell explained.",
         )
     )
     for day, text in enumerate(stay.progress, start=1):
@@ -221,6 +247,8 @@ def ward_notes(base, i, encounter, stay, start, end, doctor, nurse):
         if at <= end:
             entries.append((at, doctor, f"Day {day + 1}. {text}"))
     for order, (at, author, text) in enumerate(entries):
+        if at > end:
+            continue
         message = base.put(
             "emr.NoteMessage",
             f"ward-note-{i}-{order}",
@@ -237,7 +265,10 @@ def stay_procedure(base, i, encounter, stay, start, doctor):
     if not procedure:
         return
     code, display = procedure
-    at = start + timedelta(hours=1 if stay.days < 1 else 3)
+    if code == "303653007":  # Admission stroke imaging before antiplatelet treatment.
+        at = start + timedelta(minutes=10)
+    else:
+        at = start + timedelta(hours=1 if stay.days < 1 else 3)
     row = base.put(
         "emr.Procedure",
         f"stay-procedure-{i}",
@@ -248,9 +279,12 @@ def stay_procedure(base, i, encounter, stay, start, doctor):
         recorded_date=at + timedelta(minutes=40),
         occurrence={"occurrence_datetime": at.isoformat()},
         code=coding(SNOMED, code, display),
-        body_site=[coding(SNOMED, stay.diagnosis.site_code, stay.diagnosis.site)],
         outcome="successful",
-        note=f"{display} completed without immediate complication.",
+        note=(
+            "CT head showed no intracranial haemorrhage."
+            if code == "303653007"
+            else f"{display} completed without immediate complication."
+        ),
         created_by=doctor,
         updated_by=doctor,
     )

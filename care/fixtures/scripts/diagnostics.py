@@ -1,7 +1,9 @@
 """Requisitions, collection worklists and measured results from the facility catalogue."""
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from care.emr.models.activity_definition import ActivityDefinition
 from care.emr.models.diagnostic_report import DiagnosticReport
@@ -11,8 +13,10 @@ from care.emr.models.observation_definition import ObservationDefinition
 from care.emr.models.resource_category import ResourceCategory
 from care.emr.models.specimen_definition import SpecimenDefinition
 from care.fixtures.base import slugify
-from care.fixtures.cohort import stable_id
 from care.fixtures.constants import LAB_ANALYTES, LAB_TESTS, UCUM_H, analyte_definition
+from care.fixtures.scripts.clinical import ADULT_AGE, age_at
+from care.fixtures.scripts.cohort import stable_id
+from care.fixtures.scripts.network import attending_clinician
 
 TEST_KEYS = {
     "Complete Blood Count (CBC) Panel": "cbc",
@@ -41,31 +45,14 @@ INDICATIONS = {
         "Review renal function and electrolytes during blood pressure follow-up.",
     ),
     "247373008": (
-        "lipid",
-        "Cardiovascular risk review during the scheduled outpatient visit.",
+        "crp",
+        "Check inflammatory activity with persistent wrist pain and morning stiffness.",
     ),
     "84229001": ("cbc", "Assess the blood count for persistent fatigue."),
-    "54398005": ("cbc", "Blood count to exclude bacterial infection."),
-    "69776003": (
-        "metabolic",
-        "Check electrolytes and renal function after fluid losses.",
-    ),
-    "195967001": ("cbc", "Eosinophil count at the asthma review."),
-    "279039007": (
-        "crp",
-        "Inflammatory marker to exclude an inflammatory cause of back pain.",
-    ),
     "68566005": ("urine", "Urinalysis for suspected urinary tract infection."),
-    "37796009": (
-        "metabolic",
-        "Baseline renal function before starting preventive treatment.",
-    ),
     "40930008": ("tsh", "Annual thyroid function on replacement therapy."),
-    "87522002": ("cbc", "Haemoglobin response to iron replacement."),
-    "235595009": ("lft", "Liver function before long-term acid suppression."),
-    "61582004": ("cbc", "Eosinophil count for persistent allergic symptoms."),
+    "87522002": ("cbc", "Assess the degree of anaemia before iron replacement."),
     "55822004": ("lipid", "Fasting lipids three months after lifestyle changes."),
-    "239873007": ("crp", "Inflammatory marker to exclude inflammatory arthritis."),
     "385093006": ("crp", "Inflammatory response at admission for pneumonia."),
     "38362002": ("dengue", "Rapid NS1 antigen for fever with body ache."),
     "401314000": ("troponin", "High-sensitivity troponin for acute chest pain."),
@@ -80,25 +67,31 @@ INDICATIONS = {
     "42343007": ("metabolic", "Renal function and potassium on diuretic therapy."),
     "36689008": ("urine", "Urinalysis for fever with flank pain."),
     "5913000": ("ptinr", "Pre-operative coagulation screen."),
-    "5505005": ("cbc", "Blood count for a febrile infant."),
-    "41497008": ("metabolic", "Electrolytes and glucose after a febrile seizure."),
     "72892002": ("cbc", "Haemoglobin on admission to the labour room."),
     "398254007": ("lft", "Liver enzymes for raised blood pressure in pregnancy."),
     "49436004": ("tsh", "Thyroid function for new atrial fibrillation."),
-    "82271004": ("cbc", "Baseline blood count after a head injury."),
     "17329003": ("urine", "Urinalysis for suspected ureteric stone."),
-    "284549007": ("cbc", "Baseline blood count before wound closure."),
     "29857009": ("troponin", "Serial high-sensitivity troponin for chest pain."),
 }
-ADDITIONAL_REASONS = {
-    "cbc": "Review interval blood counts before follow-up.",
-    "glucose": "Fasting sample requested for metabolic risk follow-up.",
-    "lipid": "Review cardiovascular risk at the next consultation.",
-    "urine": "Check urine chemistry during renal follow-up.",
-    "metabolic": "Review renal function and electrolytes before the next visit.",
-    "a1c": "Interval review of glycaemic control.",
+# Measurements that give the presenting diagnosis its laboratory context.
+CASE_RESULTS = {
+    "38362002": {"75377-2": "Positive"},  # Dengue NS1 antigen
+    "401314000": {"89579-7": 842},  # NSTEMI on admission
+    "29857009": {"89579-7": 6},  # Initial troponin during a chest-pain evaluation
+    "420422005": {"2345-7": 486, "2028-9": 12},  # Hyperglycaemia and acidosis
+    "87522002": {"718-7": 9.4, "4544-3": 30, "789-8": 4.1},  # Microcytic anaemia
+    "68566005": {"5799-2": "Positive", "5802-4": "Positive"},  # Lower UTI
+    "36689008": {"5799-2": "Positive", "5802-4": "Positive"},  # Pyelonephritis
+    "17329003": {"5794-3": "Positive"},  # Blood on dipstick with ureteric colic
 }
-DENGUE_CODE = "38362002"
+SYMPTOM_CODES = {
+    "30989003",
+    "386661006",
+    "247373008",
+    "84229001",
+    "279039007",
+    "29857009",
+}
 REPORT_CATEGORY = {
     "system": "http://terminology.hl7.org/CodeSystem/v2-0074",
     "code": "LAB",
@@ -124,7 +117,7 @@ def _category(base, facility, resource_type):
     existing = ResourceCategory.objects.filter(
         facility=facility, title="Lab Tests", resource_type=resource_type
     ).first()
-    return existing or base.create_resource_category(
+    return existing or base.api.create_resource_category(
         facility.external_id, "Lab Tests", resource_type
     )
 
@@ -145,7 +138,7 @@ def _add_test(base, site, facility, test):
         )
         lab_id = lab.external_id
     else:
-        lab = base.create_healthcare_service(
+        lab = base.api.create_healthcare_service(
             facility.external_id,
             name="Pathology Lab",
             internal_type="lab",
@@ -153,7 +146,7 @@ def _add_test(base, site, facility, test):
             locations=[location.external_id],
         )
         lab_id = lab.id
-    base.create_lab_test(
+    base.api.create_lab_test(
         facility.external_id,
         test,
         service_id=lab_id,
@@ -172,7 +165,7 @@ def _definition_for_analyte(base, facility, analyte):
     ).first()
     if existing:
         return existing
-    created = base.create_observation_definition(
+    created = base.api.create_observation_definition(
         facility=facility.external_id,
         title=analyte.label,
         category="laboratory",
@@ -256,20 +249,81 @@ def facility_catalogue(base, site, facility):
     return catalogue
 
 
-def _interpretation(analyte, value):
+# Reference intervals for the children's CBC and chemistry panels. Ages are
+# completed years, with an exclusive upper bound. Sources: University of Iowa
+# Pathology Handbook (haemoglobin, haematocrit, WBC, CO2, glucose, creatinine)
+# and Mayo Pediatric Catalog CBC / CMAMA (RBC, platelets, electrolytes, calcium).
+PAEDIATRIC_RANGES = {
+    "718-7": ((1, 5, 10.9, 15), (5, 11, 11.9, 15)),
+    "4544-3": ((1, 5, 31, 44), (5, 11, 35, 44)),
+    "789-8": ((3, 6, 4, 5.1), (6, 11, 4.1, 5.2)),
+    "6690-2": ((1, 2, 6, 17), (2, 4, 5.5, 15.5), (4, 6, 5, 15.5), (6, 18, 4.5, 13)),
+    "777-3": ((3, 6, 187, 445), (6, 10, 187, 400), (10, 14, 177, 381)),
+    "2160-0": (
+        (1, 2, 0.2, 0.4),
+        (2, 4, 0.3, 0.5),
+        (4, 12, 0.4, 0.7),
+        (12, 16, 0.5, 0.9),
+    ),
+    "2028-9": ((1, 18, 18, 27),),
+    "2951-2": ((1, 18, 135, 145),),
+    "2823-3": ((1, 18, 3.6, 5.2),),
+    "2075-0": ((1, 18, 102, 112),),
+    "3094-0": ((1, 18, 7, 20),),
+    "2345-7": ((1, 18, 65, 139),),
+    "17861-6": ((1, 18, 9.3, 10.6),),
+}
+PAEDIATRIC_SEX_RANGES = {
+    ("718-7", "male"): ((11, 18, 12.7, 17),),
+    ("718-7", "female"): ((11, 18, 11.9, 15),),
+    ("4544-3", "male"): ((11, 18, 37, 48),),
+    ("4544-3", "female"): ((11, 18, 34, 44),),
+    ("789-8", "male"): (
+        (1, 2, 4.03, 5.07),
+        (2, 3, 3.89, 4.97),
+        (11, 15, 4.2, 5.3),
+        (15, 18, 4.3, 5.7),
+    ),
+    ("789-8", "female"): (
+        (1, 2, 3.97, 5.01),
+        (2, 3, 3.84, 4.92),
+        (11, 15, 4.1, 5.1),
+        (15, 18, 3.8, 5),
+    ),
+    ("777-3", "male"): ((1, 2, 206, 445), (2, 3, 202, 403), (14, 18, 139, 320)),
+    ("777-3", "female"): ((1, 2, 214, 459), (2, 3, 189, 394), (14, 18, 158, 362)),
+    ("2160-0", "male"): ((16, 18, 0.67, 1.17),),
+    ("2160-0", "female"): ((16, 18, 0.51, 0.95),),
+}
+
+
+def _interpretation(analyte, value, patient, day):
     if not analyte.unit:
         label = "Normal" if value == "Negative" else "Abnormal"
         reference = {"interpretation": "Normal", "value": "Negative"}
     else:
+        low, high = analyte.low, analyte.high
+        age = age_at(patient, day)
+        if age < ADULT_AGE:
+            intervals = PAEDIATRIC_RANGES.get(
+                analyte.code, ()
+            ) + PAEDIATRIC_SEX_RANGES.get((analyte.code, patient.gender), ())
+            for start, end, lower, upper in intervals:
+                if start <= age < end:
+                    low, high = lower, upper
+                    break
+            else:
+                # Leave the flag blank when the laboratory has no matching interval.
+                return {}, []
         label = "Normal"
-        if analyte.low is not None and value < analyte.low:
+        if low is not None and value < low:
             label = "Low"
-        elif analyte.high is not None and value > analyte.high:
+        elif high is not None and value > high:
             label = "High"
         reference = {
             "interpretation": "Normal",
-            "min": analyte.low,
-            "max": analyte.high,
+            "min": low,
+            "max": high,
             "unit": analyte.unit,
         }
     return {"display": label, "highlight": label != "Normal"}, [reference]
@@ -281,7 +335,9 @@ def _result(
     result_value = {"value": str(value)}
     if analyte.unit:
         result_value["unit"] = analyte.unit_coding()
-    interpretation, ranges = _interpretation(analyte, value)
+    interpretation, ranges = _interpretation(
+        analyte, value, report.patient, moment.date()
+    )
     result = base.put(
         "emr.Observation",
         key,
@@ -399,11 +455,10 @@ def _seed_order(
     indication,
     at,
     *,
-    preliminary=False,
     overrides=None,
 ):
     site = base.site_by_facility[encounter.facility_id]
-    clinician = base.staff[1 + site * 6]
+    clinician = attending_clinician(base, encounter)
     collector = base.staff[2 + site * 6]
     analyst = base.staff[3 + site * 6]
     if state == "partial" and len(study.analytes) == 1:
@@ -419,8 +474,7 @@ def _seed_order(
         category="laboratory",
         intent="order",
         priority="urgent"
-        if study.activity.title == "Complete Blood Count (CBC) Panel"
-        and number % 7 == 1
+        if encounter.priority in {"emergency", "urgent", "stat"}
         else "routine",
         status="completed" if final else "active",
         occurance=at,
@@ -443,10 +497,11 @@ def _seed_order(
     collection = {}
     processing = []
     if collected:
+        minimum = study.tube.type_tested["container"]["minimum_volume"]["quantity"]
         collection = {
-            "quantity": study.tube.type_tested["container"]["minimum_volume"][
-                "quantity"
-            ],
+            "quantity": {**minimum, "value": int(Decimal(str(minimum["value"]))) // 2}
+            if state == "unsatisfactory"
+            else minimum,
             "collector": str(collector.external_id),
             "collected_date_time": collection_at.isoformat(),
         }
@@ -491,16 +546,34 @@ def _seed_order(
         updated_by=analyst,
     )
     base.stamp(sample, received_at if collected else at)
+    base.lab_orders[encounter.pk].append((order, sample))
+    if state == "unsatisfactory":
+        replacement = base.put(
+            "emr.Specimen",
+            f"{keys.specimen}-recollection",
+            facility=encounter.facility,
+            patient=encounter.patient,
+            encounter=encounter,
+            service_request=order,
+            specimen_definition=study.tube,
+            specimen_type=study.tube.type_collected,
+            status="draft",
+            accession_identifier=f"{sample.accession_identifier}-R",
+            note=f"Recollect after insufficient volume on {sample.accession_identifier}.",
+            created_by=analyst,
+            updated_by=analyst,
+        )
+        base.stamp(replacement, received_at)
     if state in {"draft", "unsatisfactory"}:
         return order, None
-    # Reporting takes place after accession; preliminary values precede the final sign-off.
+    # Preliminary values precede final sign-off.
     moment = received_at + timedelta(minutes=35 + number % 29)
     previous_value = None
     if state == "corrected":
         first = study.analytes[0]
         column = _sample_column(number, len(first.values))
         previous_value = first.values[(column + 1) % len(first.values)]
-    if preliminary or state == "corrected":
+    if state == "corrected":
         _report(
             base,
             order,
@@ -528,20 +601,16 @@ def _seed_order(
     )
 
 
-def admission_results(stay, test):
-    """Measured values that define an admission, such as a positive dengue antigen."""
-    if not stay:
-        return None
-    admission = stay[0]
-    values = {}
-    if admission.diagnosis.code == DENGUE_CODE:
-        values["75377-2"] = "Positive"
-    if admission.trend and admission.trend[0] == test:
-        values[admission.trend[1]] = admission.trend[2][0]
+def presenting_results(code, stay, test):
+    values = CASE_RESULTS.get(code, {}).copy()
+    if stay and stay[0].trend and stay[0].trend[0] == test:
+        _, analyte, readings = stay[0].trend
+        values[analyte] = readings[0]
     return values
 
 
 def load_specimens(base):
+    base.lab_orders = defaultdict(list)
     base.lab_catalogue = {
         facility.pk: facility_catalogue(base, site, facility)
         for site, facility in enumerate(base.facilities)
@@ -560,26 +629,34 @@ def load_specimens(base):
     original_visits = {encounter.pk for _, encounter in base.anchors["visits"]}
     for i, encounter in enumerate(base.encounters):
         code = base.conditions[i].code["code"]
-        test, reason = INDICATIONS.get(
-            code, ("metabolic", "Baseline renal function and electrolytes.")
-        )
+        stay = base.stays[i]
+        indication = INDICATIONS.get(code)
+        if stay and code == "69776003":
+            indication = (
+                "metabolic",
+                "Assess renal function and electrolytes after significant fluid losses.",
+            )
+        if not indication:
+            base.service_requests.append(None)
+            base.reports.append(None)
+            continue
+        test, reason = indication
         study = base.lab_catalogue[encounter.facility_id][test]
         at = datetime.fromisoformat(encounter.period["start"]) + timedelta(
             minutes=12 + i % 8
         )
-        stay = base.stays[i]
         closed = (
             i == 0
             or encounter.pk in original_visits
             or encounter.status != "in_progress"
             or report_ids[i] in old_final_ids
             # Admission bloods are reported within the first day on the ward.
-            or bool(stay and stay[0].days >= 1)
+            or bool(stay and (stay[0].days >= 1 or code == "29857009"))
         )
         state = (
-            ("corrected" if i % 16 == 0 else "final")
+            ("corrected" if i == 0 else "final")
             if closed
-            else ("draft", "registered", "partial")[i % 3]
+            else ("draft", "unsatisfactory", "partial", "registered")[i % 4]
         )
         keys = LabKeys(
             f"lab-{i}",
@@ -597,51 +674,46 @@ def load_specimens(base):
             i,
             reason,
             at,
-            preliminary=closed and i % 6 == 0,
-            overrides=admission_results(stay, test),
+            overrides=presenting_results(code, stay, test),
         )
         base.service_requests.append(order)
         base.reports.append(report)
-    for site, facility in enumerate(base.facilities):
-        candidates = [enc for enc in base.encounters if enc.facility_id == facility.pk][
-            :18
-        ]
-        for j, encounter in enumerate(candidates):
-            at = datetime.fromisoformat(encounter.period["start"]) + timedelta(
-                minutes=3
+        if code == "29857009" and stay:
+            repeat = at + timedelta(hours=2)
+            _seed_order(
+                base,
+                encounter,
+                study,
+                LabKeys(
+                    f"repeat-troponin-{i}",
+                    f"repeat-specimen-{i}",
+                    f"repeat-report-{i}",
+                    f"repeat-reading-{i}",
+                    f"repeat-preliminary-{i}",
+                ),
+                "draft",
+                i,
+                "Repeat troponin after the initial chest-pain assessment.",
+                repeat,
             )
-            for index, test in enumerate(
-                ("cbc", "glucose", ("lipid", "urine", "a1c", "metabolic")[j % 4])
-            ):
-                # Keep the CBC/glucose worklist keys written by the original fixture.
-                key = f"{site}-{test}-{j}"
-                keys = LabKeys(
-                    f"tube-order-{key}",
-                    f"tube-sample-{key}",
-                    f"tube-report-{key}",
-                    f"tube-reading-{key}",
-                    f"tube-previous-{key}",
-                )
-                state = (
-                    "draft",
-                    "registered",
-                    "partial",
-                    "unsatisfactory",
-                    "final",
-                    "final",
-                )[(j + index + site) % 6]
-                if encounter.status == "completed":
-                    state = "final"
-                _seed_order(
-                    base,
-                    encounter,
-                    base.lab_catalogue[facility.pk][test],
-                    keys,
-                    state,
-                    7 * j + index + site,
-                    ADDITIONAL_REASONS[test],
-                    at + timedelta(minutes=index),
-                )
+        if code == "398254007":
+            _seed_order(
+                base,
+                encounter,
+                base.lab_catalogue[encounter.facility_id]["urine"],
+                LabKeys(
+                    f"antenatal-urine-{i}",
+                    f"antenatal-specimen-{i}",
+                    f"antenatal-report-{i}",
+                    f"antenatal-reading-{i}",
+                    f"antenatal-preliminary-{i}",
+                ),
+                "final",
+                i,
+                "Assess proteinuria with new hypertension in pregnancy.",
+                at,
+                overrides={"20454-5": "2+"},
+            )
 
 
 def load_diagnostic_history(base):
@@ -649,9 +721,8 @@ def load_diagnostic_history(base):
         actor = encounter.created_by or base.staff[0]
         at = datetime.fromisoformat(encounter.period["start"])
         observed, case = base.conditions[i], base.cases[i]
-        # An acute visit records what the patient reported. Without listed
-        # symptoms, the presenting complaint is the diagnosis itself.
-        complaints = () if case.chronic else (case.symptoms or (None,))
+        # A symptom can also be the recorded diagnosis, such as undifferentiated fever.
+        complaints = case.symptoms or ((None,) if case.code in SYMPTOM_CODES else ())
         for order, complaint in enumerate(complaints):
             symptom = base.put(
                 "emr.Condition",
@@ -678,7 +749,7 @@ def load_diagnostic_history(base):
             )
             base.stamp(symptom, at + timedelta(minutes=3))
         previous = base.prior_encounters.get(i)
-        if previous:
+        if previous and case.code == "44054006":
             key = f"followup-prior-{i}"
             keys = LabKeys(
                 f"followup-prior-order-{i}",

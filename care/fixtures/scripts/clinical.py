@@ -1,10 +1,16 @@
 from datetime import date, datetime, timedelta
 
+from dateutil.relativedelta import relativedelta
+
 from care.emr.api.viewsets.referral import prepare_referral_questionnaire_response
 from care.emr.models.referral import ReferralAvailabilityQuestionnaire
-from care.fixtures.casebook import PAEDIATRIC, PRESENTATIONS, stay_for
-from care.fixtures.medications import load_medication_history
-from care.fixtures.network import site_for_encounter
+from care.fixtures.scripts.casebook import (
+    PAEDIATRIC,
+    PRE_ECLAMPSIA,
+    PRESENTATIONS,
+    stay_for,
+)
+from care.fixtures.scripts.network import attending_clinician, site_for_encounter
 
 ACTIVE_CASES = range(18)
 ADULT_AGE = 18
@@ -115,7 +121,17 @@ def team_member(user):
 
 
 def observation(
-    ctx, idx, suffix, moment, value, code, display, units, author, *, report=None
+    ctx,
+    idx,
+    suffix,
+    moment,
+    value,
+    code,
+    display,
+    units,
+    author,
+    *,
+    category=("vital-signs", "Vital Signs"),
 ):
     patient, encounter = ctx.patients[idx], ctx.encounters[idx]
     row = ctx.put(
@@ -123,7 +139,7 @@ def observation(
         f"{idx}-{suffix}",
         patient=patient,
         encounter=encounter,
-        status="amended" if suffix == "pulse" and idx % 11 == 5 else "final",  # noqa: PLR2004 -- every eleventh pulse is corrected.
+        status="final",
         value_type="quantity",
         value={"value": str(value), "unit": coding(UCUM, *units)},
         subject_type="encounter",
@@ -132,11 +148,9 @@ def observation(
         main_code=coding(LOINC, code, display),
         category=coding(
             "http://terminology.hl7.org/CodeSystem/observation-category",
-            "laboratory" if report else "vital-signs",
-            "Laboratory" if report else "Vital Signs",
+            *category,
         ),
         performer={"type": "user", "id": str(author.external_id)},
-        diagnostic_report=report,
         data_entered_by=author,
         created_by=author,
         updated_by=author,
@@ -144,6 +158,21 @@ def observation(
     )
     ctx.stamp(row, moment)
     return row
+
+
+VITALS = (
+    ("pulse", "8867-4", "Heart rate", ("/min", "beats/min")),
+    ("systolic", "8480-6", "Systolic blood pressure", ("mm[Hg]", "mmHg")),
+    ("diastolic", "8462-4", "Diastolic blood pressure", ("mm[Hg]", "mmHg")),
+    ("temperature", "8310-5", "Body temperature", ("Cel", "°C")),
+    (
+        "spo2",
+        "59408-5",
+        "Oxygen saturation in Arterial blood by Pulse oximetry",
+        ("%", "%"),
+    ),
+    ("respiration", "9279-1", "Respiratory rate", ("/min", "breaths/min")),
+)
 
 
 def body_measurements(i, age, male):
@@ -156,39 +185,63 @@ def body_measurements(i, age, male):
     return height, round(body_mass_index * (height / 100) ** 2, 1)
 
 
-def triage_vitals(ctx, i, moment, case, patient, nurse):
+def age_at(patient, day):
     born = patient.date_of_birth or date(patient.year_of_birth or 1980, 1, 1)
-    age = (ctx.at.date() - born).days // 365
-    height, weight = body_measurements(i, age, patient.gender == "male")
-    readings = (
-        (
-            "temperature",
-            case.temperature + (i % 4) / 10,
-            "8310-5",
-            "Body temperature",
-            ("Cel", "°C"),
-        ),
-        (
-            "spo2",
-            case.oxygen - i % 2,
-            "59408-5",
-            "Oxygen saturation in Arterial blood by Pulse oximetry",
-            ("%", "%"),
-        ),
-        (
-            "respiration",
-            case.breaths + i % 3,
-            "9279-1",
-            "Respiratory rate",
-            ("/min", "breaths/min"),
-        ),
-        ("weight", weight, "29463-7", "Body weight", ("kg", "kg")),
-        ("height", height, "8302-2", "Body height", ("cm", "cm")),
+    return relativedelta(day, born).years
+
+
+# Resting heart rate, systolic/diastolic pressure and respiratory rate by age.
+# Triage and ward charts use the same baseline as the acute illness settles.
+RESTING_VITALS = (
+    (2, 118, 89, 53, 30),
+    (5, 102, 94, 57, 24),
+    (12, 85, 101, 63, 20),
+    (18, 74, 110, 67, 17),
+)
+
+
+def vital_signs(i, age, case=None, *, remaining=1, variation=0):
+    pulse, systolic, diastolic, breaths = next(
+        (values for limit, *values in RESTING_VITALS if age < limit),
+        (72, 117, 73, 16),
     )
-    for suffix, value, code, display, units in readings:
-        observation(
-            ctx, i, suffix, moment, round(value, 1), code, display, units, nurse
+    pulse += i % 9
+    systolic += i % 11
+    diastolic += i % 7
+    temperature, spo2 = 36.7, 98
+    if case:
+        pulse += case.pulse * remaining
+        breaths += max(0, case.breaths - breaths) * remaining
+        temperature += (case.temperature - temperature) * remaining
+        spo2 += (case.oxygen - spo2) * remaining
+        if case == PRE_ECLAMPSIA:
+            systolic += (152 - systolic) * remaining
+            diastolic += (98 - diastolic) * remaining
+    return {
+        "pulse": round(pulse + variation),
+        "systolic": round(systolic + variation * 2),
+        "diastolic": round(diastolic + variation),
+        "respiration": round(breaths + variation / 2),
+        "temperature": round(temperature + variation / 10, 1),
+        "spo2": round(spo2),
+    }
+
+
+def triage_vitals(ctx, i, moment, case, patient, nurse):
+    age = age_at(patient, moment.date())
+    values = vital_signs(i, age, case)
+    height, weight = body_measurements(i, age, patient.gender == "male")
+    values.update(height=height, weight=weight)
+    readings = {}
+    for suffix, code, display, units in (
+        *VITALS,
+        ("height", "8302-2", "Body height", ("cm", "cm")),
+        ("weight", "29463-7", "Body weight", ("kg", "kg")),
+    ):
+        readings[suffix] = observation(
+            ctx, i, suffix, moment, values[suffix], code, display, units, nurse
         )
+    return readings
 
 
 def visit_start(encounter):
@@ -205,12 +258,14 @@ def visit_start(encounter):
 
 def demographics(ctx, i, stay):
     """Name, gender and date of birth. Admissions can require an age or gender."""
-    gender = (stay and stay.gender) or ("male" if i % 2 else "female")
+    gender = "male" if i % 2 else "female"
+    if stay:
+        gender = stay.gender or {"MMW": "male", "FMW": "female"}.get(stay.ward, gender)
     age = stay.age if stay else None
-    if age is None and i >= ACTIVE_CASES.stop and i % 9 == 4:  # noqa: PLR2004 -- one child in nine charts.
+    if not stay and i >= ACTIVE_CASES.stop and (i + i // 9) % 9 == 4:  # noqa: PLR2004 -- rotate paediatric visits across sites.
         age = 2 + (i * 5) % 13
     if i == 0:
-        born = date(1982, 4, 18)
+        born = date(ctx.at.year - 44, 4, 18)
     elif age is None:
         born = date(ctx.at.year - 20 - (11 * i) % 61, 1 + i % 12, 1 + i % 27)
     else:
@@ -223,11 +278,12 @@ def demographics(ctx, i, stay):
 def case_for(i, stay, born, today):
     if stay:
         return stay.diagnosis
+    if relativedelta(today, born).years < ADULT_AGE:
+        return PAEDIATRIC[i % len(PAEDIATRIC)]
     if i < ACTIVE_CASES.stop:
         return PRESENTATIONS[i % 6]
-    if (today - born).days < ADULT_AGE * 365:
-        return PAEDIATRIC[i % len(PAEDIATRIC)]
-    return PRESENTATIONS[i % len(PRESENTATIONS)]
+    # Shift the rotation each cycle so all sites see the full outpatient mix.
+    return PRESENTATIONS[(i + i // len(PRESENTATIONS)) % len(PRESENTATIONS)]
 
 
 def stay_period(ctx, i, stay, current):
@@ -313,10 +369,17 @@ def seed_visit(ctx, i, fi, clinician, nurse):
         }
     routine = "urgent" if i % 13 == 2 else "routine"  # noqa: PLR2004 -- one urgent visit in each group of thirteen.
     beds, ward_team = ctx.wards[fi][stay.ward] if stay else ([], teams[0])
-    # Ward patients are under the consultant of the department that owns the ward.
-    consultant = (
-        ctx.specialists[fi].get(ward_team.name, clinician) if stay else clinician
-    )
+    team = ward_team
+    if stay and stay.ward in {"SUR", "SPW"}:
+        # Shared beds take admissions from several treating services.
+        service = {
+            "85189001": "General Surgery",
+            "5913000": "Orthopedics",
+            "422504002": "Neurology",
+            "42343007": "Cardiology",
+        }.get(stay.diagnosis.code, "General Medicine")
+        team = ctx.departments[fi][service]
+    consultant = ctx.specialists[fi].get(team.name, clinician) if stay else clinician
     encounter, created = ctx.put_with_status(
         "emr.Encounter",
         f"encounter-{i}",
@@ -342,7 +405,7 @@ def seed_visit(ctx, i, fi, clinician, nurse):
         "emr.EncounterOrganization",
         f"enc-team-{i}",
         encounter=encounter,
-        organization=ward_team,
+        organization=team,
     )
     # Bed placements belong to the running workflow after the first admission.
     # Only rows created together in this transaction are eligible. A replay or an
@@ -380,7 +443,7 @@ def primary_visits(ctx, identifiers):
         stay, current = (None, False) if original else stay_for(i, fi)
         born = patient.date_of_birth or date(patient.year_of_birth or 1980, 1, 1)
         ctx.stays.append((stay, current) if stay else None)
-        ctx.cases.append(case_for(i, stay, born, ctx.at.date()))
+        ctx.cases.append(case_for(i, stay, born, start.date()))
         ctx.patients.append(patient)
         ctx.encounters.append(encounter)
         ctx.put(
@@ -393,6 +456,7 @@ def primary_visits(ctx, identifiers):
         )
         patient.build_facility_identifiers(facility.pk)
         patient.save(update_fields=["facility_identifiers"])
+        clinician = attending_clinician(ctx, encounter)
         yield i, patient, encounter, start, locations, clinician, nurse
 
 
@@ -403,7 +467,7 @@ def seed_clinical(ctx):
             f"policy-{fi}",
             facility=facility,
             name="Seasonal immunization review",
-            description="Synthetic adult recall programme for the demonstration.",
+            description="Seasonal influenza recall at adult chronic-care visits.",
             policy_template={
                 "is_group": True,
                 "description": "Seasonal review",
@@ -446,21 +510,32 @@ def seed_clinical(ctx):
         active = encounter.status == "in_progress"
         case = ctx.cases[i]
         cond_code, label, site_code, site, note = case[:5]
+        onset = case.onset or ("Established before this visit" if case.chronic else "")
+        resolved = bool(
+            ctx.stays[i]
+            and ctx.stays[i][0].advice
+            and case.code
+            in {
+                "385093006",
+                "38362002",
+                "85189001",
+                "72892002",
+                "449711005",
+                "5505005",
+                "420422005",
+                "36689008",
+            }
+        )
         condition = ctx.put(
             "emr.Condition",
             f"condition-{i}",
             patient=patient,
             encounter=encounter,
-            clinical_status="active" if active or i % 3 else "resolved",
+            clinical_status="resolved" if resolved else "active",
             verification_status="confirmed",
             category="chronic_condition" if case.chronic else "encounter_diagnosis",
             severity=case.severity,
-            # Admissions follow a few days of illness; clinic problems can be older.
-            onset={
-                "onset_datetime": (
-                    start - timedelta(days=1 + i % (4 if ctx.stays[i] else 12))
-                ).isoformat()
-            },
+            onset={"onset_string": onset} if onset else {},
             recorded_date=start,
             code=coding(SNOMED, cond_code, label),
             body_site=coding(SNOMED, site_code, site),
@@ -470,41 +545,10 @@ def seed_clinical(ctx):
         )
         ctx.stamp(condition, start + timedelta(minutes=10))
         ctx.conditions.append(condition)
-        pulse = observation(
-            ctx,
-            i,
-            "pulse",
-            start + timedelta(minutes=3),
-            66 + (i * 7) % 29 + case.pulse,
-            "8867-4",
-            "Heart rate",
-            ("/min", "beats/min"),
-            nurse,
+        vitals = triage_vitals(
+            ctx, i, start + timedelta(minutes=3), case, patient, nurse
         )
-        ctx.first_vitals.append(pulse)
-        observation(
-            ctx,
-            i,
-            "systolic",
-            start + timedelta(minutes=4),
-            112 + i % 37,
-            "8480-6",
-            "Systolic blood pressure",
-            ("mm[Hg]", "mmHg"),
-            nurse,
-        )
-        observation(
-            ctx,
-            i,
-            "diastolic",
-            start + timedelta(minutes=4),
-            68 + i % 19,
-            "8462-4",
-            "Diastolic blood pressure",
-            ("mm[Hg]", "mmHg"),
-            nurse,
-        )
-        triage_vitals(ctx, i, start + timedelta(minutes=5), case, patient, nurse)
+        ctx.first_vitals.append(vitals["pulse"])
         proc = ctx.put(
             "emr.Procedure",
             f"procedure-{i}",
@@ -518,14 +562,38 @@ def seed_clinical(ctx):
             },
             code=coding(SNOMED, "5880005", "Physical examination procedure"),
             body_site=[coding(SNOMED, site_code, site)],
-            outcome="successful",
             note=note,
             created_by=clinician,
             updated_by=clinician,
         )
         ctx.stamp(proc, start + timedelta(minutes=25))
-        severity = ("low", "moderate", "high")[i % 3]
-        if severity != "high" or i % 7 == 2:  # noqa: PLR2004 -- retain one in seven high-severity examples.
+        alert = None
+        if i == 0:
+            alert = (
+                "CAREGAP",
+                "low",
+                "condition",
+                condition,
+                "Physiotherapy assessment requested for persistent mobility limitation.",
+            )
+        elif case == PRE_ECLAMPSIA:
+            alert = (
+                "OBSA",
+                "moderate",
+                "observation",
+                vitals["systolic"],
+                "Obstetric team reviewed the raised admission blood pressure and arranged repeat measurements.",
+            )
+        elif case.oxygen <= 93:  # noqa: PLR2004 -- respiratory illness with low oxygen saturation.
+            alert = (
+                "OBSA",
+                "moderate",
+                "observation",
+                vitals["spo2"],
+                "Breathing and oxygen requirements reassessed at the bedside.",
+            )
+        if alert:
+            category, severity, resource_type, resource, mitigation_note = alert
             issue = ctx.put(
                 "emr.DetectedIssue",
                 f"issue-{i}",
@@ -533,7 +601,7 @@ def seed_clinical(ctx):
                 encounter=encounter,
                 status="active" if active else "inactive",
                 severity=severity,
-                category="CAREGAP" if i % 2 == 0 else "OBSA",
+                category=category,
                 created_by=nurse,
                 updated_by=clinician,
             )
@@ -542,24 +610,25 @@ def seed_clinical(ctx):
                 "emr.DetectedIssueResource",
                 f"issue-obs-{i}",
                 detected_issue=issue,
-                resource_type="observation",
-                resource_id=pulse.external_id,
+                resource_type=resource_type,
+                resource_id=resource.external_id,
             )
             mitigation = ctx.put(
                 "emr.DetectedIssueMitigation",
                 f"mitigation-{i}",
                 detected_issue=issue,
-                note=(
-                    "Review assigned to the specialty team. Findings included in the handover."
-                    if active
-                    else "Clinician reconciled the observation at the return visit."
-                ),
+                note=mitigation_note,
                 created_by=clinician,
                 updated_by=clinician,
             )
             ctx.stamp(mitigation, start + timedelta(minutes=33))
-        if i % 2 == 0:
-            completed = i % 4 == 0
+        # The facility's adult recall programme is offered at stable chronic-care visits.
+        if (
+            not ctx.stays[i]
+            and case.chronic
+            and age_at(patient, start.date()) >= ADULT_AGE
+        ):
+            completed = i % 2 == 0
             group = ctx.put(
                 "emr.ImmunizationRecommendation",
                 f"group-{i}",
@@ -577,11 +646,11 @@ def seed_clinical(ctx):
                 is_group=False,
                 parent=group,
                 forecast_status="complete" if completed else "due",
-                description="Seasonal influenza recall",
+                description="Influenza vaccination",
                 dose_number="1",
                 codes=[VACCINE],
-                earliest_date=(start - timedelta(days=5)).date(),
-                due_date=(start + timedelta(days=2)).date(),
+                earliest_date=start.date(),
+                due_date=(start + timedelta(days=7)).date(),
                 overdue_date=(start + timedelta(days=21)).date(),
             )
             for row in (group, rec):
@@ -600,15 +669,39 @@ def seed_clinical(ctx):
                     administered_by=nurse,
                     location=locations[0],
                     occurrence=start + timedelta(minutes=32),
-                    note="Recorded at the seasonal review desk.",
+                    note="Seasonal influenza vaccination given during the outpatient review.",
                     created_by=nurse,
                     updated_by=nurse,
                 )
                 ctx.stamp(immun, start + timedelta(minutes=32))
 
 
-def seed_referrals(ctx):
-    ctx.referrals = {}
+def _referral_destination(ctx, i, site, case, report):
+    if i % 2 and report and report.status != "registered":
+        dest = 0 if site == 1 else 1
+        return (
+            dest,
+            ctx.staff[1 + 6 * dest],
+            True,
+            f"{report.code['display']} result review",
+        )
+    specialty_by_condition = {
+        "30989003": "Orthopedics",  # Knee pain
+        "247373008": "Orthopedics",  # Wrist pain
+        "279039007": "Orthopedics",  # Low back pain
+        "239873007": "Orthopedics",  # Knee osteoarthritis
+        "37796009": "Neurology",  # Migraine
+        "38341003": "Cardiology",  # Hypertension
+        "55822004": "Cardiology",  # Hyperlipidaemia
+    }
+    specialty = specialty_by_condition.get(case.code)
+    for dest in (1, 0):
+        if dest != site and specialty in ctx.specialists[dest]:
+            return dest, ctx.specialists[dest][specialty], False, case.referral
+    return None
+
+
+def _referral_offers(ctx):
     offers = []
     for fi, facility in enumerate(ctx.facilities):
         group = []
@@ -637,21 +730,31 @@ def seed_referrals(ctx):
                 )
             group.append(offer)
         offers.append(group)
+    return offers
+
+
+def seed_referrals(ctx):
+    ctx.referrals = {}
+    offers = _referral_offers(ctx)
     for i, patient in enumerate(ctx.patients):
-        if (
-            i + 1
-        ) % 5 == 0:  # Every fifth patient completes care at the first facility.
-            continue
-        # Admitted and emergency patients are managed on site by the ward team.
-        if ctx.stays[i]:
+        if ctx.stays[i] or i % 5:
             continue
         encounter = ctx.encounters[i]
         fi = site_for_encounter(ctx, encounter)
-        dest = (fi + 1) % len(ctx.facilities)
-        sending, receiving = ctx.staff[1 + 6 * fi], ctx.staff[1 + 6 * dest]
+        case = ctx.cases[i]
+        report = ctx.reports[i]
+        destination = _referral_destination(ctx, i, fi, case, report)
+        if destination is None:
+            continue
+        dest, receiving, lab_review, title = destination
+        sending = ctx.staff[1 + 6 * fi]
         start = datetime.fromisoformat(encounter.period["start"]) + timedelta(
-            minutes=110
+            minutes=30
         )
+        if report:
+            start = max(start, report.created_date + timedelta(minutes=5))
+        if start > ctx.at:
+            continue
         state = (
             "pending",
             "in_progress",
@@ -663,9 +766,16 @@ def seed_referrals(ctx):
         )[i % 7]
         if i == 0:
             state = "in_progress"
-        offer = offers[dest][i % 2]
-        title = ctx.cases[i].referral if i % 2 == 0 else "Laboratory result review"
-        note = ctx.cases[i].note
+        if start + timedelta(hours=1) > ctx.at and state in (
+            "in_progress",
+            "completed",
+        ):
+            state = "pending"
+        offer = offers[dest][int(lab_review)]
+        note = case.note
+        editor = (
+            receiving if state in ("in_progress", "completed", "rejected") else sending
+        )
         thread = ctx.put(
             "emr.NoteThread",
             f"thread-{i}",
@@ -674,7 +784,7 @@ def seed_referrals(ctx):
             encounter=encounter,
             title=title,
             created_by=sending,
-            updated_by=receiving,
+            updated_by=editor,
         )
         ctx.stamp(thread, start)
         referral = ctx.put(
@@ -689,7 +799,7 @@ def seed_referrals(ctx):
             thread=thread,
             assignees=[team_member(receiving)],
             created_by=sending,
-            updated_by=receiving,
+            updated_by=editor,
         )
         ctx.referrals[i] = referral
         ctx.stamp(referral, start)
@@ -699,7 +809,7 @@ def seed_referrals(ctx):
             (ctx.reports[i], "diagnostic_report"),
         ):
             if resource:
-                ctx.put(
+                resource_link = ctx.put(
                     "emr.ReferralResource",
                     f"attached-{rtype}-{i}",
                     referral=referral,
@@ -707,15 +817,17 @@ def seed_referrals(ctx):
                     resource_id=resource.external_id,
                     attachment_type="source",
                 )
-        msg = ctx.put(
-            "emr.NoteMessage",
-            f"message-{i}-request",
-            thread=thread,
-            message=f"{note} Please review the attached encounter findings.",
-            created_by=sending,
-            updated_by=sending,
-        )
-        ctx.stamp(msg, start + timedelta(minutes=3))
+                ctx.stamp(resource_link, start)
+        if state != "draft":
+            msg = ctx.put(
+                "emr.NoteMessage",
+                f"message-{i}-request",
+                thread=thread,
+                message=f"{note} Please review the attached encounter findings.",
+                created_by=sending,
+                updated_by=sending,
+            )
+            ctx.stamp(msg, start)
         responses = [(ctx.referral_questionnaires[dest], "request", note, sending)]
         if state in ("completed", "in_progress"):
             response_note = (
@@ -764,11 +876,11 @@ def seed_referrals(ctx):
             )
             row.save()
             ctx.stamp(
-                row, start + timedelta(minutes=1 if form_type == "request" else 60)
+                row, start if form_type == "request" else start + timedelta(hours=1)
             )
 
 
-def seed_history_and_medicines(ctx):
+def seed_history(ctx):
     ctx.prior_encounters = {}
     for i, (patient, encounter) in enumerate(
         zip(ctx.patients, ctx.encounters, strict=True)
@@ -824,7 +936,9 @@ def seed_history_and_medicines(ctx):
                 main_code=coding(LOINC, "8480-6", "Systolic blood pressure"),
                 value_type="quantity",
                 value={
-                    "value": str(118 + i % 31),
+                    "value": str(
+                        vital_signs(i, age_at(patient, earlier.date()))["systolic"]
+                    ),
                     "unit": coding(UCUM, "mm[Hg]", "mmHg"),
                 },
                 data_entered_by=nurse,
@@ -832,5 +946,3 @@ def seed_history_and_medicines(ctx):
                 updated_by=nurse,
             )
             ctx.stamp(prior_vital, earlier + timedelta(minutes=6))
-
-    load_medication_history(ctx)

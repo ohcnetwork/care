@@ -8,8 +8,8 @@ from care.emr.models.organization import (
     FacilityOrganizationUser,
     Organization,
 )
-from care.fixtures.casebook import ROOMS, WARDS
-from care.fixtures.profiles import (
+from care.fixtures.scripts.casebook import ROOMS, WARDS
+from care.fixtures.scripts.profiles import (
     DEPARTMENT_PROFILES,
     EQUIPMENT,
     ERNAKULAM,
@@ -89,6 +89,8 @@ SPECIALISTS = (
         ),
         ("care-lab-ajith", "Ajith", "Kumar", "male", "Staff", "Laboratory"),
         ("care-pharm-sneha", "Sneha", "George", "female", "Staff", "Pharmacy"),
+        ("care-dr-asha", "Asha", "Menon", "female", "Doctor", "General Surgery"),
+        ("care-dr-binu", "Binu", "Kurian", "male", "Doctor", "General Medicine"),
     ),
     (
         ("care-dr-kuruvilla", "George", "Kuruvilla", "male", "Doctor", "Cardiology"),
@@ -97,10 +99,12 @@ SPECIALISTS = (
         ("care-dr-vinod", "Vinod", "Shenoy", "male", "Doctor", "Orthopedics"),
         ("care-nurse-deepthi", "Deepthi", "Raj", "female", "Nurse", "Cardiology"),
         ("care-nurse-jomon", "Jomon", "Peter", "male", "Nurse", "Emergency"),
+        ("care-pharm-anju", "Anju", "Thomas", "female", "Staff", "Pharmacy"),
     ),
     (
         ("care-dr-ramesh", "Ramesh", "Pai", "male", "Doctor", "General Medicine"),
         ("care-nurse-sindhu", "Sindhu", "Babu", "female", "Nurse", "General Medicine"),
+        ("care-pharm-nivin", "Nivin", "John", "male", "Staff", "Pharmacy"),
     ),
 )
 
@@ -173,6 +177,14 @@ def enrich_stock_foundation(base):
 
 def site_for_encounter(base, encounter):
     return base.site_by_facility[encounter.facility_id]
+
+
+def attending_clinician(base, encounter):
+    site = site_for_encounter(base, encounter)
+    for user_id in encounter.care_team_users:
+        if user_id in base.clinicians:
+            return base.clinicians[user_id]
+    return base.staff[1 + site * len(STAFF_ROLES)]
 
 
 def provider_profile(index, role):
@@ -255,7 +267,8 @@ def load_staff(base):
 
 def load_site_rooms(base, site, facility):
     primary = site == 0
-    departments = base.anchors["departments"] if primary else {}
+    departments = dict(base.anchors["departments"]) if primary else {}
+    base.departments.append(departments)
     known_rooms = base.anchors["locations"] if primary else {}
     room_fields = {
         "facility": facility,
@@ -272,9 +285,10 @@ def load_site_rooms(base, site, facility):
         initial_fields={"description": ROOM_PROFILES["Main Building"]},
     )
     teams, rooms = [], []
-    for index, (department, room_name) in enumerate(
-        zip(DEPARTMENTS, LOCATIONS, strict=True)
-    ):
+    clinic_rooms = list(zip(DEPARTMENTS, LOCATIONS, strict=True))
+    if site == 2:  # noqa: PLR2004 -- the family health centre.
+        clinic_rooms[1] = ("General Medicine", "Chronic Disease Clinic")
+    for index, (department, room_name) in enumerate(clinic_rooms):
         team = departments.get(department)
         if team is None:
             team = base.put(
@@ -286,6 +300,7 @@ def load_site_rooms(base, site, facility):
                 org_type="dept",
                 initial_fields={"description": DEPARTMENT_PROFILES[department]},
             )
+        departments[department] = team
         anchor_name = "Bio-Chemistry Lab" if department == "Laboratory" else room_name
         room = known_rooms.get(anchor_name)
         usage = (
@@ -315,9 +330,16 @@ def load_site_rooms(base, site, facility):
         rooms.append(room)
 
     anchored_beds = list(base.anchors["beds"]) if primary else []
-    ward = known_rooms.get("Ward A", rooms[1])
+    ward = base.put(
+        "emr.FacilityLocation",
+        f"observation-unit-{site}",
+        **(room_fields | {"name": "Short-stay Observation Unit", "form": "wa"}),
+        parent=building,
+        description="Short-stay assessment and monitoring before discharge or referral.",
+    )
+    _share_location(base, f"observation-unit-{site}", ward, facility, teams[0])
     new_beds = []
-    for i in range(max(3, 8 - len(anchored_beds))):
+    for i in range(3):
         bed, created = base.put_with_status(
             "emr.FacilityLocation",
             f"bed-{site}-{i}",
@@ -336,7 +358,7 @@ def load_site_rooms(base, site, facility):
         new_beds.append(bed)
         if created:
             base.new_admission_beds.add(bed.pk)
-    # The added observation bays carry fixture admissions. Ward A's existing beds retain their assignments.
+    # Keep the original Ward A beds available for transfers.
     base.beds.append(new_beds + anchored_beds)
     base.teams.append(teams)
     base.locations.append(rooms)
@@ -344,7 +366,14 @@ def load_site_rooms(base, site, facility):
     load_wards(base, site, facility, building, departments, new_beds)
     for index, role_name in enumerate(STAFF_ROLES):
         user = base.staff[1 + len(STAFF_ROLES) * site + index]
-        org = teams[index % len(teams)]
+        if role_name in ("Administrator", "Volunteer", "Facility Admin"):
+            org = facility.default_internal_organization
+        else:
+            org = departments[
+                "Laboratory" if role_name == "Staff" else "General Medicine"
+            ]
+        if not org:
+            continue
         if not FacilityOrganizationUser.objects.filter(
             organization=org, user=user
         ).exists():
@@ -366,7 +395,7 @@ def department(base, site, facility, departments, name):
             facility=facility, name=name, org_type="dept"
         ).first()
     )
-    return team or base.put(
+    departments[name] = team or base.put(
         "emr.FacilityOrganization",
         f"team-{site}-{name.lower().replace(' ', '-')}",
         facility=facility,
@@ -375,6 +404,7 @@ def department(base, site, facility, departments, name):
         org_type="dept",
         initial_fields={"description": DEPARTMENT_PROFILES[name]},
     )
+    return departments[name]
 
 
 def _share_location(base, key, location, facility, team):
@@ -428,9 +458,11 @@ def load_specialists(base, site, facility, departments):
                 user=user,
                 role=RoleModel.objects.get(name=role),
             )
-        base.clinicians[user.pk] = user
         if role == "Doctor":
+            base.clinicians[user.pk] = user
             consultants.setdefault(team_name, user)
+        elif team_name == "Pharmacy":
+            base.pharmacists[site] = user
     base.specialists.append(consultants)
     # The site's own role accounts can open every unit, as at the first hospital.
     root = facility.default_internal_organization
@@ -536,7 +568,7 @@ def seed_network(base):
             "is_active": True,
             "created_by": base.user,
             **FAMILY_CLINIC,
-            "features": [3],
+            "features": [],
         },
     )
     # Earlier fixtures stored this exact generated address and clinic description.

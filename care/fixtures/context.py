@@ -10,12 +10,16 @@ from django.db import transaction
 from rest_framework.test import APIClient
 
 from .base import CareFixtureBase
-from .cohort import cohort_options, lock_cohort
 
 
-def sync_reference_data():
-    call_command("sync_permissions_roles")
-    call_command("sync_valueset")
+@contextmanager
+def fixture_time(at):
+    """Run dated API operations with the same clock for CARE and Django."""
+    with (
+        patch("django.utils.timezone.now", return_value=at),
+        patch("care.utils.time_util.now", return_value=at),
+    ):
+        yield
 
 
 class _NoOpLock:
@@ -32,9 +36,7 @@ class _NoOpLock:
 
 
 @contextmanager
-def care_fixture_context(
-    base_cls: type[CareFixtureBase] = CareFixtureBase, *, default_cohort=False
-):
+def care_fixture_context(base_cls: type[CareFixtureBase] = CareFixtureBase):
     if not settings.DEBUG or settings.IS_PRODUCTION:
         msg = "This command should not be run in production. Exiting..."
         raise RuntimeError(msg)
@@ -44,8 +46,8 @@ def care_fixture_context(
     audit_logger.setLevel(logging.WARNING)
 
     try:
-        if not default_cohort:
-            sync_reference_data()
+        call_command("sync_permissions_roles")
+        call_command("sync_valueset")
         with (
             transaction.atomic(),
             patch(
@@ -59,13 +61,6 @@ def care_fixture_context(
             ),
             warnings.catch_warnings(),
         ):
-            if default_cohort:
-                # Validate explicit overrides before writing roles, value sets or users.
-                # initialize_cohort also checks them against the saved scenario under lock.
-                cohort_options({})
-                lock_cohort()
-                sync_reference_data()
-
             warnings.filterwarnings(
                 "ignore",
                 message=r".*received a naive datetime.*",
@@ -83,7 +78,7 @@ def care_fixture_context(
                     "is_staff": True,
                 },
             )
-            if created or not default_cohort:
+            if created:
                 superuser.set_password("admin")
                 superuser.is_superuser = True
                 superuser.is_staff = True
@@ -98,10 +93,6 @@ def care_fixture_context(
 
             fixture_base = base_cls(client)
             fixture_base.user = superuser
-            fixture_base.cohort_lock_held = default_cohort
-            try:
-                yield fixture_base
-            finally:
-                fixture_base.cohort_lock_held = False
+            yield fixture_base
     finally:
         audit_logger.setLevel(original_level)

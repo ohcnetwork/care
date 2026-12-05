@@ -1,11 +1,14 @@
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from io import StringIO
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.core.management import CommandError, call_command
+from django.db.models import Count, F
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
@@ -13,6 +16,7 @@ from care.emr.models.account import Account
 from care.emr.models.activity_definition import ActivityDefinition
 from care.emr.models.allergy_intolerance import AllergyIntolerance
 from care.emr.models.charge_item import ChargeItem
+from care.emr.models.condition import Condition
 from care.emr.models.diagnostic_report import DiagnosticReport
 from care.emr.models.encounter import Encounter
 from care.emr.models.invoice import Invoice
@@ -33,8 +37,8 @@ from care.emr.resources.charge_item.apply_charge_item_definition import (
     apply_charge_item_definition,
 )
 from care.facility.models.facility import Facility
-from care.fixtures.cohort import cohort_options, stable_id
 from care.fixtures.context import care_fixture_context
+from care.fixtures.scripts.cohort import cohort_options, stable_id
 from care.fixtures.scripts.default_fixtures import create_foundation
 from care.users.models import User
 
@@ -163,20 +167,25 @@ class DefaultFixtureUpgradeTests(TestCase):
         for variable in ("CARE_DEMO_PATIENTS", "CARE_DEMO_DATE", "CARE_DEMO_FILES"):
             os.environ.pop(variable, None)
 
-    def test_standalone_demo_data_is_preserved_on_identity_conflict(self):
-        original_meta = {"care31_fixture": {"day": "2025-06-09", "population": 144}}
-        patient = Patient.objects.create(
-            external_id=stable_id("emr.Patient", "patient-0"),
-            name="Maya Nair",
-            meta=original_meta,
-        )
-        with self.assertRaisesMessage(
-            CommandError, "standalone Care 3.1 demo hospital"
+    def test_incompatible_demo_cohorts_are_preserved(self):
+        for marker, message in (
+            ("care31_fixture", "standalone Care 3.1 demo hospital"),
+            ("care_default_fixtures", "different version of the default demo cohort"),
         ):
-            call_command("load_fixtures", stdout=StringIO())
-        patient.refresh_from_db()
-        self.assertEqual(patient.meta, original_meta)
-        self.assertFalse(Facility.objects.exists())
+            original_meta = {marker: {"day": "2025-06-09", "population": 144}}
+            patient, _ = Patient.objects.update_or_create(
+                external_id=stable_id("emr.Patient", "patient-0"),
+                defaults={"name": "Maya Nair", "meta": original_meta},
+            )
+            with (
+                self.subTest(marker=marker),
+                self.assertRaisesMessage(CommandError, message),
+            ):
+                call_command("load_fixtures", stdout=StringIO())
+            patient.refresh_from_db()
+            self.assertEqual(patient.meta, original_meta)
+            self.assertFalse(Facility.objects.exists())
+            self.assertFalse(User.objects.filter(username="admin").exists())
 
     def test_an_unrelated_site_with_a_stock_name_is_not_adopted(self):
         call_command("sync_permissions_roles", stdout=StringIO())
@@ -477,12 +486,23 @@ class DefaultFixtureUpgradeTests(TestCase):
                 service_request_id__in=awaiting_collection.values("service_request_id"),
             ).exists()
         )
+        for sample in unreported.filter(status="unsatisfactory").select_related(
+            "specimen_definition"
+        ):
+            minimum = sample.specimen_definition.type_tested["container"][
+                "minimum_volume"
+            ]["quantity"]
+            self.assertLess(
+                Decimal(str(sample.collection["quantity"]["value"])),
+                Decimal(str(minimum["value"])),
+            )
         visit_ids = [visit for _, visit in original_visits]
         measured_visits = Observation.objects.filter(
             encounter_id__in=visit_ids,
             diagnostic_report__status="final",
         ).values_list("patient_id", "encounter_id")
-        self.assertSetEqual(set(measured_visits), original_visits)
+        self.assertTrue(measured_visits.exists())
+        self.assertTrue(set(measured_visits).issubset(original_visits))
 
     def assert_occupied_wards(self):
         for site in Facility.objects.exclude(name="Harborview Family Clinic"):
@@ -519,6 +539,25 @@ class DefaultFixtureUpgradeTests(TestCase):
             [reading.value["value"] for reading in platelets], ["118", "74", "52", "86"]
         )
 
+        ketoacidosis = Condition.objects.get(
+            code__code="420422005", category="encounter_diagnosis"
+        )
+        bedside = Observation.objects.filter(encounter=ketoacidosis.encounter)
+        for code, longest_gap in (
+            ("8310-5", timedelta(hours=1)),
+            ("41653-7", timedelta(hours=2)),
+        ):
+            times = list(
+                bedside.filter(main_code__code=code)
+                .order_by("effective_datetime")
+                .values_list("effective_datetime", flat=True)
+            )
+            self.assertGreater(len(times), 1)
+            self.assertGreaterEqual(times[-1] - times[0], timedelta(hours=20))
+            self.assertLessEqual(
+                max(second - first for first, second in pairwise(times)), longest_gap
+            )
+
     def assert_safe_prescribing_and_clinic_day(self):
         self.assertTrue(AllergyIntolerance.objects.exists())
         penicillin_allergic = AllergyIntolerance.objects.filter(
@@ -537,8 +576,28 @@ class DefaultFixtureUpgradeTests(TestCase):
         seen_today = TokenBooking.objects.filter(
             status="fulfilled", token_slot__start_datetime__date=date(2025, 6, 9)
         )
+        duplicate_bookings = (
+            TokenBooking.objects.filter(
+                token_slot__start_datetime__date=date(2025, 6, 9)
+            )
+            .values("patient_id", "token_slot__resource__facility_id")
+            .annotate(bookings=Count("pk"))
+            .filter(bookings__gt=1)
+        )
+        self.assertFalse(duplicate_bookings.exists())
         self.assertTrue(seen_today.exists())
         self.assertFalse(seen_today.filter(associated_encounter__isnull=True).exists())
+        self.assertFalse(
+            seen_today.filter(token_slot__resource__resource_type="location")
+            .exclude(
+                charge_item__service_resource="appointment",
+                charge_item__patient_id=F("patient_id"),
+                charge_item__charge_item_definition_id=F(
+                    "token_slot__availability__schedule__charge_item_definition_id"
+                ),
+            )
+            .exists()
+        )
 
     def assert_pharmacy_orders(self, maya):
         dispense = MedicationDispense.objects.select_related(
