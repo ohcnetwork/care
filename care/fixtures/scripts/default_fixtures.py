@@ -34,8 +34,6 @@ from care.fixtures.scripts.configuration import load_configuration
 from care.fixtures.scripts.diagnostics import load_diagnostic_history, load_specimens
 from care.fixtures.scripts.foundation import (
     DEFAULT_USERS,
-    PRIMARY_FACILITY,
-    SECONDARY_FACILITY,
     existing_foundation,
     materialize_foundation,
     remember_foundation,
@@ -102,7 +100,6 @@ def create_foundation(base, clinic_time=None):  # noqa: PLR0915
 
     facility = base.create_facility(
         geo_organization.id,
-        name=PRIMARY_FACILITY,
         facility_type="Private Hospital",
         **PRIMARY_SITE,
     )
@@ -223,7 +220,6 @@ def create_foundation(base, clinic_time=None):  # noqa: PLR0915
 
     secondary = base.create_facility(
         geo_organization.id,
-        name=SECONDARY_FACILITY,
         facility_type="Private Hospital",
         **REFERRAL_SITE,
     )

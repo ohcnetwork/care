@@ -8,6 +8,7 @@ from care.facility.models.facility import FacilityFeature
 # Contacts use Ofcom's reserved London drama numbers. Real subscribers in Kerala
 # should never receive calls intended for these fictional staff or patients.
 PRIMARY_SITE = {
+    "name": "OHC General Hospital",
     "description": "Community hospital in Kadavanthra, Ernakulam, with emergency, medical, surgical, maternity and paediatric wards, intensive care, a laboratory and a pharmacy.",
     "address": "18 Rain Tree Lane, Kadavanthra, Kochi, Ernakulam, Kerala",
     "pincode": 682020,
@@ -22,6 +23,7 @@ PRIMARY_SITE = {
     ],
 }
 REFERRAL_SITE = {
+    "name": "OHC Specialty Hospital",
     "description": "Specialty referral centre in Kakkanad, Ernakulam. The receiving team coordinates cardiology, diagnostic imaging and rehabilitation consultations.",
     "address": "42 Cassia Crescent, Kakkanad, Kochi, Ernakulam, Kerala",
     "pincode": 682030,
@@ -32,6 +34,7 @@ REFERRAL_SITE = {
     "features": [FacilityFeature.CT_SCAN_FACILITY, FacilityFeature.X_RAY_FACILITY],
 }
 FAMILY_CLINIC = {
+    "name": "OHC Family Clinic",
     "description": "Family medicine clinic in Mattancherry providing chronic disease reviews, immunization and follow-up after hospital discharge.",
     "address": "20 Harbour Garden Lane, Mattancherry, Kochi, Ernakulam, Kerala",
     "pincode": 682002,

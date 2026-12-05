@@ -199,25 +199,53 @@ class DefaultFixtureUpgradeTests(TestCase):
         secondary = Facility.objects.create(
             name="SECONDARY FACILITY", facility_type=2, created_by=admin
         )
-        with self.assertRaisesMessage(CommandError, "original default fixture"):
-            call_command("load_fixtures", stdout=StringIO())
-        other.refresh_from_db()
+        for name, secondary_name, error in (
+            (
+                "FACILITY WITH PATIENTS",
+                "SECONDARY FACILITY",
+                "original default fixture",
+            ),
+            (
+                "  ohc general hospital  ",
+                "Unrelated Clinic",
+                "already uses the default fixture name",
+            ),
+        ):
+            other.name, secondary.name = name, secondary_name
+            other.save(update_fields=["name"])
+            secondary.save(update_fields=["name"])
+            with self.subTest(name=name), self.assertRaisesMessage(CommandError, error):
+                call_command("load_fixtures", stdout=StringIO())
+            other.refresh_from_db()
+            self.assertEqual(other.name, name)
         self.assertEqual(other.description, "Existing local facility")
         self.assertSetEqual(
             set(Facility.objects.values_list("pk", flat=True)), {other.pk, secondary.pk}
         )
         self.assertFalse(Patient.objects.exists())
 
-    def test_upgrade_and_replay_extend_the_existing_billed_visits(self):
-        # Set up the same authenticated API-created graph as the original fixture.
-        # It has no cohort marker and its patients and facilities have random IDs.
+    @staticmethod
+    def create_original_hospitals():
         with care_fixture_context() as base:
-            create_foundation(base)
+            original = create_foundation(base)
+        facility, secondary = [
+            Facility.objects.get(external_id=identity)
+            for identity in original["facilities"]
+        ]
+        # The original develop fixture shipped these names before the cohort marker.
+        facility.name = "FACILITY WITH PATIENTS"
+        facility.save(update_fields=["name"])
+        secondary.name = "SECONDARY FACILITY"
+        secondary.save(update_fields=["name"])
+        return facility, secondary
+
+    def test_upgrade_and_replay_extend_the_existing_billed_visits(self):
+        # These API-created facilities and patients have random IDs and no cohort marker.
+        facility, secondary = self.create_original_hospitals()
         stock_form = Questionnaire.objects.filter(
             slug="respiratory-support", auth_context="instance"
         )
         self.assertFalse(stock_form.exists())
-        facility = Facility.objects.get(name="FACILITY WITH PATIENTS")
         self.assertIn("Kadavanthra", facility.address)
         self.assertTrue(
             User.objects.filter(
@@ -268,7 +296,11 @@ class DefaultFixtureUpgradeTests(TestCase):
         maya = Patient.objects.get(name="Maya Nair")
         referral = Referral.objects.get(patient=maya)
         self.assertEqual(referral.encounter.facility, facility)
-        self.assertEqual(referral.availability.facility.name, "SECONDARY FACILITY")
+        facility.refresh_from_db()
+        self.assertEqual(facility.name, "OHC General Hospital")
+        self.assertEqual(referral.availability.facility_id, secondary.pk)
+        self.assertEqual(referral.availability.facility.name, "OHC Specialty Hospital")
+        clinic = Facility.objects.get(name="OHC Family Clinic")
         self.assertTrue(
             referral.resources.filter(resource_type="diagnostic_report").exists()
         )
@@ -278,7 +310,7 @@ class DefaultFixtureUpgradeTests(TestCase):
         self.assert_occupied_wards()
         self.assert_safe_prescribing_and_clinic_day()
 
-        self.assert_replay_keeps_public_ids()
+        self.assert_replay_keeps_public_ids(clinic, secondary, referral)
         first_chart.refresh_from_db()
         self.assertEqual(first_chart.name, "Locally edited patient")
         self.assertEqual(billed_history(original_account_visits), original_billing)
@@ -287,7 +319,12 @@ class DefaultFixtureUpgradeTests(TestCase):
         admin.refresh_from_db()
         self.assertTrue(admin.check_password("changed-after-initial-fixtures"))
 
-    def assert_replay_keeps_public_ids(self):
+    def assert_replay_keeps_public_ids(self, clinic, secondary, referral):
+        # A saved preview cohort can have both an old default and a local name.
+        clinic.name = "Harborview Family Clinic"
+        clinic.save(update_fields=["name"])
+        secondary.name = "Custom Demo Hospital"
+        secondary.save(update_fields=["name"])
         cohort_models = (
             Facility,
             Patient,
@@ -311,6 +348,12 @@ class DefaultFixtureUpgradeTests(TestCase):
             for model in cohort_models
         }
         call_command("load_fixtures", stdout=StringIO())
+        clinic.refresh_from_db()
+        secondary.refresh_from_db()
+        self.assertEqual(clinic.name, "OHC Family Clinic")
+        self.assertEqual(secondary.name, "Custom Demo Hospital")
+        referral.availability.refresh_from_db()
+        self.assertIn(secondary.name, referral.availability.name)
         for model, expected in row_ids.items():
             with self.subTest(model=model.__name__):
                 self.assertSetEqual(
@@ -505,7 +548,7 @@ class DefaultFixtureUpgradeTests(TestCase):
         self.assertTrue(set(measured_visits).issubset(original_visits))
 
     def assert_occupied_wards(self):
-        for site in Facility.objects.exclude(name="Harborview Family Clinic"):
+        for site in Facility.objects.exclude(name="OHC Family Clinic"):
             admitted = Encounter.objects.filter(
                 facility=site, encounter_class="imp", status="in_progress"
             ).select_related("current_location__parent", "patient")

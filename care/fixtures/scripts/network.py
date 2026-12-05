@@ -9,6 +9,12 @@ from care.emr.models.organization import (
     Organization,
 )
 from care.fixtures.scripts.casebook import ROOMS, WARDS
+from care.fixtures.scripts.foundation import (
+    LEGACY_CLINIC_NAME,
+    LEGACY_PRIMARY_NAME,
+    LEGACY_SECONDARY_NAME,
+    rename_legacy_site,
+)
 from care.fixtures.scripts.profiles import (
     DEPARTMENT_PROFILES,
     EQUIPMENT,
@@ -123,9 +129,11 @@ def fill_missing(record, values):
 
 def enrich_stock_foundation(base):
     primary, secondary = base.anchors["facilities"]
-    for facility, profile in zip(
-        (primary, secondary), (PRIMARY_SITE, REFERRAL_SITE), strict=True
+    for facility, profile, legacy in (
+        (primary, PRIMARY_SITE, LEGACY_PRIMARY_NAME),
+        (secondary, REFERRAL_SITE, LEGACY_SECONDARY_NAME),
     ):
+        rename_legacy_site(facility, legacy, profile["name"])
         fill_missing(facility, {"description": profile["description"]})
     geo = base.anchors["geo"]
     if geo.name == "Kerala":
@@ -560,7 +568,6 @@ def seed_network(base):
         "facility.Facility",
         "facility-2",
         initial_fields={
-            "name": "Harborview Family Clinic",
             "facility_type": 802,
             "geo_organization": base.geo,
             "is_public": True,
@@ -571,6 +578,7 @@ def seed_network(base):
             "features": [],
         },
     )
+    rename_legacy_site(clinic, LEGACY_CLINIC_NAME, FAMILY_CLINIC["name"])
     # Earlier fixtures stored this exact generated address and clinic description.
     if (
         clinic.address == f"20 Garden Road, {base.geo.name}"

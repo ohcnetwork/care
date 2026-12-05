@@ -2,7 +2,7 @@
 
 The default fixture builds a connected local hospital dataset for development, testing and demonstrations. It uses the existing CARE facilities, staff, patients and billing records alongside additional fictional patient histories, referral handovers, workspaces, immunizations, laboratory work, pharmacy, stock transfers and appointments.
 
-The two hospitals open with occupied wards. **FACILITY WITH PATIENTS** has an emergency department, intensive care unit, medical, surgical, maternity and paediatric wards. **SECONDARY FACILITY** has an emergency department, cardiac care unit and specialty ward. About a third of the charts are current or recently discharged admissions. Each follows one illness from the presenting symptoms to the diagnosis, investigations, treatment and ward-round notes.
+The two hospitals open with occupied wards. **OHC General Hospital** has an emergency department, intensive care unit, medical, surgical, maternity and paediatric wards. **OHC Specialty Hospital** has an emergency department, cardiac care unit and specialty ward. About a third of the charts are current or recently discharged admissions. Each follows one illness from the presenting symptoms to the diagnosis, investigations, treatment and ward-round notes.
 
 ## Load the default data
 
@@ -14,7 +14,7 @@ make load-fixtures
 
 From a configured backend Python environment, the equivalent command is `python manage.py load_fixtures`. It uses the configured development database and runs the permission, role and valueset setup. The default fixture requires `DEBUG=True` and a non-production configuration.
 
-Sign in with the standard fixture accounts. The additional consultants, ward nurses and technicians appear in care teams, rosters and schedules. They have no password; an administrator can set one from **Users**. A fresh installation creates the local `admin` account with password `admin`. An existing fixture administrator keeps their password. Open **FACILITY WITH PATIENTS** for the primary site and **SECONDARY FACILITY** for its referral destination. Search for **Maya Nair** to follow a visit through clinical findings, a documented issue and its referral. The ten original stock charts retain their identities and encounter links, including the existing billing history.
+Sign in with the standard fixture accounts. The additional consultants, ward nurses and technicians appear in care teams, rosters and schedules. They have no password; an administrator can set one from **Users**. A fresh installation creates the local `admin` account with password `admin`. An existing fixture administrator keeps their password. Open **OHC General Hospital** for the primary site and **OHC Specialty Hospital** for its referral destination. Search for **Maya Nair** to follow a visit through clinical findings, a documented issue and its referral. The ten original stock charts retain their identities and encounter links, including the existing billing history.
 
 | Optional first-run setting | Effect |
 | --- | --- |
@@ -29,13 +29,15 @@ docker compose exec -e CARE_DEMO_PATIENTS=24 backend python manage.py load_fixtu
 
 Run the ordinary command again to replay the same cohort. The fixture retains the date, patient count and links chosen on its first run. Explicitly choosing a different date or population on an existing cohort raises an error. Use a separate development database to try a different cohort. An installation that already contains the original default dataset can run the same command to add the new records to those facilities and patients.
 
-On an upgrade, CARE identifies the original two facilities and ten visits together. A partial or ambiguous match stops the transaction and leaves the database untouched. A database previously filled by the standalone Care 3.1 demo seed also keeps its existing hospital. Use a separate development database for a hospital seeded by the standalone demo or an earlier preview of this PR. Those previews attached posted charges to clinical orders and dispensings that have since changed.
+When upgrading the original stock fixture or replaying a compatible cohort, the loader renames the bundled facilities in place. Existing links to patients, appointments and referrals keep the same facility IDs. You can give a seeded facility a local name in **Facility Settings** and replay the cohort with that name.
+
+On an upgrade, CARE identifies the original two facilities and ten visits together. A partial or ambiguous match stops the transaction and leaves the database untouched. A database previously filled by the standalone Care 3.1 demo seed also keeps its existing hospital. Use a separate development database for a hospital seeded by the standalone demo or an unversioned preview of this PR. Those previews attached posted charges to clinical orders and dispensings that have since changed.
 
 To include downloadable synthetic PDFs, configure local MinIO or LocalStack patient and report buckets, then run the same command with `CARE_DEMO_FILES=1`. You can enable files on a later run. The default run seeds the clinical and operational records without requiring object storage.
 
 ### Walk through the seeded records
 
-On a fresh load, **FACILITY WITH PATIENTS** is the community hospital in Kadavanthra. Its General Medicine team includes Dr Anjana Varma (`care-doctor`) and Nisha Joseph (`care-nurse`). **Latha Kurian** and **Suresh Balan** are the first two stock patients and each has an existing billing history. Previously seeded installations retain their original patient and staff names. **SECONDARY FACILITY** receives specialty referrals in Kakkanad, and **Harborview Family Clinic** provides community care in Mattancherry.
+On a fresh load, **OHC General Hospital** is the community hospital in Kadavanthra. Its General Medicine team includes Dr Anjana Varma (`care-doctor`) and Nisha Joseph (`care-nurse`). **Latha Kurian** and **Suresh Balan** are the first two stock patients and each has an existing billing history. Previously seeded installations retain their original patient and staff names. **OHC Specialty Hospital** receives specialty referrals in Kakkanad, and **OHC Family Clinic** provides community care in Mattancherry.
 
 | In CARE | What to open |
 | --- | --- |

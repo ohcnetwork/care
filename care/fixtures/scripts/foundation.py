@@ -1,16 +1,19 @@
 """Find the original API-created fixture records and retain their public identities."""
 
 from django.core.management import CommandError
+from django.db.models.functions import Lower, Trim
 
 from care.emr.models.encounter import Encounter
 from care.emr.models.location import FacilityLocation
 from care.emr.models.organization import FacilityOrganization
 from care.facility.models.facility import Facility
 from care.fixtures.constants import FACILITY_DEPARTMENTS
+from care.fixtures.scripts.profiles import PRIMARY_SITE, REFERRAL_SITE
 from care.users.models import User
 
-PRIMARY_FACILITY = "FACILITY WITH PATIENTS"
-SECONDARY_FACILITY = "SECONDARY FACILITY"
+LEGACY_PRIMARY_NAME = "FACILITY WITH PATIENTS"
+LEGACY_SECONDARY_NAME = "SECONDARY FACILITY"
+LEGACY_CLINIC_NAME = "Harborview Family Clinic"
 DEFAULT_USERS = {
     "Doctor": "care-doctor",
     "Staff": "care-staff",
@@ -23,29 +26,69 @@ STOCK_PATIENTS = 10
 STOCK_BEDS = 5
 
 
-def existing_foundation(base):
-    """Recognize the original fixture's single ordered batch of ten active visits.
-
-    Facility names alone are insufficient. Only adopt visits authored by the
-    fixture admin, between creation of the two facilities, with the original
-    geography and General Medicine membership. Subsequent patients are excluded.
-    """
-    names = (PRIMARY_FACILITY, SECONDARY_FACILITY)
-    sites = Facility.objects.filter(name__in=names)
-    if not sites.exists():
-        return None
-    primary = sites.filter(name=PRIMARY_FACILITY, created_by=base.user).first()
-    secondary = sites.filter(name=SECONDARY_FACILITY, created_by=base.user).first()
+def check_site_name(name, external_id=None):
     if (
-        sites.count() != len(names)
-        or not primary
-        or not secondary
-        or not primary.geo_organization_id
-        or primary.geo_organization_id != secondary.geo_organization_id
-        or primary.geo_organization.name != "Kerala"
+        Facility.objects.alias(normalized_name=Lower(Trim("name")))
+        .filter(normalized_name=name.strip().lower())
+        .exclude(external_id=external_id)
+        .exists()
     ):
+        message = f"Another facility already uses the default fixture name {name!r}."
+        raise CommandError(message)
+
+
+def rename_legacy_site(site, legacy, current):
+    if site.name in {legacy, current}:
+        check_site_name(current, site.external_id)
+        if site.name == legacy:
+            site.name = current
+            site.save(update_fields=["name"])
+
+
+def existing_foundation(base):
+    """Find the original fixture by its clinical records before it has saved IDs."""
+    # The stock administrator is attached to the primary site's Administration
+    # organization. Its biochemistry lab is created just after the second site.
+    labs = FacilityLocation.objects.filter(
+        name="Bio-Chemistry Lab",
+        facility__created_by=base.user,
+        facility__geo_organization__name="Kerala",
+        facility__default_internal_organization__facilityorganizationuser__user__username=DEFAULT_USERS[
+            "Facility Admin"
+        ],
+    ).select_related("facility")
+    if not labs:
+        if Facility.objects.filter(
+            name__in=[LEGACY_PRIMARY_NAME, LEGACY_SECONDARY_NAME]
+        ).exists():
+            raise CommandError(
+                "Could not identify the two original default fixture facilities."
+            )
+        for profile in (PRIMARY_SITE, REFERRAL_SITE):
+            check_site_name(profile["name"])
+        return None
+    if len(labs) != 1:
         raise CommandError(
             "Could not identify the two original default fixture facilities."
+        )
+    lab = labs[0]
+    primary = lab.facility
+    candidates = Facility.objects.filter(
+        pk__gt=primary.pk,
+        created_by=base.user,
+        geo_organization=primary.geo_organization,
+        created_date__range=(primary.created_date, lab.created_date),
+    )
+    if len(candidates) != 1:
+        raise CommandError(
+            "Could not identify the two original default fixture facilities."
+        )
+    secondary = candidates[0]
+    # The original secondary had no visits or staff assignments to identify it.
+    # A different facility in the creation window is not enough evidence.
+    if secondary.name not in {LEGACY_SECONDARY_NAME, REFERRAL_SITE["name"]}:
+        raise CommandError(
+            "Could not identify the original default fixture secondary facility."
         )
 
     period = (primary.created_date, secondary.created_date)
