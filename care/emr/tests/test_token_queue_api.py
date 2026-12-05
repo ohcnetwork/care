@@ -1284,6 +1284,30 @@ class TokenQueueAPITestCase(CareAPITestBase):
         self.assertIn(str(token_queue1.external_id), returned_ids)
         self.assertIn(str(token_queue2.external_id), returned_ids)
 
+    def test_list_token_queues_with_status_param(self):
+        """
+        Token queues have no status field, so a status query parameter is
+        ignored instead of failing the request.
+        """
+        token_queue = self.create_token_queue(
+            facility=self.facility,
+            name="Token Queue 1",
+            date=(timezone.now() + timedelta(days=1)).date(),
+            resource=self.superuser_resource,
+        )
+        self.client.force_authenticate(user=self.superuser)
+        response = self.client.get(
+            self.base_url,
+            {
+                "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+                "resource_id": self.superuser.external_id,
+                "status": "active",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        returned_ids = {item["id"] for item in response.data["results"]}
+        self.assertIn(str(token_queue.external_id), returned_ids)
+
     def test_list_token_queues_as_user_with_permissions(self):
         """
         Test listing token queues as a user with the required permissions.

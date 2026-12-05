@@ -86,7 +86,7 @@ class QuestionnaireFilter(filters.FilterSet):
     subject_type = MultiSelectFilter(field_name="subject_type")
     auth_context = filters.CharFilter(field_name="auth_context", lookup_expr="iexact")
     facility = filters.UUIDFilter(field_name="facility__external_id")
-    facility_isnull = filters.BooleanFilter(field_name="facility__isnull")
+    facility_isnull = filters.BooleanFilter(field_name="facility", lookup_expr="isnull")
     status = filters.CharFilter(field_name="status", lookup_expr="iexact")
     parent_revision = ParentRevisionFilter()
     facility_or_instance = FacilityOrInstance()
