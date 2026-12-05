@@ -907,8 +907,8 @@ def stock_item(
     return item
 
 
-CAPSULE = stock_unit("{capsule}", "capsule")
-SACHET = stock_unit("{sachet}", "sachet")
+CAPSULE = stock_unit("{Capsule}", "capsule")
+SACHET = stock_unit("{Each}", "sachet")
 MILLIGRAM = stock_unit("mg", "mg")
 GRAM = stock_unit("g", "g")
 ACTUATION = stock_unit("{actuation}", "actuation")
@@ -1001,7 +1001,7 @@ INVENTORY_ITEMS = [
         "gloves",
         "Nitrile examination gloves, medium",
         kind="consumable",
-        unit=stock_unit("{pair}", "pair"),
+        unit=stock_unit("{Each}", "pair"),
         pack=50,
         pack_label="Box of 100 gloves (50 pairs)",
         cost="3.00",
@@ -1046,7 +1046,7 @@ INVENTORY_ITEMS = [
     stock_item(
         "saline",
         "Sodium chloride 0.9% nasal spray, 10 mL",
-        unit=stock_unit("{bottle}", "bottle"),
+        unit=stock_unit("{Bottle}", "bottle"),
         pack=12,
         pack_label="Carton of twelve 10 mL pump bottles",
         cost="24.00",
@@ -1103,7 +1103,7 @@ INVENTORY_ITEMS = [
     stock_item(
         "salbutamol",
         "Salbutamol 100 micrograms/actuation inhaler",
-        unit=stock_unit("{inhaler}", "inhaler"),
+        unit=stock_unit("{Each}", "inhaler"),
         pack=1,
         pack_label="One 200-actuation metered-dose inhaler",
         cost="82.00",
@@ -1129,7 +1129,7 @@ INVENTORY_ITEMS = [
         "adhesive",
         "Hypoallergenic paper tape, 2.5 cm x 9 m",
         kind="consumable",
-        unit=stock_unit("{roll}", "roll"),
+        unit=stock_unit("{Each}", "roll"),
         pack=12,
         pack_label="Box of 12 individually wrapped rolls",
         cost="18.00",
@@ -1143,7 +1143,7 @@ INVENTORY_ITEMS = [
         "dressings",
         "Sterile woven gauze swabs, 10 x 10 cm",
         kind="consumable",
-        unit=stock_unit("{pack}", "pouch"),
+        unit=stock_unit("{Each}", "pouch"),
         pack=10,
         pack_label="Box of 10 sealed two-swab pouches",
         cost="9.00",
@@ -1158,7 +1158,7 @@ INVENTORY_ITEMS = [
         "sample-cup",
         "Sterile specimen container, 60 mL",
         kind="consumable",
-        unit=stock_unit("{container}", "container"),
+        unit=stock_unit("{Each}", "container"),
         pack=50,
         pack_label="Case of 50 individually wrapped screw-cap containers",
         cost="4.00",
@@ -1383,7 +1383,7 @@ SNOMED_IV_ROUTE = stock_snomed("47625008", "Intravenous route")
 SNOMED_SUBCUTANEOUS_ROUTE = stock_snomed("34206005", "Subcutaneous route")
 SNOMED_RESPIRATORY_ROUTE = stock_snomed("447694001", "Respiratory tract route")
 INJECTION_STORAGE = "Store below 25 °C in the outer carton. Do not freeze."
-VIAL = stock_unit("{vial}", "vial")
+VIAL = stock_unit("{Vial}", "vial")
 
 
 def oral_medicine(key, substance, strength, sku, product, ingredient, **options):
@@ -1638,7 +1638,7 @@ INVENTORY_ITEMS.extend(
         stock_item(
             "saline-infusion",
             "Sodium chloride 0.9% infusion, 500 mL",
-            unit=stock_unit("{bottle}", "bottle"),
+            unit=stock_unit("{Bottle}", "bottle"),
             pack=20,
             pack_label="Carton of twenty 500 mL bottles",
             cost="28.00",
@@ -1657,7 +1657,7 @@ INVENTORY_ITEMS.extend(
         stock_item(
             "enoxaparin",
             "Enoxaparin 40 mg/0.4 mL prefilled syringe",
-            unit=stock_unit("{syringe}", "syringe"),
+            unit=stock_unit("{Each}", "syringe"),
             pack=2,
             pack_label="Pack of two prefilled syringes",
             cost="210.00",
@@ -1675,7 +1675,7 @@ INVENTORY_ITEMS.extend(
                     "Enoxaparin sodium",
                     40,
                     MILLIGRAM,
-                    stock_unit("{syringe}", "syringe"),
+                    stock_unit("{Each}", "syringe"),
                 ),
             ),
         ),
@@ -1696,7 +1696,7 @@ INVENTORY_ITEMS.extend(
         stock_item(
             "budesonide",
             "Budesonide 200 micrograms/actuation inhaler",
-            unit=stock_unit("{inhaler}", "inhaler"),
+            unit=stock_unit("{Each}", "inhaler"),
             pack=1,
             pack_label="One 200-actuation metered-dose inhaler",
             cost="165.00",
@@ -1715,7 +1715,7 @@ INVENTORY_ITEMS.extend(
         ward_supply(
             "iv-cannula",
             "IV cannula 20G with injection port",
-            ("{each}", "piece"),
+            ("{Each}", "piece"),
             50,
             "Box of 50 sterile cannulas",
             "14.00",
@@ -1726,7 +1726,7 @@ INVENTORY_ITEMS.extend(
         ward_supply(
             "syringe",
             "Disposable syringe 5 mL with needle",
-            ("{each}", "piece"),
+            ("{Each}", "piece"),
             100,
             "Box of 100 sterile syringes",
             "2.20",
@@ -1737,7 +1737,7 @@ INVENTORY_ITEMS.extend(
         ward_supply(
             "infusion-set",
             "IV infusion set, vented",
-            ("{each}", "piece"),
+            ("{Each}", "piece"),
             25,
             "Carton of 25 sterile sets",
             "16.00",
@@ -1748,7 +1748,7 @@ INVENTORY_ITEMS.extend(
         ward_supply(
             "face-mask",
             "Three-ply surgical face mask",
-            ("{each}", "piece"),
+            ("{Each}", "piece"),
             50,
             "Box of 50 masks",
             "1.50",
@@ -1759,7 +1759,7 @@ INVENTORY_ITEMS.extend(
         ward_supply(
             "glucose-strips",
             "Blood glucose test strips",
-            ("{strip}", "strip"),
+            ("{Each}", "strip"),
             50,
             "Vial of 50 strips",
             "9.00",

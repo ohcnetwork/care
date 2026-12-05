@@ -1,5 +1,7 @@
 """Extend the default facility network with connected clinical and operational teams."""
 
+import os
+
 from django.conf import settings
 
 from care.emr.models.device import Device
@@ -94,7 +96,7 @@ SPECIALISTS = (
             "Obstetrics & Gynecology",
         ),
         ("care-lab-ajith", "Ajith", "Kumar", "male", "Staff", "Laboratory"),
-        ("care-pharm-sneha", "Sneha", "George", "female", "Staff", "Pharmacy"),
+        ("care-pharm-sneha", "Sneha", "George", "female", "Pharmacist", "Pharmacy"),
         ("care-dr-asha", "Asha", "Menon", "female", "Doctor", "General Surgery"),
         ("care-dr-binu", "Binu", "Kurian", "male", "Doctor", "General Medicine"),
     ),
@@ -105,12 +107,12 @@ SPECIALISTS = (
         ("care-dr-vinod", "Vinod", "Shenoy", "male", "Doctor", "Orthopedics"),
         ("care-nurse-deepthi", "Deepthi", "Raj", "female", "Nurse", "Cardiology"),
         ("care-nurse-jomon", "Jomon", "Peter", "male", "Nurse", "Emergency"),
-        ("care-pharm-anju", "Anju", "Thomas", "female", "Staff", "Pharmacy"),
+        ("care-pharm-anju", "Anju", "Thomas", "female", "Pharmacist", "Pharmacy"),
     ),
     (
         ("care-dr-ramesh", "Ramesh", "Pai", "male", "Doctor", "General Medicine"),
         ("care-nurse-sindhu", "Sindhu", "Babu", "female", "Nurse", "General Medicine"),
-        ("care-pharm-nivin", "Nivin", "John", "male", "Staff", "Pharmacy"),
+        ("care-pharm-nivin", "Nivin", "John", "male", "Pharmacist", "Pharmacy"),
     ),
 )
 
@@ -219,6 +221,18 @@ def provider_profile(index, role):
     return {"communication": communication, "qualifications": qualifications}
 
 
+def set_staff_login(user, created):
+    """Named staff have no password unless CARE_FIXTURE_STAFF_PASSWORD sets one."""
+    password = os.environ.get("CARE_FIXTURE_STAFF_PASSWORD")
+    if password:
+        user.set_password(password)
+    elif created:
+        user.set_unusable_password()
+    else:
+        return
+    user.save(update_fields=["password"])
+
+
 def load_staff(base):
     # The existing admin retains their credentials and is the author of shared settings.
     base.staff.append(base.user)
@@ -249,10 +263,8 @@ def load_staff(base):
                         **profile,
                     },
                 )
-                if created:
-                    user.set_unusable_password()
-                    user.save(update_fields=["password"])
-                else:
+                set_staff_login(user, created)
+                if not created:
                     fill_missing(user, profile)
             base.staff.append(user)
     service, created = base.put_with_status(
@@ -458,9 +470,7 @@ def load_specialists(base, site, facility, departments):
                 **profile,
             },
         )
-        if created:
-            user.set_unusable_password()
-            user.save(update_fields=["password"])
+        set_staff_login(user, created)
         team = department(base, site, facility, departments, team_name)
         if not FacilityOrganizationUser.objects.filter(
             organization=team, user=user

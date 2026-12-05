@@ -65,6 +65,8 @@ def load_configuration(base):
         )
         seed_tags(base, site, facility, encounters)
         load_report_templates(base, site, facility)
+    # Only the family clinic shows this reminder. Bookings at other facilities,
+    # including new ones, are unaffected.
     base.put(
         "emr.Action",
         "appointment-check-in-reminder",
@@ -72,7 +74,7 @@ def load_configuration(base):
         description="Remind reception to verify the patient's preferred follow-up channel.",
         action_context="APPOINTMENT",
         performable=True,
-        facility=None,
+        facility=base.facilities[2],
         actions=[
             {
                 "condition": "True",
