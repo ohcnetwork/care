@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from care.emr.models.charge_item_definition import ChargeItemDefinition
+from care.fixtures.context import fixture_time
 
 # Number of patients (and accounts) the billing seed spreads invoices across.
 BILLING_ACCOUNTS = 2
@@ -37,7 +38,7 @@ INVOICE_PLAN = [
 ]
 
 
-def load_billing(base, facility_id, patients, encounters=None):
+def load_billing(base, facility_id, patients, encounters=None, *, at=None):
     """Seed a comprehensive billing picture.
 
     For a couple of patients this creates:
@@ -57,7 +58,7 @@ def load_billing(base, facility_id, patients, encounters=None):
     if len(patients) < BILLING_ACCOUNTS:
         return
 
-    now = timezone.now()
+    now = at or timezone.now()
     encounters = encounters or {}
 
     base.set_invoice_expression(facility_id, INVOICE_NUMBER_EXPRESSION)
@@ -72,12 +73,16 @@ def load_billing(base, facility_id, patients, encounters=None):
     performer = str(base.user.external_id)
 
     accounts = []
-    for patient in patients[:BILLING_ACCOUNTS]:
+    for index, patient in enumerate(patients[:BILLING_ACCOUNTS]):
         first_name = patient.name.split()[0]
+        oldest_charge = max(
+            offset for offset, _, _ in INVOICE_PLAN[index::BILLING_ACCOUNTS]
+        )
         account = base.create_account(
             facility_id,
             patient.id,
             name=f"{first_name} {now:%Y-%m-%d}",
+            service_period={"start": (now - timedelta(days=oldest_charge)).isoformat()},
         )
         encounter = encounters.get(patient.id)
         if encounter is not None:
@@ -86,54 +91,55 @@ def load_billing(base, facility_id, patients, encounters=None):
 
     for idx, (offset, items, status) in enumerate(INVOICE_PLAN):
         account, patient = accounts[idx % len(accounts)]
-        # Only invoice items created by this apply call. Cancelled/error
-        # invoices return older items to billable status on the same account.
-        before = {ci.id for ci in base.list_charge_items(facility_id, account.id)}
-        requests = [
-            {
-                "quantity": str(quantity),
-                "charge_item_definition": cid_slugs[title],
-                "patient": patient.id,
-                "account": account.id,
-                "performer_actor": performer,
-            }
-            for title, quantity in items
-        ]
-        base.apply_charge_item_defs(facility_id, requests)
-        charge_item_ids = [
-            charge_item.id
-            for charge_item in base.list_charge_items(facility_id, account.id)
-            if charge_item.id not in before
-        ]
         created = now - timedelta(days=offset)
-        invoice = base.create_invoice(
-            facility_id,
-            account.id,
-            charge_item_ids,
-            created_date=created,
-        )
-
-        if status == "draft":
-            continue
-        if status == "entered_in_error":
-            base.cancel_invoice(facility_id, invoice, reason="entered_in_error")
-            continue
-
-        invoice = base.issue_invoice(
-            facility_id, invoice, issue_date=created.isoformat()
-        )
-        if status == "issued":
-            continue
-        if status == "cancelled":
-            base.cancel_invoice(facility_id, invoice, reason="cancelled")
-            continue
-        if status == "balanced":
-            base.create_payment_reconciliation(
+        with fixture_time(created):
+            # Only invoice items created by this apply call. Cancelled/error
+            # invoices return older items to billable status on the same account.
+            before = {ci.id for ci in base.list_charge_items(facility_id, account.id)}
+            requests = [
+                {
+                    "quantity": str(quantity),
+                    "charge_item_definition": cid_slugs[title],
+                    "patient": patient.id,
+                    "account": account.id,
+                    "performer_actor": performer,
+                }
+                for title, quantity in items
+            ]
+            base.apply_charge_item_defs(facility_id, requests)
+            charge_item_ids = [
+                charge_item.id
+                for charge_item in base.list_charge_items(facility_id, account.id)
+                if charge_item.id not in before
+            ]
+            invoice = base.create_invoice(
                 facility_id,
                 account.id,
-                tendered_amount=str(invoice.total_gross),
-                returned_amount=0,
-                target_invoice=invoice.id,
-                payment_datetime=created.isoformat(),
+                charge_item_ids,
+                created_date=created,
             )
-            base.balance_invoice(facility_id, invoice)
+
+            if status == "draft":
+                continue
+            if status == "entered_in_error":
+                base.cancel_invoice(facility_id, invoice, reason="entered_in_error")
+                continue
+
+            invoice = base.issue_invoice(
+                facility_id, invoice, issue_date=created.isoformat()
+            )
+            if status == "issued":
+                continue
+            if status == "cancelled":
+                base.cancel_invoice(facility_id, invoice, reason="cancelled")
+                continue
+            if status == "balanced":
+                base.create_payment_reconciliation(
+                    facility_id,
+                    account.id,
+                    tendered_amount=str(invoice.total_gross),
+                    returned_amount=0,
+                    target_invoice=invoice.id,
+                    payment_datetime=created.isoformat(),
+                )
+                base.balance_invoice(facility_id, invoice)
