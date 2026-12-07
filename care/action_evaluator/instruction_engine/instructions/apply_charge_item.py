@@ -105,7 +105,7 @@ class BaseApplyChargeItemDefinitionInstruction(BaseInstruction):
         return {
             "performed": True,
             "charge_item": str(charge_item.external_id),
-            "quantity": quantity,
+            "quantity": Decimal(str(charge_item.quantity)),
             "message": f"Charge item \u201c{charge_item_def.title}\u201d applied",
         }
 

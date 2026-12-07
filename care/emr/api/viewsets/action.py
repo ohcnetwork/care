@@ -1,3 +1,4 @@
+from django_filters import UUIDFilter
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
@@ -28,6 +29,10 @@ from care.utils.shortcuts import get_object_or_404
 local_cache = {"contexts": {}, "instructions": {}, "fields": {}}
 
 
+class ActionConfigurationFilterset:
+    facility = UUIDFilter(field_name="facility__external_id")
+
+
 class ActionConfigurationViewSet(
     EMRCreateMixin,
     EMRRetrieveMixin,
@@ -42,6 +47,7 @@ class ActionConfigurationViewSet(
     pydantic_update_model = ActionConfigurationUpdateSpec
     pydantic_read_model = ActionConfigurationReadSpec
     pydantic_retrieve_model = ActionConfigurationRetrieveSpec
+    filterset_class = ActionConfigurationFilterset
 
     def authorize_create(self, instance):
         if instance.facility:
