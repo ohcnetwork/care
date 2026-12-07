@@ -56,7 +56,7 @@ class TagConfigViewSet(
     ordering_fields = ["priority", "created_date", "modified_date"]
 
     def validate_data(self, instance, model_obj=None):
-        queryset = TagConfig.objects.filter(display__iexact=instance.display.strip())
+        queryset = TagConfig.objects.filter(display__iexact=instance.display)
         if model_obj:
             queryset = queryset.exclude(id=model_obj.id)
             resource = model_obj.resource

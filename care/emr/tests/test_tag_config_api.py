@@ -398,6 +398,21 @@ class TestTagConfigAPI(CareAPITestBase):
         )
         self.assert_duplicate_blocked(response)
 
+    def test_create_tag_config_after_padded_name_is_stored(self):
+        """Padded names are stored trimmed, so a later plain name is blocked"""
+        self.client.force_authenticate(user=self.superuser)
+        response = self.client.post(
+            self.base_url,
+            self.generate_tag_config_data(display="  vip "),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["display"], "vip")
+        response = self.client.post(
+            self.base_url, self.generate_tag_config_data(display="VIP"), format="json"
+        )
+        self.assert_duplicate_blocked(response)
+
     def test_create_duplicate_tag_config_in_same_facility(self):
         """Facility tag with the same name as another tag in that facility is blocked"""
         self.client.force_authenticate(user=self.superuser)
