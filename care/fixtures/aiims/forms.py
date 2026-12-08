@@ -37,11 +37,11 @@ RR = vital("Respiratory rate", "9279-1", "/min", required=True)
 SPO2 = vital("SpO2", "59408-5", "%", required=True)
 SBP = vital("Systolic BP", "8480-6", "mm[Hg]", required=True)
 DBP = vital("Diastolic BP", "8462-4", "mm[Hg]", required=True)
-TEMP = vital("Temperature", "8310-5", "[degF]")
+TEMP = vital("Temperature", "8310-5", "Cel")
 GRBS = vital("GRBS", "2339-0", "mg/dL")
 WEIGHT = vital("Weight", "29463-7", "kg")
 HEIGHT = vital("Height", "3137-7", "cm")
-FIO2 = vital("FiO2", "3151-8", "%")
+FIO2 = vital("FiO2", "3150-0", "%")
 VITALS = (HR, SBP, DBP, RR, SPO2, TEMP)
 GCS = Q(
     "Glasgow Coma Scale",

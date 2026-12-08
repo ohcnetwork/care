@@ -3,8 +3,9 @@
 A workspace is a CARE encounter layout (template schema_version 2): custom tabs
 made of widget columns (spans add up to 12 or less), plus standard system tabs.
 Widget types and their config follow care_fe
-src/types/workspace/widgetConfigSchemas.ts; chart ``plot`` ids come from
-care_fe public/config/plots.json. ``questionnaire_slug`` points at a form in
+src/types/workspace/widgetConfigSchemas.ts; charts either pick chart
+ids from care_fe public/config/plots.json (vital signs only) or define
+their own charts inline. ``questionnaire_slug`` points at a form in
 ``forms.py``; the seed adds the questionnaire id.
 
 Each workspace is facility-scoped and shared with the listed departments;
@@ -54,11 +55,170 @@ def form(slug, title):
     return w("questionnaire_responses", title, questionnaire_slug=slug, limit=5)
 
 
-def chart(plot, title, *groups, height=260):
-    config = {"plot": plot, "height": height}
+LOINC = "http://loinc.org"
+UCUM = "http://unitsofmeasure.org"
+
+
+def chart(title, *groups, height=260):
+    """Charts from the shipped vital-sign set, by chart id."""
+    config = {"plot": "primary-parameters", "height": height}
     if groups:
         config["groups"] = list(groups)
     return w("observation_chart", title, **config)
+
+
+def charts(title, *definitions, height=240, columns=None):
+    """Charts the widget defines itself, so they do not depend on plots.json."""
+    config = {"charts": list(definitions), "height": height}
+    if columns:
+        config["columns"] = columns
+    return w("observation_chart", title, **config)
+
+
+def unit(code, display):
+    return {"system": UCUM, "code": code, "display": display}
+
+
+def series(label, *codes, role=None):
+    data = {
+        "label": label,
+        "codes": [{"system": LOINC, "code": c, "display": label} for c in codes],
+    }
+    if role:
+        data["role"] = role
+    return data
+
+
+def plot(key, title, units, *measurements, kind="line", low=None, high=None, **extra):
+    data = {"id": key, "title": title, "type": kind, "unit": units}
+    if low is not None or high is not None:
+        data["yAxis"] = {
+            k: v for k, v in (("min", low), ("max", high)) if v is not None
+        }
+    data["series"] = list(measurements)
+    return {**data, **extra}
+
+
+MMHG = unit("mm[Hg]", "mmHg")
+BLOOD_PRESSURE = plot(
+    "blood-pressure",
+    "Blood pressure",
+    MMHG,
+    series("Systolic", "8480-6", role="high"),
+    series("Diastolic", "8462-4", role="low"),
+    kind="range",
+    low=40,
+    high=200,
+)
+PULSE = plot(
+    "pulse", "Pulse", unit("/min", "bpm"), series("Pulse", "8867-4"), low=40, high=180
+)
+RESP = plot(
+    "respiratory-rate",
+    "Respiratory rate",
+    unit("/min", "breaths/min"),
+    series("Respiratory rate", "9279-1"),
+    low=0,
+    high=70,
+)
+SPO2 = plot(
+    "spo2",
+    "SpO2",
+    unit("%", "%"),
+    series("SpO2", "59408-5", "2708-6"),
+    low=80,
+    high=100,
+)
+TEMPERATURE = plot(
+    "temperature",
+    "Temperature",
+    unit("Cel", "°C"),
+    series("Temperature", "8310-5"),
+    low=35,
+    high=40,
+    precision=1,
+)
+WEIGHT = plot(
+    "body-weight",
+    "Body weight",
+    unit("kg", "kg"),
+    series("Body weight", "29463-7", "3141-9"),
+    precision=2,
+)
+ABG = (
+    plot(
+        "ph",
+        "pH",
+        unit("[pH]", "pH"),
+        series("pH", "2744-1", "11558-4"),
+        low=7.0,
+        high=7.7,
+        precision=2,
+    ),
+    plot("pco2", "PaCO2", MMHG, series("PaCO2", "2019-8"), low=20, high=80),
+    plot("po2", "PaO2", MMHG, series("PaO2", "2703-7"), low=40, high=200),
+    plot(
+        "hco3",
+        "HCO3",
+        unit("mmol/L", "mmol/L"),
+        series("HCO3", "1960-4"),
+        low=10,
+        high=35,
+    ),
+    plot(
+        "lactate",
+        "Lactate",
+        unit("mmol/L", "mmol/L"),
+        series("Lactate", "2518-9", "32693-4", "2524-7"),
+        low=0,
+        high=6,
+        precision=1,
+    ),
+)
+CMH2O = unit("cm[H2O]", "cmH2O")
+VENTILATOR = (
+    plot(
+        "fio2",
+        "FiO2",
+        unit("%", "%"),
+        series("FiO2", "3150-0", "19996-8"),
+        low=21,
+        high=100,
+    ),
+    plot("peep", "PEEP", CMH2O, series("PEEP", "76248-4"), low=0, high=20),
+    plot(
+        "pip",
+        "Peak pressure",
+        CMH2O,
+        series("Peak pressure", "76531-3", "60951-1"),
+        low=0,
+        high=40,
+    ),
+    plot(
+        "tidal-volume",
+        "Tidal volume",
+        unit("mL", "mL"),
+        series("Tidal volume", "76222-9"),
+        low=200,
+        high=700,
+    ),
+)
+IV, ORAL, ENTERAL = (
+    series("IV fluids", "8975-5", "8974-8", role="intake"),
+    series("Oral", "9000-1", "8999-5", role="intake"),
+    series("Enteral feeds", "8953-2", "8952-4", role="intake"),
+)
+URINE, DRAIN, GASTRIC = (
+    series("Urine", "9187-6", role="output"),
+    series("Wound drain", "9203-1", role="output"),
+    series("Gastric tube", "9149-6", role="output"),
+)
+
+
+def balance(key, title, *measurements, hours=24):
+    return plot(
+        key, title, unit("mL", "mL"), *measurements, kind="balance", bucketHours=hours
+    )
 
 
 def template(*pages, history=None):
@@ -187,12 +347,11 @@ WORKSPACES = (
                 col(
                     8,
                     chart(
-                        "primary-parameters",
                         "Vitals trend",
-                        "Blood Pressure",
-                        "Pulse",
-                        "Temperature",
-                        "SpO2",
+                        "blood-pressure",
+                        "pulse",
+                        "temperature",
+                        "spo2",
                     ),
                     w("diagnosis"),
                     form("aiims-ward-round", "Progress notes"),
@@ -237,10 +396,22 @@ WORKSPACES = (
                 "activity",
                 col(
                     8,
-                    chart("primary-parameters", "Haemodynamics"),
-                    chart("ventilation", "Ventilator"),
-                    chart("abg-analysis", "ABG"),
-                    chart("nutrition", "Intake and output"),
+                    chart("Haemodynamics"),
+                    charts("Ventilator", *VENTILATOR, columns=2),
+                    charts("ABG", *ABG, columns=2),
+                    charts(
+                        "Intake and output",
+                        balance(
+                            "icu-balance",
+                            "Fluid balance by shift",
+                            IV,
+                            ENTERAL,
+                            URINE,
+                            DRAIN,
+                            GASTRIC,
+                            hours=8,
+                        ),
+                    ),
                 ),
                 col(
                     4,
@@ -291,7 +462,7 @@ WORKSPACES = (
                     w("diagnosis"),
                     w("procedures", "Cath lab procedures"),
                     w("service_requests", "Investigations"),
-                    chart("primary-parameters", "Trend", "Blood Pressure", "Pulse"),
+                    chart("Trend", "blood-pressure", "pulse"),
                 ),
                 col(
                     4,
@@ -390,16 +561,19 @@ WORKSPACES = (
                 "heart-pulse",
                 col(
                     8,
-                    chart(
-                        "primary-parameters",
+                    charts(
                         "Vitals and weight",
-                        "Body weight",
-                        "Pulse",
-                        "Respiratory Rate",
-                        "SpO2",
-                        "Temperature",
+                        WEIGHT,
+                        PULSE,
+                        RESP,
+                        SPO2,
+                        TEMPERATURE,
+                        columns=2,
                     ),
-                    chart("nutrition", "Feeds and output"),
+                    charts(
+                        "Feeds and output",
+                        balance("feeds", "Feeds and urine", ENTERAL, IV, URINE),
+                    ),
                     w("diagnosis"),
                 ),
                 col(
@@ -496,7 +670,7 @@ WORKSPACES = (
                 "activity",
                 col(
                     8,
-                    chart("dialysis", "Dialysis"),
+                    charts("Session", BLOOD_PRESSURE, PULSE, WEIGHT),
                     w("vitals"),
                     w("outstanding_orders", category="laboratory"),
                 ),
@@ -515,7 +689,7 @@ WORKSPACES = (
         "Nursing station",
         "Nursing officer view: vitals due, medicine administration, intake and output, lines and handover.",
         "main",
-        ("Nursing Services",),
+        ("Nursing Services", "Medicine", "Surgical Disciplines"),
         template(
             tab(
                 "nursing",
@@ -524,7 +698,12 @@ WORKSPACES = (
                 col(
                     8,
                     w("vitals"),
-                    chart("nutrition", "Intake and output"),
+                    charts(
+                        "Intake and output",
+                        balance(
+                            "ward-balance", "Fluid balance", IV, ORAL, URINE, DRAIN
+                        ),
+                    ),
                     form("aiims-nursing-admission", "Nursing assessment"),
                     w("outstanding_orders"),
                 ),
