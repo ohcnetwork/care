@@ -15,6 +15,7 @@ from care.action_evaluator.instruction_engine.base import (
 from care.action_evaluator.instruction_engine.resolvers import resolve_encounter
 from care.emr.registries.actions.instruction import ActionInstructionRegistry
 from care.security.authorization.base import AuthorizationController
+from care.utils.shortcuts import get_object_or_404
 
 
 class ApplyChargeItemDefinitionInput(BaseModel):
@@ -40,14 +41,10 @@ class BaseApplyChargeItemDefinitionInstruction(BaseInstruction):
     output_schema = ApplyChargeItemOutput
 
     @staticmethod
-    def get_charge_item_definition(definition_id):
+    def get_charge_item_definition(charge_item_def):
         from care.emr.models.charge_item_definition import ChargeItemDefinition
 
-        return (
-            ChargeItemDefinition.objects.filter(external_id=definition_id)
-            .select_related("facility")
-            .first()
-        )
+        return get_object_or_404(ChargeItemDefinition, external_id=charge_item_def)
 
     def encounter_for(self):
         return self.context
