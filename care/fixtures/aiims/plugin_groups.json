@@ -1,0 +1,852 @@
+{
+  "_source": "care_fe 176a391e3, apps/*/src/manifest.tsx",
+  "groups": {
+    "care_io_balance_fe.io_balance": {
+      "label": "Intake / output balance",
+      "repeats": true,
+      "schema": [
+        {
+          "link_id": "kind",
+          "type": "choice",
+          "text": "Source",
+          "required": true,
+          "answer_option": [
+            {
+              "value": "oral_measured"
+            },
+            {
+              "value": "oral_estimated"
+            },
+            {
+              "value": "enteral_measured"
+            },
+            {
+              "value": "enteral_estimated"
+            },
+            {
+              "value": "iv_measured"
+            },
+            {
+              "value": "iv_estimated"
+            },
+            {
+              "value": "urine"
+            },
+            {
+              "value": "wound_drain"
+            },
+            {
+              "value": "blood_loss"
+            }
+          ]
+        },
+        {
+          "link_id": "source",
+          "type": "string",
+          "text": "Details (optional)"
+        },
+        {
+          "link_id": "comment",
+          "type": "text",
+          "text": "Notes (optional)"
+        },
+        {
+          "link_id": "availability",
+          "type": "choice",
+          "text": "Volume availability",
+          "required": true,
+          "answer_option": [
+            {
+              "value": "known"
+            },
+            {
+              "value": "unknown"
+            },
+            {
+              "value": "not-performed"
+            },
+            {
+              "value": "error"
+            }
+          ]
+        },
+        {
+          "link_id": "measured_at",
+          "type": "dateTime",
+          "text": "Measured at / collection end",
+          "required": true
+        },
+        {
+          "link_id": "period_start",
+          "type": "dateTime",
+          "text": "Collection start (optional)"
+        },
+        {
+          "link_id": "oral_measured",
+          "type": "decimal",
+          "text": "Oral · measured",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "9000-1",
+            "display": "Fluid intake oral Measured"
+          }
+        },
+        {
+          "link_id": "oral_estimated",
+          "type": "decimal",
+          "text": "Oral · estimated",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "8999-5",
+            "display": "Fluid intake oral Estimated"
+          }
+        },
+        {
+          "link_id": "enteral_measured",
+          "type": "decimal",
+          "text": "Enteral tube · measured",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "8953-2",
+            "display": "Fluid intake enteral tube Measured"
+          }
+        },
+        {
+          "link_id": "enteral_estimated",
+          "type": "decimal",
+          "text": "Enteral tube · estimated",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "8952-4",
+            "display": "Fluid intake enteral tube Estimated"
+          }
+        },
+        {
+          "link_id": "iv_measured",
+          "type": "decimal",
+          "text": "IV fluid / blood product · measured",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "8975-5",
+            "display": "Fluid intake intravascular Measured"
+          }
+        },
+        {
+          "link_id": "iv_estimated",
+          "type": "decimal",
+          "text": "IV fluid / blood product · estimated",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "8974-8",
+            "display": "Fluid intake intravascular Estimated"
+          }
+        },
+        {
+          "link_id": "urine",
+          "type": "decimal",
+          "text": "Urine",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "9187-6",
+            "display": "Urine output"
+          }
+        },
+        {
+          "link_id": "wound_drain",
+          "type": "decimal",
+          "text": "Wound drain",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "9203-1",
+            "display": "Fluid output wound drain"
+          }
+        },
+        {
+          "link_id": "blood_loss",
+          "type": "decimal",
+          "text": "Blood loss · measured",
+          "unit": {
+            "system": "http://unitsofmeasure.org",
+            "code": "mL",
+            "display": "mL"
+          },
+          "code": {
+            "system": "http://loinc.org",
+            "code": "81661-1",
+            "display": "Blood loss [Volume] Measured"
+          }
+        }
+      ]
+    },
+    "care_pressure_sore_fe.pressure_sore_chart": {
+      "label": "Pressure sore chart",
+      "repeats": true,
+      "schema": [
+        {
+          "link_id": "region",
+          "text": "Location",
+          "type": "choice",
+          "required": true,
+          "answer_option": [
+            {
+              "value": "anterior_head"
+            },
+            {
+              "value": "anterior_neck"
+            },
+            {
+              "value": "anterior_right_shoulder"
+            },
+            {
+              "value": "anterior_right_chest"
+            },
+            {
+              "value": "anterior_right_arm"
+            },
+            {
+              "value": "anterior_right_forearm"
+            },
+            {
+              "value": "anterior_right_hand"
+            },
+            {
+              "value": "anterior_left_hand"
+            },
+            {
+              "value": "anterior_left_chest"
+            },
+            {
+              "value": "anterior_left_shoulder"
+            },
+            {
+              "value": "anterior_left_arm"
+            },
+            {
+              "value": "anterior_left_forearm"
+            },
+            {
+              "value": "anterior_right_foot"
+            },
+            {
+              "value": "anterior_left_foot"
+            },
+            {
+              "value": "anterior_right_leg"
+            },
+            {
+              "value": "anterior_lower_chest"
+            },
+            {
+              "value": "anterior_abdomen"
+            },
+            {
+              "value": "anterior_left_leg"
+            },
+            {
+              "value": "anterior_right_thigh"
+            },
+            {
+              "value": "anterior_left_thigh"
+            },
+            {
+              "value": "anterior_groin"
+            },
+            {
+              "value": "posterior_head"
+            },
+            {
+              "value": "posterior_neck"
+            },
+            {
+              "value": "posterior_left_chest"
+            },
+            {
+              "value": "posterior_right_chest"
+            },
+            {
+              "value": "posterior_abdomen"
+            },
+            {
+              "value": "posterior_left_shoulder"
+            },
+            {
+              "value": "posterior_right_shoulder"
+            },
+            {
+              "value": "posterior_left_arm"
+            },
+            {
+              "value": "posterior_left_forearm"
+            },
+            {
+              "value": "posterior_left_hand"
+            },
+            {
+              "value": "posterior_right_arm"
+            },
+            {
+              "value": "posterior_right_forearm"
+            },
+            {
+              "value": "posterior_right_hand"
+            },
+            {
+              "value": "posterior_left_thigh_and_buttock"
+            },
+            {
+              "value": "posterior_right_thigh_and_buttock"
+            },
+            {
+              "value": "posterior_left_leg"
+            },
+            {
+              "value": "posterior_right_leg"
+            },
+            {
+              "value": "posterior_left_foot"
+            },
+            {
+              "value": "posterior_right_foot"
+            },
+            {
+              "value": "other"
+            }
+          ]
+        },
+        {
+          "link_id": "length",
+          "text": "Length (cm)",
+          "type": "decimal"
+        },
+        {
+          "link_id": "width",
+          "text": "Width (cm)",
+          "type": "decimal"
+        },
+        {
+          "link_id": "exudate_amount",
+          "text": "Exudate amount",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "none"
+            },
+            {
+              "value": "light"
+            },
+            {
+              "value": "moderate"
+            },
+            {
+              "value": "heavy"
+            }
+          ]
+        },
+        {
+          "link_id": "tissue_type",
+          "text": "Tissue type",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "closed"
+            },
+            {
+              "value": "epithelial"
+            },
+            {
+              "value": "granulation"
+            },
+            {
+              "value": "slough"
+            },
+            {
+              "value": "necrotic"
+            }
+          ]
+        },
+        {
+          "link_id": "description",
+          "text": "Notes",
+          "type": "text"
+        }
+      ]
+    },
+    "care_vision_prescription_fe.prescription_details": {
+      "label": "Vision prescription details",
+      "repeats": false,
+      "schema": [
+        {
+          "link_id": "status",
+          "text": "Status",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "draft"
+            },
+            {
+              "value": "active"
+            },
+            {
+              "value": "cancelled"
+            },
+            {
+              "value": "entered-in-error"
+            }
+          ],
+          "required": true
+        },
+        {
+          "link_id": "dateWritten",
+          "text": "Date written",
+          "type": "dateTime",
+          "required": true
+        }
+      ]
+    },
+    "care_vision_prescription_fe.vision_prescription": {
+      "label": "Vision lens specifications",
+      "repeats": true,
+      "schema": [
+        {
+          "link_id": "note",
+          "text": "Lens note",
+          "type": "text"
+        },
+        {
+          "link_id": "product",
+          "text": "Product",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "lens"
+            },
+            {
+              "value": "contact"
+            }
+          ],
+          "required": true
+        },
+        {
+          "link_id": "eye",
+          "text": "Eye",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "right"
+            },
+            {
+              "value": "left"
+            }
+          ],
+          "required": true
+        },
+        {
+          "link_id": "sphere",
+          "text": "Sphere",
+          "type": "decimal"
+        },
+        {
+          "link_id": "power",
+          "text": "Power",
+          "type": "decimal"
+        },
+        {
+          "link_id": "cylinder",
+          "text": "Cylinder",
+          "type": "decimal"
+        },
+        {
+          "link_id": "axis",
+          "text": "Axis",
+          "type": "integer"
+        },
+        {
+          "link_id": "add",
+          "text": "Add",
+          "type": "decimal"
+        },
+        {
+          "link_id": "backCurve",
+          "text": "Back curve",
+          "type": "decimal"
+        },
+        {
+          "link_id": "diameter",
+          "text": "Diameter",
+          "type": "decimal"
+        },
+        {
+          "link_id": "prism_horizontal_amount",
+          "text": "Horizontal prism (PD) Amount",
+          "type": "decimal"
+        },
+        {
+          "link_id": "prism_horizontal_base",
+          "text": "Horizontal prism (PD) Base",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "in"
+            },
+            {
+              "value": "out"
+            }
+          ]
+        },
+        {
+          "link_id": "prism_vertical_amount",
+          "text": "Vertical prism (PD) Amount",
+          "type": "decimal"
+        },
+        {
+          "link_id": "prism_vertical_base",
+          "text": "Vertical prism (PD) Base",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "up"
+            },
+            {
+              "value": "down"
+            }
+          ]
+        },
+        {
+          "link_id": "duration",
+          "text": "Wear duration",
+          "type": "decimal"
+        },
+        {
+          "link_id": "durationCode",
+          "text": "Duration unit",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "h"
+            },
+            {
+              "value": "d"
+            },
+            {
+              "value": "wk"
+            },
+            {
+              "value": "mo"
+            }
+          ]
+        },
+        {
+          "link_id": "color",
+          "text": "Colour",
+          "type": "string"
+        },
+        {
+          "link_id": "brand",
+          "text": "Brand",
+          "type": "string"
+        }
+      ]
+    },
+    "care_dental_fe.tooth_chart": {
+      "label": "Dental chart",
+      "repeats": true,
+      "schema": [
+        {
+          "link_id": "tooth",
+          "text": "Tooth",
+          "type": "choice",
+          "required": true,
+          "answer_option": [
+            {
+              "value": "11",
+              "display": "11"
+            },
+            {
+              "value": "12",
+              "display": "12"
+            },
+            {
+              "value": "13",
+              "display": "13"
+            },
+            {
+              "value": "14",
+              "display": "14"
+            },
+            {
+              "value": "15",
+              "display": "15"
+            },
+            {
+              "value": "16",
+              "display": "16"
+            },
+            {
+              "value": "17",
+              "display": "17"
+            },
+            {
+              "value": "18",
+              "display": "18"
+            },
+            {
+              "value": "21",
+              "display": "21"
+            },
+            {
+              "value": "22",
+              "display": "22"
+            },
+            {
+              "value": "23",
+              "display": "23"
+            },
+            {
+              "value": "24",
+              "display": "24"
+            },
+            {
+              "value": "25",
+              "display": "25"
+            },
+            {
+              "value": "26",
+              "display": "26"
+            },
+            {
+              "value": "27",
+              "display": "27"
+            },
+            {
+              "value": "28",
+              "display": "28"
+            },
+            {
+              "value": "31",
+              "display": "31"
+            },
+            {
+              "value": "32",
+              "display": "32"
+            },
+            {
+              "value": "33",
+              "display": "33"
+            },
+            {
+              "value": "34",
+              "display": "34"
+            },
+            {
+              "value": "35",
+              "display": "35"
+            },
+            {
+              "value": "36",
+              "display": "36"
+            },
+            {
+              "value": "37",
+              "display": "37"
+            },
+            {
+              "value": "38",
+              "display": "38"
+            },
+            {
+              "value": "41",
+              "display": "41"
+            },
+            {
+              "value": "42",
+              "display": "42"
+            },
+            {
+              "value": "43",
+              "display": "43"
+            },
+            {
+              "value": "44",
+              "display": "44"
+            },
+            {
+              "value": "45",
+              "display": "45"
+            },
+            {
+              "value": "46",
+              "display": "46"
+            },
+            {
+              "value": "47",
+              "display": "47"
+            },
+            {
+              "value": "48",
+              "display": "48"
+            },
+            {
+              "value": "51",
+              "display": "51"
+            },
+            {
+              "value": "52",
+              "display": "52"
+            },
+            {
+              "value": "53",
+              "display": "53"
+            },
+            {
+              "value": "54",
+              "display": "54"
+            },
+            {
+              "value": "55",
+              "display": "55"
+            },
+            {
+              "value": "61",
+              "display": "61"
+            },
+            {
+              "value": "62",
+              "display": "62"
+            },
+            {
+              "value": "63",
+              "display": "63"
+            },
+            {
+              "value": "64",
+              "display": "64"
+            },
+            {
+              "value": "65",
+              "display": "65"
+            },
+            {
+              "value": "71",
+              "display": "71"
+            },
+            {
+              "value": "72",
+              "display": "72"
+            },
+            {
+              "value": "73",
+              "display": "73"
+            },
+            {
+              "value": "74",
+              "display": "74"
+            },
+            {
+              "value": "75",
+              "display": "75"
+            },
+            {
+              "value": "81",
+              "display": "81"
+            },
+            {
+              "value": "82",
+              "display": "82"
+            },
+            {
+              "value": "83",
+              "display": "83"
+            },
+            {
+              "value": "84",
+              "display": "84"
+            },
+            {
+              "value": "85",
+              "display": "85"
+            }
+          ]
+        },
+        {
+          "link_id": "type",
+          "text": "Finding",
+          "type": "choice",
+          "answer_option": [
+            {
+              "value": "caries",
+              "display": "Caries"
+            },
+            {
+              "value": "filled",
+              "display": "Filled"
+            },
+            {
+              "value": "missing",
+              "display": "Missing"
+            },
+            {
+              "value": "crown",
+              "display": "Crown"
+            },
+            {
+              "value": "rct",
+              "display": "Root canal treated"
+            },
+            {
+              "value": "fractured",
+              "display": "Fractured"
+            },
+            {
+              "value": "mobile",
+              "display": "Mobile"
+            },
+            {
+              "value": "extract",
+              "display": "Extraction advised"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

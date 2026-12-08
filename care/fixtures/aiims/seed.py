@@ -48,6 +48,7 @@ from care.fixtures.aiims import (
     opd,
     patients,
     people,
+    plugin_forms,
     sites,
     workspaces,
 )
@@ -2353,6 +2354,8 @@ def load(api):
     seed.identifiers()
     seed.encounter_tags()
     seed.questionnaire_forms()
+    organizations = [org.id for org in seed.role_orgs.values()]
+    log(f"{plugin_forms.create(seed.api, organizations)} plugin forms created")
     seed.clinical_workspaces()
     seed.pharmacy()
     # After the stocked formulary, so its names are skipped rather than duplicated.
