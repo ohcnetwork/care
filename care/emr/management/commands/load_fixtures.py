@@ -4,8 +4,12 @@ from pathlib import Path
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
+# AIIMS demo branch: a bare `load_fixtures` loads the AIIMS New Delhi seed. Do not
+# merge this default to develop: care_fe's Playwright CI runs a bare
+# `load_fixtures` and its specs need the stock seed (scripts/default_fixtures.py),
+# which still loads with `--path care/fixtures/scripts/default_fixtures.py`.
 DEFAULT_FIXTURE_PATH = (
-    Path(__file__).resolve().parents[3] / "fixtures" / "scripts" / "default_fixtures.py"
+    Path(__file__).resolve().parents[3] / "fixtures" / "aiims" / "seed.py"
 )
 
 
@@ -19,7 +23,8 @@ class Command(BaseCommand):
             help=(
                 "Path to a fixture script. The file's top-level code is "
                 "executed; it is responsible for opening its own "
-                "`care_fixture_context()`. Defaults to the bundled "
+                "`care_fixture_context()`. Defaults to the AIIMS demo seed, "
+                "care/fixtures/aiims/seed.py; the stock seed is "
                 "care/fixtures/scripts/default_fixtures.py."
             ),
         )

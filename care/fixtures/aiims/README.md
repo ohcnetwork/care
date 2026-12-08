@@ -13,6 +13,12 @@ phone numbers are invented.
 
 ## Load it
 
+On this branch the AIIMS seed is the default: a bare `load_fixtures` (and
+`make load-fixtures`) loads it. The stock seed still loads with
+`--path care/fixtures/scripts/default_fixtures.py`. Keep that default off
+develop: care_fe's Playwright CI runs a bare `load_fixtures` and needs the stock
+seed's accounts and wards.
+
 The seed needs a fresh, migrated database. It refuses to run on a database that
 already has patients, so load it into its own database rather than your
 everyday one.
@@ -26,7 +32,7 @@ docker compose exec db createdb -U postgres care_aiims
 
 export DATABASE_URL=postgres://postgres:postgres@localhost:5433/care_aiims
 pipenv run python manage.py migrate
-pipenv run python manage.py load_fixtures --path care/fixtures/aiims/seed.py
+pipenv run python manage.py load_fixtures
 pipenv run python manage.py runserver 0.0.0.0:9000
 ```
 
