@@ -8,8 +8,6 @@ class DetectedIssue(EMRBaseModel):
     category = models.CharField(max_length=25)
     code = models.JSONField(null=True, blank=True)
     severity = models.CharField(max_length=25)
-    # FHIR DetectedIssue.detail: what the issue is and why it matters.
-    detail = models.TextField(null=True, blank=True)
     encounter = models.ForeignKey("emr.Encounter", on_delete=models.PROTECT)
     patient = models.ForeignKey(
         "emr.Patient", on_delete=models.PROTECT, null=False, blank=False

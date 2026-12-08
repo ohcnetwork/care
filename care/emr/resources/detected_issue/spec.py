@@ -21,15 +21,6 @@ from care.emr.resources.detected_issue.constants import (
 from care.emr.resources.user.spec import UserSpec
 from care.utils.shortcuts import get_object_or_404
 
-DETECTED_ISSUE_DETAIL_MAX_LENGTH = 4000
-
-DetectedIssueDetail = Annotated[
-    str,
-    StringConstraints(
-        strip_whitespace=True, min_length=1, max_length=DETECTED_ISSUE_DETAIL_MAX_LENGTH
-    ),
-]
-
 
 class DetectedIssueMitigationCreateSpec(EMRResource):
     __model__ = DetectedIssueMitigation
@@ -101,7 +92,6 @@ class DetectedIssueBaseSpec(EMRResource):
     status: DetectedIssueStatusOptions
     category: DetectedIssueCategoryOptions
     severity: DetectedIssueSeverityOptions
-    detail: DetectedIssueDetail | None = None
 
 
 class DetectedIssueCreateSpec(DetectedIssueBaseSpec):
@@ -120,7 +110,6 @@ class DetectedIssueUpdateSpec(EMRResource):
     status: DetectedIssueStatusOptions | MISSING = MISSING
     category: DetectedIssueCategoryOptions | MISSING = MISSING
     severity: DetectedIssueSeverityOptions | MISSING = MISSING
-    detail: DetectedIssueDetail | None | MISSING = MISSING
 
 
 class DetectedIssueListSpec(DetectedIssueBaseSpec):

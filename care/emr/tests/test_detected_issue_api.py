@@ -575,32 +575,6 @@ class DetectedIssueAPITestCase(CareAPITestBase):
         self.assertIsNone(mitigation.entered_in_error_by)
         self.assertIsNone(mitigation.entered_in_error_at)
 
-    def test_detail_is_saved_returned_and_updated(self):
-        response = self.client.post(
-            self.issue_url(),
-            self.payload(detail="Warfarin with aspirin raises bleeding risk."),
-            format="json",
-        )
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(
-            response.data["detail"], "Warfarin with aspirin raises bleeding risk."
-        )
-        issue = DetectedIssue.objects.get(external_id=response.data["id"])
-        self.assertEqual(issue.detail, "Warfarin with aspirin raises bleeding risk.")
-        response = self.list_issues()
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(
-            response.data["results"][0]["detail"],
-            "Warfarin with aspirin raises bleeding risk.",
-        )
-        response = self.client.patch(
-            self.issue_url(issue), {"detail": "Reviewed: INR monitored."}, format="json"
-        )
-        self.assertEqual(response.status_code, 200, response.data)
-        issue.refresh_from_db()
-        self.assertEqual(issue.detail, "Reviewed: INR monitored.")
-        self.assertEqual(issue.category, "DRG")
-
     def test_update_cannot_change_patient_encounter_or_creator(self):
         issue = self.create_issue()
         other_encounter = self.create_other_encounter()

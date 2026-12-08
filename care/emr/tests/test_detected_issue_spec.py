@@ -22,7 +22,6 @@ from care.emr.models.service_request import ServiceRequest
 from care.emr.models.specimen import Specimen
 from care.emr.resources.detected_issue.constants import DetectedIssueCategoryOptions
 from care.emr.resources.detected_issue.spec import (
-    DETECTED_ISSUE_DETAIL_MAX_LENGTH,
     DetectedIssueCreateSpec,
     DetectedIssueListSpec,
     DetectedIssueMitigationCreateSpec,
@@ -193,40 +192,6 @@ class DetectedIssueSpecTests(SimpleTestCase):
         self.assertEqual(issue.status, "inactive")
         self.assertEqual(issue.category, "DRG")
         self.assertEqual(issue.severity, "high")
-
-    def test_detail_is_optional_trimmed_and_bounded(self):
-        spec = DetectedIssueCreateSpec.model_validate(self.payload)
-        self.assertIsNone(spec.detail)
-        self.assertIsNone(spec.de_serialize().detail)
-        spec = DetectedIssueCreateSpec.model_validate(
-            {**self.payload, "detail": "  Warfarin with aspirin\nraises bleeding risk  "}
-        )
-        self.assertEqual(
-            spec.de_serialize().detail, "Warfarin with aspirin\nraises bleeding risk"
-        )
-        for detail in ("", "   ", "x" * (DETECTED_ISSUE_DETAIL_MAX_LENGTH + 1), 1):
-            with self.subTest(detail=detail):
-                with self.assertRaises(PydanticValidationError):
-                    DetectedIssueCreateSpec.model_validate(
-                        {**self.payload, "detail": detail}
-                    )
-                with self.assertRaises(PydanticValidationError):
-                    DetectedIssueUpdateSpec.model_validate({"detail": detail})
-
-    def test_update_changes_clears_or_keeps_detail(self):
-        issue = DetectedIssue(**self.fields, detail="Original detail")
-        DetectedIssueUpdateSpec.model_validate({"status": "inactive"}).de_serialize(
-            obj=issue
-        )
-        self.assertEqual(issue.detail, "Original detail")
-        DetectedIssueUpdateSpec.model_validate({"detail": "New detail"}).de_serialize(
-            obj=issue
-        )
-        self.assertEqual(issue.detail, "New detail")
-        DetectedIssueUpdateSpec.model_validate({"detail": None}).de_serialize(
-            obj=issue
-        )
-        self.assertIsNone(issue.detail)
 
     def test_issue_create_and_update_ignore_inline_mitigation_changes(self):
         for field in ("mitigation", "mitigations"):
