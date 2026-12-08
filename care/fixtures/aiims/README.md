@@ -61,6 +61,38 @@ workspace.
 
 `people.py` has each persona's story, and `patients.py` the patient scenarios.
 
+## What the seed sets up for the demo
+
+- **Triage colour.** Every patient in a triage area (the casualty Red, Yellow
+  and Green zones, and JPNATC's resuscitation bay, yellow area, green ED and
+  burns emergency) is an emergency visit tagged `Triage: Red`, `Yellow` or
+  `Green`. Each campus has these tags plus `MLC`, so staff can set them live.
+- **MLC.** Every JPNATC visit carries the medico-legal tag.
+- **Bed board.** Each ward is linked to its departments and their parent
+  departments, and buildings to the facility's administration. Each persona's
+  Encounters → Locations therefore opens on their own wards, and the Medical
+  Superintendent's on whole campuses. CARE's location create endpoint accepts
+  `organizations` but does not save them, so the seed links them afterwards.
+- **Forms.** The 11 forms are linked to the staff role organizations, which is
+  what lets staff see them (create ignores `organizations`). The 38 detailed
+  charts carry 63 filled-in forms: triage, ATLS primary survey, daily ICU
+  reviews, ward rounds, nursing admission, OPD, eye, chemotherapy and antenatal
+  records (`form_responses.py`). Their vitals are the charted readings at that
+  time, so each workspace's form widget agrees with the charts.
+- **Rate-contract formulary.** `data/aiims_formulary.json` holds the 1,513
+  products of the Hospital Stores rate-contract annexures (tenders 39/H, 29/H
+  and 08/H, 2025-26), normalised into dosage forms, routes, ingredient
+  strengths and 29 therapeutic categories, with each tender row, the strength
+  as listed, the annual requirement and review notes on suspect source values
+  (20 flagged, 17 corrected). `medicines.py` loads them as shared product
+  definitions under an "AIIMS rate-contract formulary" category at the main
+  campus, so doctors can prescribe them at every campus. Products whose name
+  matches one of the 114 stocked items are skipped. They have no stock or
+  price: only the stocked items can be dispensed.
+- **Case mix.** Patients added to fill the wards get cases that fit the ward
+  (fractures in orthopaedic trauma, cataracts in the eye ward, cancers at NCI),
+  with SNOMED codes checked against the terminology server.
+
 ## Things to confirm with AIIMS
 
 - Which departments use the AB, C and D wing wards today (from an older
@@ -69,6 +101,9 @@ workspace.
   registrations automatically.
 - JPNATC department names, SNOMED codes marked "to confirm", and the internal
   rate card.
+- Whether every JPNATC admission is registered as an MLC, which colour the burns
+  emergency triages to (the demo uses red), and whether the main casualty
+  registers snake bites as MLCs (the demo does not).
 
 Demo patients' phone numbers are in Australia's range reserved for fiction
 (0491 570 006 to 159), because India has no such range and CARE validates

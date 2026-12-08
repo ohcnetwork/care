@@ -34,14 +34,17 @@ from care.emr.models.observation import Observation
 from care.emr.models.patient import Patient
 from care.emr.models.product_knowledge import ProductKnowledge
 from care.emr.models.service_request import ServiceRequest
+from care.emr.models.tag_config import TagConfig
 from care.emr.models.workspace import WorkSpaceUserDefault
 from care.facility.models import Facility
 from care.fixtures.aiims import (
     departments,
     diagnostics,
+    form_responses,
     forms,
     formulary,
     locations,
+    medicines,
     opd,
     patients,
     people,
@@ -89,6 +92,27 @@ SHORT_STAY_WORDS = (
     "Labour",
     "Emergency",
 )
+# AIIMS Triage Protocol colours, as encounter tags under a "Triage" parent so a
+# visit carries one colour (CARE allows one child per parent tag).
+TRIAGE_COLOURS = (
+    ("Red", "#dc2626", "Immediate: resuscitation and continuous monitoring."),
+    ("Yellow", "#d97706", "Urgent: seen by a doctor within the hour."),
+    ("Green", "#16a34a", "Non-urgent: ambulatory, seen in turn."),
+)
+# Areas that receive triaged patients. Everyone placed here is an emergency
+# visit tagged with the area's colour.
+TRIAGE_AREAS = {
+    "Red Zone": "Red",
+    "Yellow Zone": "Yellow",
+    "Green Zone": "Green",
+    "Trauma Resuscitation Bay": "Red",
+    "Trauma Yellow Area": "Yellow",
+    "Green ED": "Green",
+    "Burns Emergency": "Red",
+}
+MLC_COLOUR = "#7c3aed"
+# JPNATC registers its injury cases as medico-legal (police intimation).
+MLC_SITES = ("trauma",)
 
 
 def log(message):
@@ -121,14 +145,6 @@ def split_name(full):
 # ---------------------------------------------------------------------------
 # Clinical content for the 38 detailed charts.
 
-UNCODED = {
-    "Snake bite (krait)": "snake-bite",
-    "Enteric fever": "enteric-fever",
-    "Malignant neoplasm of buccal mucosa": "ca-buccal-mucosa",
-    "Multiple injuries from road traffic accident": "polytrauma-rta",
-    "Burn of multiple sites, 30% TBSA": "burns-30-tbsa",
-}
-
 ATT = coding(
     f"{LOCAL}/formulary",
     "att-fdc",
@@ -150,7 +166,7 @@ THERAPY = {
         ("hydrocortisone-100mg", 1, 8, "100 mg IV every 8 hours"),
         ("azithromycin-500mg", 1, 24, "500 mg once daily for 5 days"),
     ),
-    "snake-bite": (
+    "217656007": (
         ("atropine-0-6mg", 1, 6, "0.6 mg IV with neostigmine if ptosis worsens"),
         ("ns-500", 1, 8, "500 mL IV every 8 hours"),
     ),
@@ -172,7 +188,7 @@ THERAPY = {
         ("azithromycin-500mg", 1, 24, "500 mg once daily for 5 days"),
         ("paracetamol-650mg", 1, 6, "650 mg every 6 hours if fever"),
     ),
-    "enteric-fever": (
+    "4834000": (
         ("ceftriaxone-1g", 2, 12, "2 g IV every 12 hours"),
         ("paracetamol-650mg", 1, 6, "650 mg every 6 hours if fever"),
     ),
@@ -216,7 +232,7 @@ THERAPY = {
         ("ondansetron-inj-4mg", 2, 12, "8 mg IV before chemotherapy"),
         ("dexamethasone-8mg", 1, 24, "8 mg IV before chemotherapy"),
     ),
-    "ca-buccal-mucosa": (
+    "363386008": (
         ("piptaz-4-5g", 1, 8, "4.5 g IV every 8 hours"),
         ("paracetamol-inj-1g", 1, 6, "1 g IV every 6 hours"),
         ("tramadol-inj-100mg", 1, 8, "50 mg IV every 8 hours if needed"),
@@ -265,7 +281,7 @@ THERAPY = {
         ("levothyroxine-50mcg", 1, 24, "50 mcg empty stomach, 30 min before breakfast"),
     ),
     "87522002": (("iron-sucrose-100mg", 2, 72, "200 mg IV on alternate days x 5"),),
-    "polytrauma-rta": (
+    "262519004": (
         ("rl-500", 2, 1, "1 L warm Ringer's lactate, then reassess"),
         ("fentanyl-100mcg", 1, 1, "25-50 mcg IV as needed for pain"),
         ("ceftriaxone-1g", 2, 24, "2 g IV once daily"),
@@ -274,7 +290,7 @@ THERAPY = {
         ("levetiracetam-inj-500mg", 1, 12, "500 mg IV every 12 hours"),
         ("paracetamol-inj-1g", 1, 6, "1 g IV every 6 hours"),
     ),
-    "burns-30-tbsa": (
+    "10132008": (
         ("rl-500", 2, 1, "Parkland: 4 mL/kg/%TBSA over 24 h, half in 8 h"),
         ("ssd-1pc", 1, 24, "Apply to burns daily after dressing"),
         ("morphine-10mg", 1, 4, "2-4 mg IV every 4 hours as needed"),
@@ -301,7 +317,7 @@ ORDERS = {
         "C-reactive protein",
         "X-ray chest PA",
     ),
-    "enteric-fever": ("Blood culture and sensitivity", "Widal"),
+    "4834000": ("Blood culture and sensitivity", "Widal"),
     "420422005": ("Arterial blood gas with lactate", "Kidney function test (KFT)"),
     "42343007": ("NT-proBNP", "Kidney function test (KFT)", "2D echocardiography"),
     "67782005": ("Arterial blood gas with lactate", "Procalcitonin"),
@@ -322,7 +338,7 @@ ORDERS = {
     "87522002": ("Complete Blood Count (CBC)",),
     "433146000": ("Kidney function test (KFT)", "Complete Blood Count (CBC)"),
     "82271004": ("Complete Blood Count (CBC)", "PT / INR"),
-    "polytrauma-rta": (
+    "262519004": (
         "Blood group and Rh(D)",
         "Complete Blood Count (CBC)",
         "CECT whole abdomen",
@@ -336,17 +352,17 @@ ACUTE = {
     "38362002": {"pulse": 22, "sbp": -18, "temp": 1.8},
     "422504002": {"sbp": 48, "dbp": 20},
     "385093006": {"pulse": 26, "spo2": -7, "rr": 10, "temp": 1.9},
-    "enteric-fever": {"pulse": 16, "temp": 2.2},
+    "4834000": {"pulse": 16, "temp": 2.2},
     "420422005": {"pulse": 30, "sbp": -15, "rr": 12},
     "42343007": {"pulse": 24, "spo2": -6, "rr": 10, "sbp": 18},
     "67782005": {"pulse": 32, "spo2": -12, "rr": 16, "temp": 1.2},
     "76571007": {"pulse": 40, "sbp": -40, "dbp": -25, "temp": 2.1, "rr": 10},
     "49436004": {"pulse": 52},
     "398254007": {"sbp": 50, "dbp": 30},
-    "snake-bite": {"spo2": -5, "rr": 6},
-    "polytrauma-rta": {"pulse": 42, "sbp": -35, "dbp": -20, "rr": 10, "spo2": -6},
+    "217656007": {"spo2": -5, "rr": 6},
+    "262519004": {"pulse": 42, "sbp": -35, "dbp": -20, "rr": 10, "spo2": -6},
     "82271004": {"sbp": 30, "pulse": -10},
-    "burns-30-tbsa": {"pulse": 36, "sbp": -12, "rr": 8},
+    "10132008": {"pulse": 36, "sbp": -12, "rr": 8},
     "46775006": {"rr": 25, "spo2": -8},
 }
 
@@ -445,13 +461,25 @@ class AiimsSeed:
         for site_key, tree in locations.LOCATIONS.items():
             facility_id = self.facilities[site_key].id
             depts = self.depts[site_key]
-            fallback = [next(iter(depts.values())).id]
+            # Buildings and floors with no department of their own belong to the
+            # facility's administration, so the administrator's bed board starts there.
+            admin_org = self.facility_rows[
+                site_key
+            ].default_internal_organization.external_id
             made, parent_orgs = {}, {}
             wards = {}
             beds = 0
             for loc, parent, _depth in locations.walk(tree):
-                orgs = [depts[name].id for name in loc.departments]
-                orgs = orgs or parent_orgs.get(parent) or fallback
+                # The bed board lists locations linked to the user's own departments.
+                # A parent department already covers its divisions' patients, so link
+                # the ward to those parents too (the NICU is Pediatrics' as well).
+                names = list(loc.departments)
+                for name in loc.departments:
+                    names += [
+                        a for a in self.ancestors(site_key, name) if a not in names
+                    ]
+                orgs = [depts[name].id for name in names]
+                orgs = orgs or parent_orgs.get(parent) or [admin_org]
                 parent_orgs[loc.name] = orgs
                 made[loc.name] = self.api.create_location(
                     facility_id,
@@ -460,10 +488,17 @@ class AiimsSeed:
                     form=loc.form,
                     mode="instance" if loc.instance else "kind",
                     parent=made[parent].id if parent else None,
-                    organizations=orgs,
+                    organizations=[],
                     inventory_usage=loc.inventory_usage,
                     operational_status="U" if loc.instance else "O",
                 )
+                # The create endpoint validates `organizations` but does not save
+                # them, so link the departments explicitly. Linking before the beds
+                # exist lets each bed inherit the ward's access when it is created.
+                for org in orgs:
+                    self.api.add_organization_to_location(
+                        facility_id, made[loc.name].id, org
+                    )
                 if loc.beds:
                     ward_beds = []
                     for number in range(1, loc.beds + 1):
@@ -475,7 +510,7 @@ class AiimsSeed:
                                 form="bd",
                                 mode="instance",
                                 parent=made[loc.name].id,
-                                organizations=orgs,
+                                organizations=[],
                                 operational_status="U",
                             ).id
                         )
@@ -531,17 +566,18 @@ class AiimsSeed:
             )
         log(f"{len(self.users)} staff accounts created")
 
+    def ancestors(self, site_key, name):
+        parents = self.parents[site_key]
+        while parents.get(name):
+            name = parents[name]
+            yield name
+
     def topmost(self, site_key, names):
         """Keep departments whose parent is not also listed: CARE grants a parent's
         members its children's patients and refuses a second, nested membership."""
-        parents = self.parents[site_key]
-
-        def ancestors(name):
-            while parents.get(name):
-                name = parents[name]
-                yield name
-
-        return [n for n in names if not any(a in names for a in ancestors(n))]
+        return [
+            n for n in names if not any(a in names for a in self.ancestors(site_key, n))
+        ]
 
     def add_user(self, username, name, gender, role, site_key, dept, memberships):
         prefix, first, last = split_name(name)
@@ -592,7 +628,7 @@ class AiimsSeed:
                 self.question(form.slug, q, str(i))
                 for i, q in enumerate(form.questions, 1)
             ]
-            self.questionnaires[form.slug] = self.api.create_questionnaire(
+            record = self.api.create_questionnaire(
                 organizations,
                 {
                     "slug": form.slug,
@@ -605,6 +641,13 @@ class AiimsSeed:
                     "tags": [],
                 },
             )
+            # Create ignores `organizations`, and staff only see forms linked to
+            # their role organizations, so link them explicitly.
+            self.api.post(
+                f"/api/v1/questionnaire/{record.id}/set_organizations/",
+                {"organizations": organizations},
+            )
+            self.questionnaires[form.slug] = record
         log(f"{len(self.questionnaires)} forms created")
 
     def question(self, slug, q, link):
@@ -716,6 +759,57 @@ class AiimsSeed:
             if spec["display"] == "UHID":
                 self.uhid_config = record
         log("UHID and ABHA identifier configuration created")
+
+    def encounter_tags(self):
+        """AIIMS Triage Protocol colours and the medico-legal flag."""
+        self.triage_tags, self.mlc_tags = {}, {}
+
+        def tag(site_key, display, category, description, priority, **extra):
+            """Create a tag config through the API; return its row, whose pk is what
+            an encounter's `tags` holds."""
+            record = self.api.post(
+                "/api/v1/tag_config/",
+                {
+                    "facility": self.facilities[site_key].id,
+                    "resource": "encounter",
+                    "status": "active",
+                    "display": display,
+                    "category": category,
+                    "description": description,
+                    "priority": priority,
+                    **extra,
+                },
+            )
+            return TagConfig.objects.get(external_id=record.id)
+
+        for site_key in self.facilities:
+            triage = tag(
+                site_key,
+                "Triage",
+                "clinical",
+                "AIIMS Triage Protocol colour, set at the triage desk.",
+                10,
+            )
+            self.triage_tags[site_key] = {}
+            for rank, (colour, hex_code, meaning) in enumerate(TRIAGE_COLOURS, 1):
+                self.triage_tags[site_key][colour] = tag(
+                    site_key,
+                    colour,
+                    "clinical",
+                    meaning,
+                    rank,
+                    parent=str(triage.external_id),
+                    metadata={"color": hex_code},
+                ).pk
+            self.mlc_tags[site_key] = tag(
+                site_key,
+                "MLC",
+                "admin",
+                "Medico-legal case: police intimation sent.",
+                20,
+                metadata={"color": MLC_COLOUR},
+            ).pk
+        log("Triage colour and MLC encounter tags created")
 
     # -- catalogue -----------------------------------------------------------
 
@@ -1246,6 +1340,7 @@ class AiimsSeed:
             }
         ]
         encounter.created_by = encounter.updated_by = nurse or doctor
+        encounter.tags = self.tags_for(site_key, scenario)
         if end:
             encounter.period = {"start": start.isoformat(), "end": end.isoformat()}
         encounter.save(
@@ -1255,12 +1350,13 @@ class AiimsSeed:
                 "period",
                 "created_by",
                 "updated_by",
+                "tags",
             ]
         )
         Encounter.objects.filter(pk=encounter.pk).update(created_date=start)
         if status == "in_progress":
             self.assign_bed(site_key, scenario.location, encounter, start)
-        code = scenario.code or UNCODED.get(scenario.condition, "")
+        code = scenario.code
         self.condition(encounter, scenario, code, start, doctor)
         if not detailed:
             self.vitals(encounter, code, start, nurse or doctor, sets=1)
@@ -1279,6 +1375,15 @@ class AiimsSeed:
         self.order(encounter, code, start, doctor)
         self.note(encounter, scenario, start, doctor)
         return encounter
+
+    def tags_for(self, site_key, scenario):
+        tags = []
+        colour = TRIAGE_AREAS.get(scenario.location)
+        if colour and scenario.encounter_class == "emer":
+            tags.append(self.triage_tags[site_key][colour])
+        if site_key in MLC_SITES:
+            tags.append(self.mlc_tags[site_key])
+        return tags
 
     def attending(self, site_key, dept_name):
         doctors = self.dept_doctors.get((site_key, dept_name))
@@ -1832,7 +1937,12 @@ class AiimsSeed:
                 dept = (loc.departments or ("Medicine",))[0]
                 if dept not in self.depts[site_key]:
                     dept = next(iter(self.depts[site_key]))
-                pool = FILLER_CASES.get(dept) or FILLER_CASES["default"]
+                emergency = ward_name in TRIAGE_AREAS
+                pool = (
+                    AREA_CASES.get(ward_name)
+                    or FILLER_CASES.get(dept)
+                    or FILLER_CASES["default"]
+                )
                 for n in range(max(target, 0)):
                     name, gender, locality = next(names)
                     case_code, case_name, age = pool[(made + n) % len(pool)]
@@ -1852,14 +1962,19 @@ class AiimsSeed:
                         gender=gender,
                         locality=locality,
                         facility=site_key,
-                        encounter_class="imp",
+                        encounter_class="emer" if emergency else "imp",
                         location=ward_name,
                         department=dept,
                         condition=case_name,
                         code=case_code,
                         code_source="casebook",
-                        story=f"Admitted to {ward_name} with {case_name.lower()}.",
-                        day=1 + (made + n) % 6,
+                        story=(
+                            f"Brought to {ward_name} with {case_name.lower()}."
+                            if emergency
+                            else f"Admitted to {ward_name} with {case_name.lower()}."
+                        ),
+                        # An emergency visit is today's; ward stays run up to a week.
+                        day=0 if emergency else 1 + (made + n) % 6,
                     )
                     patient = self.register(scenario, 1000 + made + n)
                     self.admit(scenario, patient, 1000 + made + n, detailed=False)
@@ -2007,7 +2122,7 @@ C = (
     ("420422005", "Diabetic ketoacidosis", 41),
     ("154283005", "Pulmonary tuberculosis", 36),
     ("36689008", "Acute pyelonephritis", 47),
-    ("449711005", "Cellulitis", 52),
+    ("449711005", "Cellulitis of lower leg", 52),
     ("87522002", "Iron deficiency anemia", 29),
 )
 FILLER_CASES = {
@@ -2015,7 +2130,7 @@ FILLER_CASES = {
     "Medicine": C,
     "Surgical Disciplines": (
         ("17329003", "Ureteric colic", 44),
-        ("449711005", "Cellulitis", 38),
+        ("449711005", "Cellulitis of lower leg", 38),
         ("85189001", "Acute appendicitis", 26),
         ("235919008", "Cholelithiasis", 49),
     ),
@@ -2053,6 +2168,170 @@ FILLER_CASES = {
         ("76571007", "Septic shock", 59),
         ("67782005", "Acute respiratory distress syndrome", 51),
     ),
+    "Gastroenterology & Human Nutrition": (
+        ("197456007", "Acute pancreatitis", 46),
+        ("19943007", "Cirrhosis of liver", 52),
+        ("37372002", "Upper gastrointestinal bleeding", 58),
+        ("40468003", "Viral hepatitis, type A", 24),
+    ),
+    "Haematology": (
+        ("91861009", "Acute myeloid leukemia", 34),
+        ("306058006", "Aplastic anemia", 22),
+        ("65959000", "Beta thalassemia", 12),
+    ),
+    "Endocrinology, Metabolism & Diabetes": (
+        ("420422005", "Diabetic ketoacidosis", 23),
+        ("90739004", "Thyrotoxicosis", 38),
+        ("371087003", "Diabetic foot ulcer", 61),
+    ),
+    "Psychiatry": (
+        ("58214004", "Schizophrenia", 29),
+        ("13746004", "Bipolar disorder", 34),
+        ("370143000", "Major depressive disorder", 41),
+        ("191480000", "Alcohol withdrawal", 45),
+    ),
+    "Urology": (
+        ("17329003", "Ureteric colic", 39),
+        ("266569009", "Benign prostatic hyperplasia", 68),
+        ("95570007", "Kidney stone", 44),
+    ),
+    "Dermatology & Venereology": (
+        ("49420001", "Pemphigus vulgaris", 52),
+        ("73442001", "Stevens-Johnson syndrome", 31),
+        ("9014002", "Psoriasis", 46),
+    ),
+    "Otorhinolaryngology": (
+        ("15033003", "Peritonsillar abscess", 24),
+        ("21186006", "Chronic otitis media", 19),
+    ),
+    "Cardiac Anaesthesia & Critical Care": (
+        ("53741008", "Coronary arteriosclerosis", 58),
+        ("86466006", "Rheumatic mitral stenosis", 32),
+        ("60573004", "Aortic valve stenosis", 64),
+    ),
+    "Neuroanaesthesiology & Neurocritical Care": (
+        ("21454007", "Subarachnoid hemorrhage", 49),
+        ("274100004", "Cerebral hemorrhage", 57),
+        ("82271004", "Injury of head", 33),
+    ),
+    "Ophthalmology": (
+        ("193570009", "Cataract", 66),
+        ("42059000", "Retinal detachment", 47),
+        ("23986001", "Glaucoma", 59),
+        ("91514001", "Corneal ulcer", 38),
+    ),
+    "Surgical Oncology": (
+        ("363402007", "Malignant tumor of esophagus", 58),
+        ("363406005", "Malignant tumor of colon", 55),
+        ("363353009", "Malignant tumor of gallbladder", 52),
+        ("254837009", "Malignant neoplasm of breast", 47),
+    ),
+    "Onco-Anaesthesia & Palliative Medicine": (
+        ("409089005", "Febrile neutropenia", 44),
+        ("76571007", "Septic shock", 57),
+    ),
+    "Paediatric Surgery": (
+        ("85189001", "Acute appendicitis", 9),
+        ("49723003", "Intussusception of intestine", 1),
+        ("416010008", "Hypospadias", 3),
+        ("396232000", "Inguinal hernia", 4),
+    ),
+    # JPN Apex Trauma Centre
+    "Trauma Surgery & Critical Care": (
+        ("262519004", "Multiple injuries", 27),
+        ("23589004", "Injury of spleen", 31),
+        ("39400004", "Injury of liver", 36),
+        ("42458003", "Traumatic hemothorax", 42),
+        ("90070003", "Traumatic pneumothorax", 25),
+    ),
+    "Neurosurgery (Trauma)": (
+        ("82271004", "Injury of head", 29),
+        ("262949005", "Traumatic intracranial extradural haematoma", 34),
+        ("35486000", "Subdural hemorrhage", 63),
+        ("90584004", "Spinal cord injury", 38),
+    ),
+    "Orthopaedics (Trauma)": (
+        ("71620000", "Fracture of femur", 31),
+        ("31978002", "Fracture of tibia", 26),
+        ("77493009", "Fracture of pelvis", 44),
+        ("5913000", "Fracture of neck of femur", 72),
+        ("12676007", "Fracture of radius", 35),
+    ),
+    "Burns & Plastic Surgery": (
+        ("10132008", "Burns of multiple sites", 28),
+        ("405571006", "Electrical burn", 32),
+        ("423858006", "Scald of skin", 6),
+        ("125666000", "Burn", 41),
+    ),
+    # National Cancer Institute, Jhajjar
+    "Medical Oncology (NCI)": (
+        ("254837009", "Malignant neoplasm of breast", 51),
+        ("363358000", "Malignant tumor of lung", 62),
+        ("118601006", "Non-Hodgkin's lymphoma", 47),
+        ("92818009", "Chronic myeloid leukaemia", 39),
+    ),
+    "Surgical Oncology (NCI)": (
+        ("363386008", "Malignant tumor of buccal mucosa", 49),
+        ("363349007", "Malignant tumor of stomach", 58),
+        ("363406005", "Malignant tumor of colon", 54),
+        ("363354003", "Malignant tumour of cervix", 48),
+    ),
+    "Onco-Anaesthesia & Palliative Medicine (NCI)": (
+        ("409089005", "Febrile neutropenia", 46),
+        ("63363004", "Superior vena cava syndrome", 61),
+        ("363358000", "Malignant tumor of lung", 66),
+    ),
+    "Emergency Medicine (NCI)": (
+        ("409089005", "Febrile neutropenia", 53),
+        ("277605001", "Tumor lysis syndrome", 41),
+        ("63363004", "Superior vena cava syndrome", 58),
+    ),
+}
+
+
+# Ballabgarh's wards share AIIMS' obstetric and neonatal case mix.
+FILLER_CASES["Obstetrics (Ballabgarh)"] = FILLER_CASES["Obstetrics & Gynaecology"]
+FILLER_CASES["Paediatrics & Neonatal Unit (Ballabgarh)"] = FILLER_CASES[
+    "Division of Neonatology"
+]
+
+# Triage areas take cases that match their colour rather than their department's.
+AREA_CASES = {
+    "Red Zone": (
+        ("76571007", "Septic shock", 63),
+        ("420422005", "Diabetic ketoacidosis", 34),
+        ("401314000", "Non-ST elevation myocardial infarction", 58),
+        ("422504002", "Ischemic stroke", 71),
+    ),
+    "Yellow Zone": (
+        ("38362002", "Dengue", 27),
+        ("385093006", "Community acquired pneumonia", 61),
+        ("36689008", "Acute pyelonephritis", 39),
+        ("281239006", "Acute asthma", 33),
+        ("42343007", "Congestive heart failure", 66),
+    ),
+    "Green Zone": (
+        ("284549007", "Laceration of hand", 28),
+        ("25374005", "Gastroenteritis", 24),
+        ("44465007", "Sprain of ankle", 31),
+        ("449711005", "Cellulitis of lower leg", 45),
+    ),
+    "Trauma Resuscitation Bay": (
+        ("262519004", "Multiple injuries", 24),
+        ("82271004", "Injury of head", 31),
+        ("42458003", "Traumatic hemothorax", 38),
+    ),
+    "Trauma Yellow Area": (
+        ("71620000", "Fracture of femur", 29),
+        ("33737001", "Fracture of rib", 46),
+        ("12676007", "Fracture of radius", 34),
+        ("77493009", "Fracture of pelvis", 52),
+    ),
+    "Green ED": (
+        ("284549007", "Laceration of hand", 26),
+        ("44465007", "Sprain of ankle", 22),
+        ("274164006", "Minor head injury", 19),
+    ),
 }
 
 
@@ -2072,15 +2351,21 @@ def load(api):
     seed.location_tree()
     seed.staff()
     seed.identifiers()
+    seed.encounter_tags()
     seed.questionnaire_forms()
     seed.clinical_workspaces()
     seed.pharmacy()
+    # After the stocked formulary, so its names are skipped rather than duplicated.
+    made = medicines.load(seed.api, seed.facilities["main"].id)
+    log(f"{made} AIIMS rate-contract formulary products")
     seed.services_and_tests()
     seed.clinics()
     seed.detailed_patients()
     seed.flush_observations()
     seed.fill_wards()
     seed.flush_observations()
+    # Forms read the charted vitals, so they come after the observations exist.
+    log(f"{form_responses.fill(now)} filled-in forms on the detailed charts")
     log(
         f"AIIMS demo loaded for {now:%A %d %B %Y}. Sign in as aiims-casualty, "
         f"aiims-medicine or any persona in care/fixtures/aiims/people.py with "
