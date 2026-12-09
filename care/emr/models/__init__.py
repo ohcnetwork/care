@@ -39,3 +39,5 @@ from .immunisation import *  # noqa F403
 from .workspace import *  # noqa F403
 from .referral import *  # noqa F403
 from .detected_issue import *  # noqa F403
+from .report.template import *  # noqa F403
+from .report.report_upload import *  # noqa F403
