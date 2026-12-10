@@ -12,6 +12,7 @@ class DetectedIssue(EMRBaseModel):
     patient = models.ForeignKey(
         "emr.Patient", on_delete=models.PROTECT, null=False, blank=False
     )
+    note = models.TextField(null=True, blank=True)
 
 
 class DetectedIssueMitigation(EMRBaseModel):

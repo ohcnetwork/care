@@ -92,6 +92,7 @@ class DetectedIssueBaseSpec(EMRResource):
     status: DetectedIssueStatusOptions
     category: DetectedIssueCategoryOptions
     severity: DetectedIssueSeverityOptions
+    note: str | None = None
 
 
 class DetectedIssueCreateSpec(DetectedIssueBaseSpec):
@@ -110,6 +111,7 @@ class DetectedIssueUpdateSpec(EMRResource):
     status: DetectedIssueStatusOptions | MISSING = MISSING
     category: DetectedIssueCategoryOptions | MISSING = MISSING
     severity: DetectedIssueSeverityOptions | MISSING = MISSING
+    note: str | MISSING = MISSING
 
 
 class DetectedIssueListSpec(DetectedIssueBaseSpec):
