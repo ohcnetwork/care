@@ -1,6 +1,6 @@
 from django_filters import rest_framework as filters
 from drf_spectacular.utils import extend_schema
-from pydantic import UUID4, BaseModel
+from pydantic import UUID4, BaseModel, RootModel
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
@@ -19,6 +19,7 @@ from care.emr.models.observation import Observation
 from care.emr.models.observation_definition import ObservationDefinition
 from care.emr.models.patient import Patient
 from care.emr.models.service_request import ServiceRequest
+from care.emr.resources.common.coding import Coding
 from care.emr.resources.diagnostic_report.spec import (
     DiagnosticReportCreateSpec,
     DiagnosticReportListSpec,
@@ -46,6 +47,10 @@ class UpsertObservationRequest(BaseModel):
 
 class BatchUpdateObservationRequest(BaseModel):
     observations: list[UpsertObservationRequest]
+
+
+class UniqueDiagnosticReportCodesResponse(RootModel[list[Coding]]):
+    pass
 
 
 class DiagnosticReportFilters(filters.FilterSet):
@@ -117,7 +122,10 @@ class DiagnosticReportViewSet(
 
     def get_queryset(self):
         queryset = super().get_queryset().filter(patient=self.get_patient_obj())
-        if self.action != "list" or self.request.user.is_superuser:
+        if (
+            self.action not in {"list", "get_unique_reports"}
+            or self.request.user.is_superuser
+        ):
             return queryset
         if service_request := self.request.GET.get("service_request"):
             service_request_obj = get_object_or_404(
@@ -134,6 +142,21 @@ class DiagnosticReportViewSet(
         else:
             self.authorize_read_encounter()
         return queryset
+
+    @extend_schema(responses={200: UniqueDiagnosticReportCodesResponse}, filters=True)
+    @action(
+        detail=False, methods=["GET"], filter_backends=[filters.DjangoFilterBackend]
+    )
+    def get_unique_reports(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        coding_fields = ("code__system", "code__code")
+        codes = (
+            queryset.filter(code__code__isnull=False)
+            .order_by(*coding_fields, "-pk")
+            .distinct(*coding_fields)
+            .values_list("code", flat=True)
+        )
+        return Response(list(codes))
 
     @extend_schema(
         request=BatchUpdateObservationRequest,
