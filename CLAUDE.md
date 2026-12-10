@@ -108,7 +108,6 @@ plug_config.py, plugs/ # Plugin system
 ### Settings
 
 - `config.settings.local`: CORS open, console email/SMS, rate limits disabled, `django_extensions`. `DEBUG` comes from `DJANGO_DEBUG` and is **not** forced on.
-- `config.settings.test`: used automatically by `manage.py test`.
 - `config.settings.deployment`: the base for deployed environments. `production` (the wsgi/celery default, JWT-only auth) and `staging` extend it.
 
 ### API conventions
