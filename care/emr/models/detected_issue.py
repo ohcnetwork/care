@@ -12,6 +12,23 @@ class DetectedIssue(EMRBaseModel):
     patient = models.ForeignKey(
         "emr.Patient", on_delete=models.PROTECT, null=False, blank=False
     )
+    cdss_rule = models.ForeignKey(
+        "emr.CDSSRule",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="detected_issues",
+    )
+
+    class Meta:
+        constraints = [
+            # A retried event must not recreate an issue deleted by a clinician.
+            models.UniqueConstraint(
+                fields=["encounter", "cdss_rule"],
+                condition=models.Q(cdss_rule__isnull=False),
+                name="unique_detected_issue_encounter_cdss_rule",
+            )
+        ]
 
 
 class DetectedIssueMitigation(EMRBaseModel):

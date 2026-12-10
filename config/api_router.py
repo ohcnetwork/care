@@ -11,6 +11,7 @@ from care.emr.api.viewsets.action import ActionConfigurationViewSet
 from care.emr.api.viewsets.activity_definition import ActivityDefinitionViewSet
 from care.emr.api.viewsets.allergy_intolerance import AllergyIntoleranceViewSet
 from care.emr.api.viewsets.batch_request import BatchRequestView
+from care.emr.api.viewsets.cdss_rule import CDSSRuleViewSet
 from care.emr.api.viewsets.charge_item import ChargeItemViewSet
 from care.emr.api.viewsets.charge_item_definition import ChargeItemDefinitionViewSet
 from care.emr.api.viewsets.condition import DiagnosisViewSet, SymptomViewSet
@@ -166,6 +167,8 @@ router.register("batch_requests", BatchRequestView, basename="batch-requests")
 router.register("valueset", ValueSetViewSet, basename="value-set")
 
 router.register("questionnaire", QuestionnaireViewSet, basename="questionnaire")
+
+router.register("cdss_rule", CDSSRuleViewSet, basename="cdss-rule")
 
 router.register("workspace", WorkspaceViewSet, basename="workspace")
 

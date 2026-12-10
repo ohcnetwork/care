@@ -3,6 +3,7 @@ from celery.schedules import crontab
 from django.conf import settings
 
 from care.emr.tagging.base import autohandle_expired_tasks
+from care.emr.tasks.cdss import evaluate_cdss_event, refresh_cdss_rule_index
 from care.emr.tasks.cleanup_expired_otps import cleanup_expired_otps
 from care.emr.tasks.cleanup_expired_token_slots import cleanup_expired_token_slots
 from care.emr.tasks.cleanup_incomplete_file_uploads import (
@@ -12,6 +13,12 @@ from care.emr.tasks.cleanup_incomplete_file_uploads import (
 
 @current_app.on_after_finalize.connect
 def setup_periodic_tasks(sender: Celery, **kwargs):
+    sender.add_periodic_task(
+        crontab(minute="*/5"),
+        refresh_cdss_rule_index.s(),
+        name="refresh_cdss_rule_index",
+    )
+
     sender.add_periodic_task(
         crontab(hour="0", minute="0"),
         cleanup_expired_token_slots.s(),

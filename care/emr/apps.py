@@ -8,6 +8,7 @@ class EMRConfig(AppConfig):
 
     def ready(self):
         import care.action_evaluator
+        import care.emr.cdss.events
         import care.emr.extensions
         import care.emr.metrics
         import care.emr.reports.context_builder

@@ -10,6 +10,7 @@ from django.conf import settings
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from care.emr.cdss.events import queue_observation_events
 from care.emr.models.encounter import Encounter
 from care.emr.models.facility_resource import (
     FacilityResourceObservation,
@@ -766,6 +767,7 @@ def handle_response(questionnaire_obj: Questionnaire, results, user):
             bulk.append(temp)
 
         Observation.objects.bulk_create(bulk)
+        queue_observation_events(bulk)
 
     return questionnaire_response
 

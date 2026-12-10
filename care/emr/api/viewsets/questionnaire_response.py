@@ -1,14 +1,15 @@
+import json
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 from django_filters import rest_framework as filters
 from rest_framework.exceptions import PermissionDenied
 
 from care.emr.api.viewsets.base import EMRModelReadOnlyViewSet, EMRUpdateMixin
+from care.emr.cdss.events import queue_observation_changes
 from care.emr.models import Encounter, Patient
-from care.emr.models.observation import Observation
 from care.emr.models.organization import Organization
 from care.emr.models.questionnaire import Questionnaire, QuestionnaireResponse
 from care.emr.resources.observation.spec import ObservationStatus
@@ -20,6 +21,28 @@ from care.emr.resources.questionnaire_response.spec import (
 from care.security.authorization import AuthorizationController
 from care.utils.shortcuts import get_object_or_404
 from care.utils.time_util import care_now
+
+
+def _mark_observations_entered_in_error(response_id):
+    # Keep the soft-delete filter used by Observation.objects and return the
+    # affected codes in the same write so bulk invalidation needs no CDSS read.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE emr_observation
+            SET status = %s
+            WHERE questionnaire_response_id = %s AND NOT deleted
+            RETURNING encounter_id, main_code::text, is_group, value_type
+            """,
+            [ObservationStatus.entered_in_error.value, response_id],
+        )
+        queue_observation_changes(
+            (
+                (encounter_id, json.loads(main_code), is_group, value_type)
+                for encounter_id, main_code, is_group, value_type in cursor
+            ),
+            using=connection.alias,
+        )
 
 
 class QuestionnaireFilter(filters.UUIDFilter):
@@ -104,9 +127,7 @@ class QuestionnaireResponseViewSet(EMRModelReadOnlyViewSet, EMRUpdateMixin):
                 and instance.status
                 == QuestionnaireResponseStatusChoices.entered_in_error.value
             ):
-                Observation.objects.filter(questionnaire_response=instance).update(
-                    status=ObservationStatus.entered_in_error.value
-                )
+                _mark_observations_entered_in_error(instance.pk)
             super().perform_update(instance)
 
     def get_queryset(self):

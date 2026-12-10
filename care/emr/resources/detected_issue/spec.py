@@ -11,6 +11,7 @@ from care.emr.models.detected_issue import (
 )
 from care.emr.models.encounter import Encounter
 from care.emr.resources.base import EMRResource, model_from_cache
+from care.emr.resources.common.coding import Coding
 from care.emr.resources.detected_issue.constants import (
     DetectedIssueCategoryOptions,
     DetectedIssueMitigationStatusOptions,
@@ -116,6 +117,7 @@ class DetectedIssueListSpec(DetectedIssueBaseSpec):
     id: UUID4
     patient: UUID4
     encounter: UUID4
+    code: Coding | None = None
     created_date: datetime
     modified_date: datetime
     created_by: dict | None = None
@@ -126,6 +128,9 @@ class DetectedIssueListSpec(DetectedIssueBaseSpec):
         mapping["id"] = obj.external_id
         mapping["patient"] = obj.patient.external_id
         mapping["encounter"] = obj.encounter.external_id
+        mapping["code"] = (
+            Coding.model_validate(obj.code) if obj.cdss_rule_id and obj.code else None
+        )
         cls.serialize_audit_users(mapping, obj)
 
 
