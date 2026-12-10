@@ -1,6 +1,7 @@
 import datetime
 import uuid
 from secrets import choice
+from unittest.mock import patch
 
 from django.forms import model_to_dict
 from django.urls import reverse
@@ -14,6 +15,7 @@ from care.emr.resources.condition.spec import (
     VerificationStatusChoices,
 )
 from care.emr.resources.resource_request.spec import StatusChoices
+from care.emr.utils.valueset_coding_type import OTHER_CODE, OTHER_CODE_SYSTEM
 from care.security.permissions.encounter import EncounterPermissions
 from care.security.permissions.patient import PatientPermissions
 from care.utils.tests.base import CareAPITestBase
@@ -295,6 +297,52 @@ class TestDiagnosisViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["severity"], diagnosis_data_dict["severity"])
         self.assertEqual(response.json()["code"], diagnosis_data_dict["code"])
+
+    @patch(
+        "care.emr.utils.valueset_coding_type.validate_valueset",
+        side_effect=ValueError("Code does not exist in the valueset"),
+    )
+    def test_create_diagnosis_with_code_not_in_valueset(self, _validator):
+        """
+        A term the user could not find is saved under the "other" code, with
+        what they typed as the display; it needs that display.
+        """
+        permissions = [EncounterPermissions.can_write_encounter_clinical_data.name]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        encounter = self.create_encounter(
+            patient=self.patient,
+            facility=self.facility,
+            organization=self.organization,
+            status=None,
+        )
+
+        response = self.client.post(
+            self.base_url, self.generate_data_for_diagnosis(encounter), format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+        other_code = {
+            "system": OTHER_CODE_SYSTEM,
+            "code": OTHER_CODE,
+            "display": "Heaviness in chest on climbing stairs",
+        }
+        response = self.client.post(
+            self.base_url,
+            self.generate_data_for_diagnosis(encounter, code=other_code),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["code"], other_code)
+
+        response = self.client.post(
+            self.base_url,
+            self.generate_data_for_diagnosis(
+                encounter, code={**other_code, "display": " "}
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_create_symptom_with_onset_date_of_future(self):
         permissions = [EncounterPermissions.can_write_encounter_clinical_data.name]
