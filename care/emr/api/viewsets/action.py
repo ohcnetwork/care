@@ -1,3 +1,5 @@
+from django_filters import UUIDFilter
+from django_filters import rest_framework as filters
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
@@ -21,8 +23,15 @@ from care.emr.resources.action.spec import (
     ActionConfigurationUpdateSpec,
     ActionConfigurationWriteSpec,
 )
+from care.facility.models import Facility
+from care.security.authorization.base import AuthorizationController
+from care.utils.shortcuts import get_object_or_404
 
 local_cache = {"contexts": {}, "instructions": {}, "fields": {}}
+
+
+class ActionConfigurationFilters(filters.FilterSet):
+    facility = UUIDFilter(field_name="facility__external_id")
 
 
 class ActionConfigurationViewSet(
@@ -39,26 +48,36 @@ class ActionConfigurationViewSet(
     pydantic_update_model = ActionConfigurationUpdateSpec
     pydantic_read_model = ActionConfigurationReadSpec
     pydantic_retrieve_model = ActionConfigurationRetrieveSpec
+    filterset_class = ActionConfigurationFilters
+    filter_backends = [filters.DjangoFilterBackend]
 
     def authorize_create(self, instance):
         if instance.facility:
-            # Authorize with facility
-            raise PermissionDenied(
-                "You are not authorized to create an action configuration with a facility"
-            )
-        if not self.request.user.is_superuser:
+            facility = get_object_or_404(Facility, external_id=instance.facility)
+            if not AuthorizationController.call(
+                "can_write_facility_action_configuration",
+                self.request.user,
+                facility,
+            ):
+                raise PermissionDenied(
+                    "You are not authorized to create an action configuration with a facility"
+                )
+        if not instance.facility and not self.request.user.is_superuser:
             raise PermissionDenied(
                 "You are not authorized to create an action configuration without a facility"
             )
         return super().authorize_create(instance)
 
     def authorize_update(self, request_obj, model_instance):
-        if model_instance.facility:
-            # Authorize with facility
+        if model_instance.facility and not AuthorizationController.call(
+            "can_write_facility_action_configuration",
+            self.request.user,
+            model_instance.facility,
+        ):
             raise PermissionDenied(
                 "You are not authorized to update an action configuration with a facility"
             )
-        if not self.request.user.is_superuser:
+        if not model_instance.facility and not self.request.user.is_superuser:
             raise PermissionDenied(
                 "You are not authorized to update an action configuration without a facility"
             )
