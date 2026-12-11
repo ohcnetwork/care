@@ -35,12 +35,11 @@ Dependencies
 
 Django-Specific Guidelines
 
-- Use Django templates for rendering HTML and DRF serializers for JSON responses.
+- Use Django templates for HTML; serialize EMR mixin responses with Pydantic specs and serializer-based endpoint responses with DRF serializers.
 - Keep business logic in models and forms; keep views light and focused on request handling.
 - Use Django's URL dispatcher (urls.py) to define clear and RESTful URL patterns.
 - Apply Django's security best practices (e.g., CSRF protection, SQL injection protection, XSS prevention).
 - Use Django’s built-in tools for testing (unittest) to ensure code quality and reliability.
-- Leverage Django’s caching framework to optimize performance for frequently accessed data.
 
 Performance Optimization
 
