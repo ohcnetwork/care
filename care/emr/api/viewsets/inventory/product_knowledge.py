@@ -9,6 +9,7 @@ from care.emr.api.viewsets.base import (
     EMRCreateMixin,
     EMRListMixin,
     EMRRetrieveMixin,
+    EMRTagMixin,
     EMRUpdateMixin,
     EMRUpsertMixin,
 )
@@ -22,6 +23,8 @@ from care.emr.resources.inventory.product_knowledge.spec import (
     ProductKnowledgeUpdateSpec,
     ProductKnowledgeWriteSpec,
 )
+from care.emr.resources.tag.config_spec import TagResource
+from care.emr.tagging.filters import SingleFacilityTagFilter
 from care.facility.models.facility import Facility
 from care.security.authorization.base import AuthorizationController
 from care.utils.filters.dummy_filter import (
@@ -64,6 +67,7 @@ class ProductKnowledgeViewSet(
     EMRCreateMixin,
     EMRRetrieveMixin,
     EMRUpdateMixin,
+    EMRTagMixin,
     EMRListMixin,
     EMRBaseViewSet,
     EMRUpsertMixin,
@@ -75,9 +79,15 @@ class ProductKnowledgeViewSet(
     pydantic_update_model = ProductKnowledgeUpdateSpec
     pydantic_read_model = ProductKnowledgeReadSpec
     filterset_class = ProductKnowledgeFilters
-    filter_backends = [filters.DjangoFilterBackend, OrderingFilter, FavoritesFilter]
+    filter_backends = [
+        filters.DjangoFilterBackend,
+        OrderingFilter,
+        FavoritesFilter,
+        SingleFacilityTagFilter,
+    ]
     ordering_fields = ["created_date", "modified_date"]
     FAVORITE_RESOURCE = FavoriteResourceChoices.product_knowledge.value
+    resource_type = TagResource.product_knowledge
 
     def recalculate_slug(self, instance):
         if instance.facility:

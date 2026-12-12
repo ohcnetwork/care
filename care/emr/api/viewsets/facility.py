@@ -1,6 +1,6 @@
 from django.db.models import Q
 from django.utils.decorators import method_decorator
-from django_filters import CharFilter, FilterSet, NumberFilter
+from django_filters import BooleanFilter, CharFilter, FilterSet, NumberFilter
 from django_filters import rest_framework as filters
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
@@ -200,6 +200,7 @@ class FacilitySchedulableUsersViewSet(EMRModelReadOnlyViewSet):
 
 class FacilityUserFilter(FilterSet):
     username = CharFilter(field_name="username", lookup_expr="icontains")
+    is_service_account = BooleanFilter(field_name="is_service_account")
 
 
 class FacilityUsersViewSet(EMRModelReadOnlyViewSet):
