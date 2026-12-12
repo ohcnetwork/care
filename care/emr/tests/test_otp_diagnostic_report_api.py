@@ -8,6 +8,7 @@ from django.urls import reverse
 from model_bakery import baker
 
 from care.emr.models.diagnostic_report import DiagnosticReport
+from care.emr.models.observation import Observation
 from care.emr.resources.activity_definition.spec import (
     ActivityDefinitionCategoryOptions,
 )
@@ -32,6 +33,8 @@ from config.patient_otp_token import PatientToken
     OTP_QUERYSET_ENABLED=True,
 )
 class OTPDiagnosticReportAPITestCase(CareAPITestBase):
+    unrestricted_filters = (None, "", "  ", "[]")
+
     def setUp(self):
         NameIdentifierConfig.CACHED_CONFIG = {}
         PhoneNumberIdentifierConfig.CACHED_CONFIG = {}
@@ -39,7 +42,9 @@ class OTPDiagnosticReportAPITestCase(CareAPITestBase):
         env_patcher = mock.patch.dict(os.environ)
         env_patcher.start()
         self.ENV_KEY = "OTP_DIAGNOSTIC_REPORT_FILTERS"
+        self.observation_env_key = "OTP_OBSERVATION_FILTERS"
         os.environ.pop(self.ENV_KEY, None)
+        os.environ.pop(self.observation_env_key, None)
         self.addCleanup(env_patcher.stop)
         self.patient = self.create_patient(
             name="Test Patient",
@@ -74,11 +79,7 @@ class OTPDiagnosticReportAPITestCase(CareAPITestBase):
         self.config = [
             {
                 "name": "status",
-                "properties": {
-                    "lookup_expr": "exact",
-                    "field_name": "status",
-                    "value": DiagnosticReportStatusChoices.final.value,
-                },
+                "properties": {"value": DiagnosticReportStatusChoices.final.value},
             }
         ]
 
@@ -105,18 +106,25 @@ class OTPDiagnosticReportAPITestCase(CareAPITestBase):
         data.update(**kwargs)
         return baker.make(DiagnosticReport, **data)
 
-    def set_default_filters(self, config):
+    def set_visibility_filters(self, config):
         return mock.patch.dict(os.environ, {self.ENV_KEY: json.dumps(config)})
 
-    # List Diagnostic Reports related to the OTP Patient
-    def test_list_diagnostic_reports_with_default_filters(self):
+    def assert_report_unavailable(self, report):
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["results"], [])
+        self.assertEqual(
+            self.client.get(self.get_detail_url(report.external_id)).status_code, 404
+        )
+
+    def test_list_diagnostic_reports_applies_visibility_filters(self):
         diagnostic_report1 = self.create_diagnostic_report(
             status=DiagnosticReportStatusChoices.final.value
         )
         self.create_diagnostic_report(
             status=DiagnosticReportStatusChoices.preliminary.value
         )
-        with self.set_default_filters(self.config):
+        with self.set_visibility_filters(self.config):
             response = self.client.get(self.url, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["results"]), 1)
@@ -125,60 +133,42 @@ class OTPDiagnosticReportAPITestCase(CareAPITestBase):
         )
 
     @override_settings(OTP_QUERYSET_ENABLED=False)
-    def test_list_diagnostic_reports_otp_query_disabled(self):
-        self.create_diagnostic_report(status=DiagnosticReportStatusChoices.final.value)
-        self.create_diagnostic_report(
-            status=DiagnosticReportStatusChoices.preliminary.value
-        )
-        response = self.client.get(self.url, format="json")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 0)
+    def test_diagnostic_reports_are_unavailable_when_otp_reads_are_disabled(self):
+        report = self.create_diagnostic_report()
+        with self.set_visibility_filters(self.config):
+            self.assert_report_unavailable(report)
 
-    def test_list_diagnostic_reports_without_default_filters(self):
-        self.create_diagnostic_report(status=DiagnosticReportStatusChoices.final.value)
-        self.create_diagnostic_report(
-            status=DiagnosticReportStatusChoices.preliminary.value
-        )
-        response = self.client.get(self.url, format="json")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 0)
+    def test_diagnostic_reports_are_unavailable_with_invalid_visibility_filters(self):
+        report = self.create_diagnostic_report()
+        invalid_filter = {
+            "name": "invalid_filter",
+            "properties": {"value": "some_value"},
+        }
+        for config in (
+            "invalid JSON",
+            "{}",
+            json.dumps([*self.config, invalid_filter]),
+        ):
+            with (
+                self.subTest(config=config),
+                mock.patch.dict(os.environ, {self.ENV_KEY: config}),
+            ):
+                self.assert_report_unavailable(report)
 
-    def test_list_diagnostic_reports_with_invalid_default_filters(self):
-        self.create_diagnostic_report(status=DiagnosticReportStatusChoices.final.value)
+    def test_client_status_filter_only_narrows_diagnostic_report_visibility(self):
+        final_report = self.create_diagnostic_report()
         self.create_diagnostic_report(
             status=DiagnosticReportStatusChoices.preliminary.value
         )
-        invalid_config = [
-            {
-                "name": "invalid_filter",
-                "properties": {
-                    "lookup_expr": "exact",
-                    "field_name": "invalid_field",
-                    "value": "some_value",
-                },
-            }
-        ]
-        with self.set_default_filters(invalid_config):
-            response = self.client.get(self.url, format="json")
-        self.assertEqual(response.status_code, 400)
+        with self.set_visibility_filters(self.config):
+            filtered = self.client.get(self.url, {"status": "preliminary"})
+            unfiltered = self.client.get(self.url, {"status": ""})
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(filtered.data["results"], [])
+        self.assertEqual(unfiltered.status_code, 200)
         self.assertEqual(
-            response.data["errors"][0]["msg"]["invalid_filter"], "Invalid filter"
-        )
-
-    def test_list_diagnostic_reports_with_override_default_filter(self):
-        self.create_diagnostic_report(status=DiagnosticReportStatusChoices.final.value)
-        diagnostic_report2 = self.create_diagnostic_report(
-            status=DiagnosticReportStatusChoices.preliminary.value
-        )
-        with self.set_default_filters(self.config):
-            response = self.client.get(
-                f"{self.url}?status={DiagnosticReportStatusChoices.preliminary.value}",
-                format="json",
-            )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 1)
-        self.assertEqual(
-            response.data["results"][0]["id"], str(diagnostic_report2.external_id)
+            [report["id"] for report in unfiltered.data["results"]],
+            [str(final_report.external_id)],
         )
 
     def test_list_diagnostic_reports_of_a_family_member(self):
@@ -204,7 +194,7 @@ class OTPDiagnosticReportAPITestCase(CareAPITestBase):
             status=DiagnosticReportStatusChoices.final.value,
             encounter=family_member_encounter,
         )
-        with self.set_default_filters(self.config):
+        with self.set_visibility_filters(self.config):
             response = self.client.get(
                 self.url, {"patient": str(family_member.external_id)}, format="json"
             )
@@ -234,23 +224,103 @@ class OTPDiagnosticReportAPITestCase(CareAPITestBase):
             status=DiagnosticReportStatusChoices.final.value,
             encounter=another_encounter,
         )
-        with self.set_default_filters(self.config):
+        with self.set_visibility_filters(self.config):
             response = self.client.get(
                 self.url, {"patient": str(another_patient.external_id)}, format="json"
             )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["results"]), 0)
 
-    # Retrieve a specific Diagnostic Report related to the OTP Patient
-    def test_retrieve_diagnostic_report(self):
-        diagnostic_report = self.create_diagnostic_report(
+    def test_retrieve_diagnostic_report_applies_visibility_filters(self):
+        visible = self.create_diagnostic_report()
+        hidden = self.create_diagnostic_report(
             status=DiagnosticReportStatusChoices.preliminary.value
         )
-        response = self.client.get(
-            self.get_detail_url(diagnostic_report.external_id), format="json"
-        )
+        with self.set_visibility_filters(self.config):
+            response = self.client.get(self.get_detail_url(visible.external_id))
+            hidden_response = self.client.get(
+                self.get_detail_url(hidden.external_id), {"status": "preliminary"}
+            )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["id"], str(diagnostic_report.external_id))
+        self.assertEqual(response.data["id"], str(visible.external_id))
+        self.assertEqual(hidden_response.status_code, 404)
+
+    def test_detail_returns_only_shared_observations_and_patient_fields(self):
+        report = self.create_diagnostic_report(
+            note="Internal note",
+            conclusion="Results reviewed",
+            created_by=self.superuser,
+        )
+        observation_fields = {
+            "diagnostic_report": report,
+            "patient": self.patient,
+            "encounter": self.encounter,
+            "subject_type": "encounter",
+            "subject_id": self.encounter.external_id,
+            "value_type": "integer",
+            "value": {"value": "55"},
+            "note": "Internal observation note",
+            "data_entered_by": self.superuser,
+        }
+        visible = baker.make(
+            Observation,
+            status="final",
+            interpretation={"code": "H", "display": "High"},
+            **observation_fields,
+        )
+        in_error = baker.make(
+            Observation, status="entered_in_error", **observation_fields
+        )
+        observation_fields["diagnostic_report"] = self.create_diagnostic_report()
+        baker.make(Observation, status="final", **observation_fields)
+        observation_filters = [{"name": "status", "properties": {"value": "final"}}]
+
+        with self.set_visibility_filters(self.config):
+            detail_url = self.get_detail_url(report.external_id)
+            for config in self.unrestricted_filters:
+                env = {} if config is None else {self.observation_env_key: config}
+                with self.subTest(config=config), mock.patch.dict(os.environ, env):
+                    response = self.client.get(detail_url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertCountEqual(
+                        [item["id"] for item in response.data["observations"]],
+                        [str(visible.external_id), str(in_error.external_id)],
+                    )
+            with mock.patch.dict(
+                os.environ, {self.observation_env_key: "invalid JSON"}
+            ):
+                invalid_policy = self.client.get(detail_url)
+            with mock.patch.dict(
+                os.environ, {self.observation_env_key: json.dumps(observation_filters)}
+            ):
+                response = self.client.get(detail_url)
+
+        self.assertEqual(invalid_policy.status_code, 200)
+        self.assertEqual(invalid_policy.data["observations"], [])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["encounter_id"], str(self.encounter.external_id))
+        self.assertEqual(response.data["conclusion"], "Results reviewed")
+        self.assertTrue(
+            {
+                "service_request",
+                "encounter",
+                "patient",
+                "note",
+                "created_by",
+            }.isdisjoint(response.data)
+        )
+        self.assertEqual(
+            [observation["id"] for observation in response.data["observations"]],
+            [str(visible.external_id)],
+        )
+        observation = response.data["observations"][0]
+        self.assertEqual(observation["value"]["value"], "55")
+        self.assertEqual(
+            observation["interpretation"], {"code": "H", "display": "High"}
+        )
+        self.assertTrue(
+            {"note", "data_entered_by", "subject_id"}.isdisjoint(observation)
+        )
 
     def test_retrieve_diagnostic_report_of_a_family_member(self):
         """
@@ -270,12 +340,12 @@ class OTPDiagnosticReportAPITestCase(CareAPITestBase):
         )
         diagnostic_report = self.create_diagnostic_report(
             patient=family_member,
-            status=DiagnosticReportStatusChoices.preliminary.value,
             encounter=family_member_encounter,
         )
-        response = self.client.get(
-            self.get_detail_url(diagnostic_report.external_id), format="json"
-        )
+        with self.set_visibility_filters(self.config):
+            response = self.client.get(
+                self.get_detail_url(diagnostic_report.external_id)
+            )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], str(diagnostic_report.external_id))
 
@@ -296,28 +366,58 @@ class OTPDiagnosticReportAPITestCase(CareAPITestBase):
         )
         diagnostic_report = self.create_diagnostic_report(
             patient=another_patient,
-            status=DiagnosticReportStatusChoices.preliminary.value,
             encounter=another_encounter,
         )
-        response = self.client.get(
-            self.get_detail_url(diagnostic_report.external_id), format="json"
-        )
+        with self.set_visibility_filters(self.config):
+            response = self.client.get(
+                self.get_detail_url(diagnostic_report.external_id)
+            )
         self.assertEqual(response.status_code, 404)
         self.assertEqual(
             response.data["errors"][0]["msg"],
             "No DiagnosticReport matches the given query.",
         )
 
-    @override_settings(OTP_QUERYSET_ENABLED=False)
-    def test_retrieve_diagnostic_report_without_queryset_disabled(self):
-        diagnostic_report = self.create_diagnostic_report(
-            status=DiagnosticReportStatusChoices.preliminary.value
+    def test_unrestricted_reports_still_require_active_patients_on_verified_phone(self):
+        def create_report(patient):
+            encounter = self.create_encounter(
+                patient, self.facility, self.facility_organization
+            )
+            return self.create_diagnostic_report(
+                patient=patient,
+                encounter=encounter,
+                service_request=self.create_service_request(
+                    patient, self.facility, encounter
+                ),
+                status=DiagnosticReportStatusChoices.preliminary.value,
+            )
+
+        own = self.create_diagnostic_report()
+        family = create_report(
+            self.create_patient(phone_number=self.patient.phone_number)
         )
-        response = self.client.get(
-            self.get_detail_url(diagnostic_report.external_id), format="json"
-        )
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(
-            response.data["errors"][0]["msg"],
-            "No DiagnosticReport matches the given query.",
-        )
+        other = create_report(self.create_patient(phone_number="0987654321"))
+        deleted_patient = self.create_patient(phone_number=self.patient.phone_number)
+        deleted = create_report(deleted_patient)
+        deleted_patient.delete()
+
+        for config in self.unrestricted_filters:
+            env = {} if config is None else {self.ENV_KEY: config}
+            with self.subTest(config=config), mock.patch.dict(os.environ, env):
+                response = self.client.get(self.url)
+                self.assertEqual(response.status_code, 200)
+                self.assertCountEqual(
+                    [item["id"] for item in response.data["results"]],
+                    [str(own.external_id), str(family.external_id)],
+                )
+                for report, expected in (
+                    (own, 200),
+                    (family, 200),
+                    (other, 404),
+                    (deleted, 404),
+                ):
+                    with self.subTest(report=report.external_id):
+                        detail = self.client.get(
+                            self.get_detail_url(report.external_id)
+                        )
+                        self.assertEqual(detail.status_code, expected)

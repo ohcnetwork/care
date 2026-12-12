@@ -2,14 +2,18 @@ from django_filters import rest_framework as filters
 
 from care.emr.api.otp_viewsets.base import (
     OTPBaseViewset,
+    OTPClinicalReadScopeMixin,
     OTPResourceType,
-    QuerysetEnablerMixin,
+    get_otp_read_queryset,
 )
 from care.emr.api.viewsets.base import EMRListMixin, EMRRetrieveMixin
-from care.emr.models.medication_request import MedicationRequestPrescription
-from care.emr.resources.medication.request_prescription.spec import (
-    MedicationRequestPrescriptionReadSpec,
-    MedicationRequestPrescriptionRetrieveMedicationsSpec,
+from care.emr.models.medication_request import (
+    MedicationRequest,
+    MedicationRequestPrescription,
+)
+from care.emr.resources.medication.request_prescription.otp import (
+    OTPMedicationPrescriptionReadSpec,
+    OTPMedicationPrescriptionRetrieveSpec,
 )
 from care.utils.filters.multiselect import MultiSelectFilter
 
@@ -23,21 +27,21 @@ class OTPMedicationRequestPrescriptionFilters(filters.FilterSet):
 
 
 class OTPMedicationRequestPrescriptionViewSet(
-    QuerysetEnablerMixin,
+    OTPClinicalReadScopeMixin,
     EMRRetrieveMixin,
     OTPBaseViewset,
     EMRListMixin,
 ):
     database_model = MedicationRequestPrescription
-    pydantic_read_model = MedicationRequestPrescriptionReadSpec
-    pydantic_retrieve_model = MedicationRequestPrescriptionRetrieveMedicationsSpec
+    pydantic_read_model = OTPMedicationPrescriptionReadSpec
+    pydantic_retrieve_model = OTPMedicationPrescriptionRetrieveSpec
     filterset_class = OTPMedicationRequestPrescriptionFilters
     filter_backends = [filters.DjangoFilterBackend]
     resource_type = OTPResourceType.medication_request_prescription
 
-    def get_queryset(self):
-        return (
-            super()
-            .get_queryset()
-            .filter(patient__phone_number=self.request.user.phone_number)
-        )
+    def get_serializer_retrieve_context(self):
+        return {
+            "medications": get_otp_read_queryset(
+                MedicationRequest.objects.all(), OTPResourceType.medication_request
+            )
+        }

@@ -2,14 +2,16 @@ from django_filters import rest_framework as filters
 
 from care.emr.api.otp_viewsets.base import (
     OTPBaseViewset,
+    OTPClinicalReadScopeMixin,
     OTPResourceType,
-    QuerysetEnablerMixin,
+    get_otp_read_queryset,
 )
 from care.emr.api.viewsets.base import EMRListMixin, EMRRetrieveMixin
 from care.emr.models.diagnostic_report import DiagnosticReport
-from care.emr.resources.diagnostic_report.spec import (
-    DiagnosticReportListSpec,
-    DiagnosticReportRetrieveSpec,
+from care.emr.models.observation import Observation
+from care.emr.resources.diagnostic_report.otp import (
+    OTPDiagnosticReportReadSpec,
+    OTPDiagnosticReportRetrieveSpec,
 )
 from care.utils.filters.multiselect import MultiSelectFilter
 
@@ -23,18 +25,18 @@ class OTPDiagnosticReportFilters(filters.FilterSet):
 
 
 class OTPDiagnosticReportViewSet(
-    QuerysetEnablerMixin, EMRRetrieveMixin, OTPBaseViewset, EMRListMixin
+    OTPClinicalReadScopeMixin, EMRRetrieveMixin, OTPBaseViewset, EMRListMixin
 ):
     database_model = DiagnosticReport
-    pydantic_read_model = DiagnosticReportListSpec
-    pydantic_retrieve_model = DiagnosticReportRetrieveSpec
+    pydantic_read_model = OTPDiagnosticReportReadSpec
+    pydantic_retrieve_model = OTPDiagnosticReportRetrieveSpec
     filterset_class = OTPDiagnosticReportFilters
     filter_backends = [filters.DjangoFilterBackend]
     resource_type = OTPResourceType.diagnostic_report
 
-    def get_queryset(self):
-        return (
-            super()
-            .get_queryset()
-            .filter(patient__phone_number=self.request.user.phone_number)
-        )
+    def get_serializer_retrieve_context(self):
+        return {
+            "observations": get_otp_read_queryset(
+                Observation.objects.all(), OTPResourceType.observation
+            )
+        }

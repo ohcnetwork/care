@@ -1,11 +1,18 @@
-import json
+import logging
 from enum import Enum
 from os import getenv
 
 from django.conf import settings
-from django.core.exceptions import FieldError
-from django_filters.constants import EMPTY_VALUES
-from rest_framework.exceptions import ValidationError
+from django.core.exceptions import FieldError, ValidationError
+from django.db.models import Q
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    model_validator,
+)
 
 from care.emr.api.viewsets.base import EMRBaseViewSet
 from config.patient_otp_authentication import (
@@ -13,10 +20,15 @@ from config.patient_otp_authentication import (
     OTPAuthenticatedPermission,
 )
 
+logger = logging.getLogger(__name__)
+RANGE_BOUND_COUNT = 2
+
 
 class OTPResourceType(str, Enum):
     diagnostic_report = "diagnostic_report"
+    medication_request = "medication_request"
     medication_request_prescription = "medication_request_prescription"
+    observation = "observation"
 
 
 class OTPBaseViewset(EMRBaseViewSet):
@@ -28,61 +40,70 @@ class OTPBaseViewset(EMRBaseViewSet):
     permission_classes = [OTPAuthenticatedPermission]
 
 
-class QuerysetEnablerMixin:
-    """
-    Mixin to enable queryset filtering based on the presence of a filterset_class attribute.
-    """
+class OTPReadFilterProperties(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
 
-    resource_type = OTPResourceType
+    lookup_expr: str = Field(default="exact", min_length=1)
+    value: JsonValue
 
-    def config_key(self):
-        return f"OTP_{self.resource_type.value.upper()}_FILTERS"
+    @model_validator(mode="after")
+    def validate_lookup_value(self):
+        if "__" in self.lookup_expr:
+            raise ValueError("Put field paths and transforms in name")
+        if self.lookup_expr == "in" and not isinstance(self.value, list):
+            raise ValueError("The in lookup requires a list")
+        if self.lookup_expr == "range" and (
+            not isinstance(self.value, list) or len(self.value) != RANGE_BOUND_COUNT
+        ):
+            raise ValueError("The range lookup requires a list of two values")
+        if self.lookup_expr == "isnull" and not isinstance(self.value, bool):
+            raise ValueError("The isnull lookup requires a boolean")
+        return self
 
-    def get_env_value(self, key):
-        config = getenv(key)
-        if not config:
-            return {}
-        try:
-            return json.loads(config)
-        except json.JSONDecodeError as e:
-            raise ValidationError(
-                {key: "Invalid JSON in default filter configuration."}
-            ) from e
 
-    def get_read_filters(self):
-        return self.get_env_value(self.config_key())
+class OTPReadFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
 
-    def apply_default_filters(self, queryset):
-        read_filters = self.get_read_filters()
-        if not read_filters:
-            return queryset.none()
-        query_params = self.request.query_params
-        allowed_filters = set(getattr(self.filterset_class, "base_filters", {}))
-        for filter_config in read_filters:
-            filter_name = filter_config.get("name")
-            properties = filter_config.get("properties", {})
-            if not filter_name or filter_name in query_params:
-                continue
-            if filter_name not in allowed_filters:
-                raise ValidationError({filter_name: "Invalid filter"})
-            value = properties.get("value")
-            if value in EMPTY_VALUES:
-                continue
+    name: str = Field(min_length=1)
+    properties: OTPReadFilterProperties
 
-            field_name = properties.get("field_name", filter_name)
-            lookup_expr = properties.get("lookup_expr", "exact")
-            try:
-                queryset = queryset.filter(**{f"{field_name}__{lookup_expr}": value})
-            except FieldError as e:
-                raise ValidationError(
-                    {filter_name: "Invalid default filter configuration"}
-                ) from e
-        return queryset
 
+otp_read_filter_list = TypeAdapter(list[OTPReadFilter])
+
+
+def get_otp_read_queryset(queryset, resource_type: OTPResourceType):
+    """Apply optional deployment filters in addition to the mandatory patient scope."""
+    if not settings.OTP_QUERYSET_ENABLED:
+        return queryset.none()
+
+    config_key = f"OTP_{resource_type.value.upper()}_FILTERS"
+    config = getenv(config_key, "").strip()
+
+    try:
+        rules = otp_read_filter_list.validate_json(config) if config else []
+        if not rules:
+            return queryset
+
+        predicate = Q()
+        for rule in rules:
+            properties = rule.properties
+            lookup = f"{rule.name}__{properties.lookup_expr}"
+            predicate &= Q(**{lookup: properties.value})
+        return queryset.filter(predicate).distinct()
+    except (FieldError, ValidationError, ValueError, TypeError, OverflowError):
+        logger.error("Invalid OTP read filters in %s", config_key)
+        return queryset.none()
+
+
+class OTPClinicalReadScopeMixin:
     def get_queryset(self):
-        if not settings.OTP_QUERYSET_ENABLED:
-            return self.database_model.objects.none()
-        queryset = super().get_queryset()
-        if self.action == "list":
-            return self.apply_default_filters(queryset)
-        return queryset
+        queryset = (
+            super()
+            .get_queryset()
+            .filter(
+                patient__phone_number=self.request.user.phone_number,
+                patient__deleted=False,
+            )
+            .select_related("encounter")
+        )
+        return get_otp_read_queryset(queryset, self.resource_type)

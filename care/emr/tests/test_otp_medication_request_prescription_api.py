@@ -7,7 +7,10 @@ from django.test import override_settings
 from django.urls import reverse
 from model_bakery import baker
 
-from care.emr.models.medication_request import MedicationRequestPrescription
+from care.emr.models.medication_request import (
+    MedicationRequest,
+    MedicationRequestPrescription,
+)
 from care.emr.resources.medication.request_prescription.spec import (
     MedicationRequestPrescriptionStatus,
 )
@@ -34,7 +37,9 @@ class OTPMedicationRequestPrescriptionAPITestCase(CareAPITestBase):
         env_patcher = mock.patch.dict(os.environ)
         env_patcher.start()
         self.ENV_KEY = "OTP_MEDICATION_REQUEST_PRESCRIPTION_FILTERS"
+        self.medication_request_env_key = "OTP_MEDICATION_REQUEST_FILTERS"
         os.environ.pop(self.ENV_KEY, None)
+        os.environ.pop(self.medication_request_env_key, None)
         self.addCleanup(env_patcher.stop)
         self.patient = self.create_patient(
             name="Test Patient",
@@ -58,33 +63,8 @@ class OTPMedicationRequestPrescriptionAPITestCase(CareAPITestBase):
         self.url = reverse("otp-medication-prescription-list")
         self.config = [
             {
-                "name": "facility",
-                "properties": {
-                    "lookup_expr": "exact",
-                    "field_name": "encounter__facility__external_id",
-                },
-            },
-            {
-                "name": "patient",
-                "properties": {
-                    "lookup_expr": "exact",
-                    "field_name": "patient__external_id",
-                },
-            },
-            {
-                "name": "encounter",
-                "properties": {
-                    "lookup_expr": "exact",
-                    "field_name": "encounter__external_id",
-                },
-            },
-            {
                 "name": "status",
-                "properties": {
-                    "lookup_expr": "exact",
-                    "field_name": "status",
-                    "value": "active",
-                },
+                "properties": {"value": "active"},
             },
         ]
 
@@ -109,111 +89,131 @@ class OTPMedicationRequestPrescriptionAPITestCase(CareAPITestBase):
         data.update(kwargs)
         return baker.make(MedicationRequestPrescription, **data)
 
-    def set_default_filters(self, config):
+    def set_visibility_filters(self, config):
         return mock.patch.dict(os.environ, {self.ENV_KEY: json.dumps(config)})
 
-    # List Medication Request Prescriptions related to the OTP Patient
-    def test_list_medication_request_prescriptions_with_default_filters(self):
-        """
-        Test that the list endpoint returns only the prescriptions that match the default filters
-        when no query parameters are provided."""
+    def assert_prescription_unavailable(self, prescription):
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["results"], [])
+        self.assertEqual(
+            self.client.get(self.get_detail_url(prescription.external_id)).status_code,
+            404,
+        )
+
+    def test_list_medication_request_prescriptions_applies_visibility_filters(self):
         prescription1 = self._create_prescription_obj(
             status=MedicationRequestPrescriptionStatus.active.value
         )
         self._create_prescription_obj(
             status=MedicationRequestPrescriptionStatus.completed.value
         )
-        with self.set_default_filters(self.config):
+        with self.set_visibility_filters(self.config):
             response = self.client.get(self.url, format="json")
         self.assertEqual(response.status_code, 200)
-        # Only the active prescription should be returned due to default filters
         self.assertEqual(len(response.data["results"]), 1)
         self.assertEqual(
             response.data["results"][0]["id"], str(prescription1.external_id)
         )
 
-    def test_list_medication_request_prescriptions_with_query_param_override(self):
-        """
-        Test that the list endpoint returns prescriptions based on query parameters, overriding default filters."""
+    def test_client_status_filter_only_narrows_prescription_visibility(self):
+        active = self._create_prescription_obj()
         self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.active.value
-        )
-        prescription2 = self._create_prescription_obj(
             status=MedicationRequestPrescriptionStatus.completed.value
         )
-        with self.set_default_filters(self.config):
-            response = self.client.get(
-                f"{self.url}?status={MedicationRequestPrescriptionStatus.completed.value}",
-                format="json",
-            )
-        self.assertEqual(response.status_code, 200)
-        # The completed prescription should be returned due to query param override
-        self.assertEqual(len(response.data["results"]), 1)
+        with self.set_visibility_filters(self.config):
+            filtered = self.client.get(self.url, {"status": "completed"})
+            unfiltered = self.client.get(self.url, {"status": ""})
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(filtered.data["results"], [])
+        self.assertEqual(unfiltered.status_code, 200)
         self.assertEqual(
-            response.data["results"][0]["id"], str(prescription2.external_id)
+            [prescription["id"] for prescription in unfiltered.data["results"]],
+            [str(active.external_id)],
         )
+
+    def test_prescription_visibility_requires_every_configured_rule(self):
+        visible = self._create_prescription_obj()
+        self._create_prescription_obj(status="draft")
+        other_facility = self.create_facility(user=self.superuser)
+        other_encounter = self.create_encounter(
+            patient=self.patient,
+            facility=other_facility,
+            organization=self.create_facility_organization(facility=other_facility),
+        )
+        hidden = self._create_prescription_obj(encounter=other_encounter)
+        facility_rule = {
+            "name": "encounter__facility__external_id",
+            "properties": {"value": str(self.facility.external_id)},
+        }
+        with self.set_visibility_filters([*self.config, facility_rule]):
+            response = self.client.get(self.url)
+            hidden_response = self.client.get(self.get_detail_url(hidden.external_id))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [prescription["id"] for prescription in response.data["results"]],
+            [str(visible.external_id)],
+        )
+        self.assertEqual(hidden_response.status_code, 404)
 
     @override_settings(OTP_QUERYSET_ENABLED=False)
-    def test_list_medication_request_prescriptions_otp_query_disabled(self):
-        """
-        Test that when OTP_QUERYSET_ENABLED is set to False, the list endpoint returns an empty queryset, regardless of default filters or query parameters."""
-        self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.active.value
-        )
-        self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.completed.value
-        )
-        with self.set_default_filters(self.config):
-            response = self.client.get(self.url, format="json")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 0)
+    def test_prescriptions_are_unavailable_when_otp_reads_are_disabled(self):
+        prescription = self._create_prescription_obj()
+        with self.set_visibility_filters(self.config):
+            self.assert_prescription_unavailable(prescription)
 
-    def test_list_medication_request_prescriptions_without_default_filters(self):
-        """
-        Test that when no default filters are set, the list endpoint returns an empty queryset."""
-        self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.active.value
+    def test_unrestricted_filters_preserve_patient_and_encounter_scope(self):
+        prescription = self._create_prescription_obj(status="draft")
+        other_patient = self.create_patient(phone_number="9999999999")
+        other_encounter = self.create_encounter(
+            other_patient, self.facility, self.facility_organization
         )
-        self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.completed.value
+        hidden = self._create_prescription_obj(
+            patient=other_patient, encounter=other_encounter, status="draft"
         )
-        response = self.client.get(self.url, format="json")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 0)
+        fields = {
+            "prescription": prescription,
+            "patient": self.patient,
+            "encounter": self.encounter,
+            "status": "draft",
+            "do_not_perform": False,
+        }
+        visible = baker.make(MedicationRequest, **fields)
+        # Each inconsistent link must independently exclude the medication.
+        baker.make(MedicationRequest, **{**fields, "patient": other_patient})
+        baker.make(MedicationRequest, **{**fields, "encounter": other_encounter})
+        baker.make(MedicationRequest, **{**fields, "prescription": hidden})
 
-    def test_list_medication_request_prescriptions_with_invalid_default_filters(self):
-        """
-        Test that when invalid default filters are set, the list endpoint returns a 400 response with an appropriate error message."""
-        self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.active.value
-        )
-        self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.completed.value
-        )
-        invalid_config = [
-            {
-                "name": "invalid_filter",
-                "properties": {
-                    "lookup_expr": "exact",
-                    "field_name": "invalid_field",
-                    "value": "some_value",
-                },
-            }
-        ]
-        with self.set_default_filters(invalid_config):
-            response = self.client.get(self.url, format="json")
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(
-            response.data["errors"][0]["msg"]["invalid_filter"], "Invalid filter"
-        )
+        for policy in (None, "", "   ", "[]"):
+            env = {}
+            if policy is not None:
+                env = {self.ENV_KEY: policy, self.medication_request_env_key: policy}
+            with self.subTest(policy=policy), mock.patch.dict(os.environ, env):
+                listing = self.client.get(self.url)
+                detail = self.client.get(self.get_detail_url(prescription.external_id))
+                denied = self.client.get(self.get_detail_url(hidden.external_id))
+                self.assertEqual(listing.status_code, 200)
+                self.assertEqual(
+                    [item["id"] for item in listing.data["results"]],
+                    [str(prescription.external_id)],
+                )
+                self.assertEqual(denied.status_code, 404)
+                self.assertEqual(detail.status_code, 200)
+                self.assertEqual(
+                    [item["id"] for item in detail.data["medications"]],
+                    [str(visible.external_id)],
+                )
 
-    def test_list_medicaition_request_prescriptions_of_a_family_member(self):
-        """
-        Test that the list endpoint returns only the prescriptions of the authenticated OTP patient and not those of other family members."""
-        self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.active.value
-        )
-        # Create a prescription for another patient (family member)
+    def test_prescriptions_are_unavailable_with_invalid_visibility_filters(self):
+        prescription = self._create_prescription_obj()
+        invalid_filter = {
+            "name": "invalid_filter",
+            "properties": {"value": "some_value"},
+        }
+        with self.set_visibility_filters([*self.config, invalid_filter]):
+            self.assert_prescription_unavailable(prescription)
+
+    def test_list_prescriptions_for_a_family_member_with_the_same_phone_number(self):
         family_member = self.create_patient(
             name="Family Member",
             date_of_birth=date(1992, 2, 2),
@@ -231,7 +231,7 @@ class OTPMedicationRequestPrescriptionAPITestCase(CareAPITestBase):
             patient=family_member,
             status=MedicationRequestPrescriptionStatus.active.value,
         )
-        with self.set_default_filters(self.config):
+        with self.set_visibility_filters(self.config):
             response = self.client.get(
                 self.url, {"patient": str(family_member.external_id)}, format="json"
             )
@@ -260,29 +260,99 @@ class OTPMedicationRequestPrescriptionAPITestCase(CareAPITestBase):
             patient=other_patient,
             status=MedicationRequestPrescriptionStatus.active.value,
         )
-        with self.set_default_filters(self.config):
+        with self.set_visibility_filters(self.config):
             response = self.client.get(
                 self.url, {"patient": str(other_patient.external_id)}, format="json"
             )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["results"]), 0)
 
-    # Retrieve a specific Medication Request Prescription related to the OTP Patient
-    def test_retrieve_medication_request_prescription(self):
-        """
-        Test that the retrieve endpoint returns the correct prescription for the OTP patient."""
-        prescription = self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.active.value
+    def test_retrieve_prescription_applies_visibility_filters(self):
+        visible = self._create_prescription_obj()
+        hidden = self._create_prescription_obj(
+            status=MedicationRequestPrescriptionStatus.draft.value
         )
-        response = self.client.get(
-            self.get_detail_url(prescription.external_id), format="json"
-        )
+        with self.set_visibility_filters(self.config):
+            response = self.client.get(self.get_detail_url(visible.external_id))
+            hidden_response = self.client.get(
+                self.get_detail_url(hidden.external_id), {"status": "draft"}
+            )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["id"], str(prescription.external_id))
+        self.assertEqual(response.data["id"], str(visible.external_id))
+        self.assertEqual(hidden_response.status_code, 404)
 
-    def test_retrive_medication_request_prescription_of_family_member(self):
-        """
-        Test that the retrieve endpoint does not return prescriptions of other family members."""
+    def test_detail_returns_only_shared_medications_and_patient_fields(self):
+        prescription = self._create_prescription_obj(
+            note="Internal note", created_by=self.superuser
+        )
+        product = baker.make(
+            "emr.ProductKnowledge", name="Test product", facility=self.facility
+        )
+        medication_fields = {
+            "prescription": prescription,
+            "patient": self.patient,
+            "encounter": self.encounter,
+            "do_not_perform": False,
+            "requested_product": product,
+            "dosage_instruction": [
+                {
+                    "patient_instruction": "Take after food",
+                    "timing": {
+                        "repeat": {
+                            "frequency": 1,
+                            "period": "0.5",  # Legacy prescriptions allowed fractions.
+                            "period_unit": "d",
+                            "bounds_duration": {"value": "3", "unit": "d"},
+                        },
+                    },
+                }
+            ],
+            "requester": self.superuser,
+        }
+        visible = baker.make(MedicationRequest, status="active", **medication_fields)
+        baker.make(MedicationRequest, status="draft", **medication_fields)
+        medication_filters = [{"name": "status", "properties": {"value": "active"}}]
+
+        with self.set_visibility_filters(self.config):
+            detail_url = self.get_detail_url(prescription.external_id)
+            with mock.patch.dict(os.environ, {self.medication_request_env_key: "{"}):
+                invalid_child_policy = self.client.get(detail_url)
+            with mock.patch.dict(
+                os.environ,
+                {self.medication_request_env_key: json.dumps(medication_filters)},
+            ):
+                response = self.client.get(detail_url)
+
+        self.assertEqual(invalid_child_policy.status_code, 200)
+        self.assertEqual(invalid_child_policy.data["medications"], [])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["encounter_id"], str(self.encounter.external_id))
+        self.assertEqual(response.data["name"], prescription.name)
+        self.assertTrue(
+            {
+                "encounter",
+                "patient",
+                "note",
+                "prescribed_by",
+                "created_by",
+                "tags",
+            }.isdisjoint(response.data)
+        )
+        self.assertEqual(
+            [medication["id"] for medication in response.data["medications"]],
+            [str(visible.external_id)],
+        )
+        medication = response.data["medications"][0]
+        self.assertEqual(medication["requested_product"], {"name": product.name})
+        dosage = medication["dosage_instruction"][0]
+        self.assertEqual(dosage["patient_instruction"], "Take after food")
+        self.assertEqual(dosage["timing"]["repeat"]["period"], "0.5")
+        self.assertNotIn("note", dosage)
+        self.assertNotIn("note", dosage["timing"])
+        self.assertNotIn("note", dosage["timing"]["repeat"])
+        self.assertTrue({"note", "requester", "patient"}.isdisjoint(medication))
+
+    def test_retrieve_prescription_for_a_family_member_with_the_same_phone_number(self):
         family_member = self.create_patient(
             name="Family Member",
             date_of_birth=date(1992, 2, 2),
@@ -299,9 +369,10 @@ class OTPMedicationRequestPrescriptionAPITestCase(CareAPITestBase):
             patient=family_member,
             status=MedicationRequestPrescriptionStatus.active.value,
         )
-        response = self.client.get(
-            self.get_detail_url(family_prescription.external_id), format="json"
-        )
+        with self.set_visibility_filters(self.config):
+            response = self.client.get(
+                self.get_detail_url(family_prescription.external_id)
+            )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], str(family_prescription.external_id))
 
@@ -324,27 +395,18 @@ class OTPMedicationRequestPrescriptionAPITestCase(CareAPITestBase):
             patient=other_patient,
             status=MedicationRequestPrescriptionStatus.active.value,
         )
-        response = self.client.get(
-            self.get_detail_url(other_prescription.external_id), format="json"
-        )
+        with self.set_visibility_filters(self.config):
+            response = self.client.get(
+                self.get_detail_url(other_prescription.external_id)
+            )
         self.assertEqual(response.status_code, 404)
         self.assertEqual(
             response.data["errors"][0]["msg"],
             "No MedicationRequestPrescription matches the given query.",
         )
 
-    @override_settings(OTP_QUERYSET_ENABLED=False)
-    def test_retrieve_medication_request_prescription_otp_query_disabled(self):
-        """
-        Test that when OTP_QUERYSET_ENABLED is set to False, the retrieve endpoint returns a 404 response, regardless of the prescription's existence."""
-        prescription = self._create_prescription_obj(
-            status=MedicationRequestPrescriptionStatus.active.value
-        )
-        response = self.client.get(
-            self.get_detail_url(prescription.external_id), format="json"
-        )
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(
-            response.data["errors"][0]["msg"],
-            "No MedicationRequestPrescription matches the given query.",
-        )
+    def test_detailed_or_listed_prescriptions_require_an_active_patient(self):
+        prescription = self._create_prescription_obj()
+        self.patient.delete()
+        with self.set_visibility_filters(self.config):
+            self.assert_prescription_unavailable(prescription)
