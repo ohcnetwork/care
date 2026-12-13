@@ -39,7 +39,6 @@ from care.utils.shortcuts import get_object_or_404
 class TokenQueueFilters(FilterSet):
     name = CharFilter(field_name="name", lookup_expr="icontains")
     date = DateFilter(field_name="date")
-    status = CharFilter(field_name="status", lookup_expr="iexact")
 
 
 class SubQueueNextTokenRequest(BaseModel):
