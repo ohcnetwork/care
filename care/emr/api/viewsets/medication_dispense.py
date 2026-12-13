@@ -207,20 +207,21 @@ class MedicationDispenseViewSet(
             if (
                 current_obj.status != instance.status
                 and instance.status in MEDICATION_DISPENSE_CANCELLED_STATUSES
-            ) and instance.charge_item:
-                # Perform Cancellation of charge items as well
-                handle_charge_item_cancel(instance.charge_item)
-                instance.charge_item.status = ChargeItemStatusOptions.aborted.value
+            ):
+                if instance.charge_item:
+                    # Perform Cancellation of charge items as well
+                    handle_charge_item_cancel(instance.charge_item)
+                    instance.charge_item.status = ChargeItemStatusOptions.aborted.value
+                    instance.charge_item.save()
                 if instance.authorizing_request:
                     instance.authorizing_request.dispense_status = (
                         MedicationRequestDispenseStatus.incomplete.value
                     )
-                    instance.updated_by = self.request.user
+                    instance.authorizing_request.updated_by = self.request.user
                     instance.authorizing_request.save(
                         update_fields=["dispense_status", "updated_by", "modified_date"]
                     )
                 instance.authorizing_request = None
-                instance.charge_item.save()
             super().perform_update(instance)
             sync_inventory_item(inventory_item=instance.item)
             if instance.authorizing_request and instance._fully_dispensed is not None:  # noqa
