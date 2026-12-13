@@ -41,7 +41,7 @@ class MedicationRequestFilter(filters.FilterSet):
     status = MultiSelectFilter(field_name="status")
     name = filters.CharFilter(field_name="medication__display", lookup_expr="icontains")
     encounter_class = filters.CharFilter(
-        field_name="encounter__class", lookup_expr="iexact"
+        field_name="encounter__encounter_class", lookup_expr="iexact"
     )
     priority = filters.CharFilter(lookup_expr="iexact")
     dispense_status = MultiSelectFilter(field_name="dispense_status")
