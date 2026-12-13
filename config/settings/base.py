@@ -66,6 +66,38 @@ LANGUAGES = [
     ("hi", _("Hindi")),
     ("ta", _("Tamil")),
 ]
+
+USER_QUALIFICATION_DEGREES = env.json(
+    "USER_QUALIFICATION_DEGREES",
+    default=[
+        {
+            "code": "mbbs",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "MBBS",
+        },
+        {
+            "code": "md",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "MD",
+        },
+        {
+            "code": "ms",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "MS",
+        },
+        {
+            "code": "bds",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "BDS",
+        },
+        {
+            "code": "bsc-nursing",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "B.Sc. Nursing",
+        },
+    ],
+)
+
 # DATABASES
 # ------------------------------------------------------------------------------
 # https://docs.djangoproject.com/en/dev/ref/settings/#databases
@@ -737,6 +769,8 @@ DJANGO_REST_MULTITOKENAUTH_REQUIRE_USABLE_PASSWORD = False
 
 SMS_BACKEND = "care.utils.sms.backend.sns.SnsBackend"
 
+OTP_QUERYSET_ENABLED = env.bool("OTP_QUERYSET_ENABLED", default=False)
+
 OTP_SMS_LOGIN_CONTENT = env(
     "OTP_SMS_LOGIN_CONTENT",
     default="Care OTP for login is {otp}. Please do not share this with anyone.",
@@ -765,3 +799,9 @@ TOTP_DISABLED_EMAIL_TEMPLATE_PATH = env(
 
 # Cleanup incomplete file uploads, set to 0 to disable
 FILE_UPLOAD_EXPIRY_HOURS = env.int("FILE_UPLOAD_EXPIRY_HOURS", default=24)
+
+# Prometheus Metrics
+
+ENABLE_PROMETHEUS_METRICS = env.bool("ENABLE_PROMETHEUS_METRICS", default=True)
+# Seconds to cache the collected metrics; set to 0 to collect on every scrape.
+PROMETHEUS_METRICS_CACHE_TTL = env.int("PROMETHEUS_METRICS_CACHE_TTL", default=600)

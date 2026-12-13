@@ -1,5 +1,6 @@
 import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.conf import settings
 from django.urls import reverse
@@ -7,6 +8,7 @@ from django.utils import timezone
 from model_bakery import baker
 from rest_framework import status
 
+from care.emr.extensions.base import ExtensionResource
 from care.emr.models.location import FacilityLocation, FacilityLocationEncounter
 from care.emr.models.patient import PatientIdentifier, PatientIdentifierConfig
 from care.emr.models.scheduling.booking import TokenBooking, TokenSlot
@@ -15,6 +17,8 @@ from care.emr.models.scheduling.schedule import (
     SchedulableResource,
     Schedule,
 )
+from care.emr.models.tag_config import TagConfig
+from care.emr.registries.extensions.registry import ExtensionRegistry
 from care.emr.resources.encounter.constants import (
     ClassChoices,
     EncounterPriorityChoices,
@@ -430,6 +434,98 @@ class EncounterAPITests(CareAPITestBase):
         self.assertIn(
             "You do not have permission to view this patient", response.data["detail"]
         )
+
+    def test_retrieve_encounter_includes_patient_identifiers_and_facility_tags(self):
+        self.client.force_authenticate(user=self.superuser)
+        instance_config = self._create_identifier_config(None, system="instance-id")
+        facility_config = self._create_identifier_config(
+            self.facility, system="facility-id"
+        )
+        PatientIdentifier.objects.create(
+            patient=self.patient, config=instance_config, value="INSTANCE-123"
+        )
+        PatientIdentifier.objects.create(
+            facility=self.facility,
+            patient=self.patient,
+            config=facility_config,
+            value="FACILITY-123",
+        )
+        tag = TagConfig.objects.create(
+            facility=self.facility,
+            status="active",
+            display="Facility Tag",
+            category="clinical",
+            resource="patient",
+        )
+        self.patient.build_instance_identifiers()
+        self.patient.build_facility_identifiers(self.facility.id)
+        self.patient.facility_tags = {str(self.facility.id): [tag.id]}
+        self.patient.save(
+            update_fields=[
+                "instance_identifiers",
+                "facility_identifiers",
+                "facility_tags",
+            ]
+        )
+
+        response = self.client.get(
+            self._get_detail_url(self.facility.external_id, self.patient.external_id)
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        patient = response.data["patient"]
+        self.assertIn(
+            (str(instance_config.external_id), "INSTANCE-123"),
+            [
+                (identifier["config"]["id"], identifier["value"])
+                for identifier in patient["instance_identifiers"]
+            ],
+        )
+        self.assertIn(
+            (str(facility_config.external_id), "FACILITY-123"),
+            [
+                (identifier["config"]["id"], identifier["value"])
+                for identifier in patient["facility_identifiers"]
+            ],
+        )
+        self.assertIn(
+            str(tag.external_id),
+            [facility_tag["id"] for facility_tag in patient["facility_tags"]],
+        )
+
+    def test_encounter_extension_rendering(self):
+        self.client.force_authenticate(user=self.superuser)
+        extension_data = {"alternate_id": "ALT123"}
+        self.encounter.extensions = {"core": extension_data}
+        self.encounter.save(update_fields=["extensions"])
+        detail_url = self._get_detail_url(
+            self.facility.external_id, self.patient.external_id
+        )
+        extension = ExtensionRegistry.get_extension_obj(
+            ExtensionResource.encounter.value, "core"
+        )
+
+        with (
+            patch.object(
+                extension, "deserialize_extensions_list", return_value={}
+            ) as render_list,
+            patch.object(
+                extension,
+                "deserialize_extensions_retrieve",
+                return_value=extension_data,
+            ) as render_retrieve,
+        ):
+            list_response = self.client.get(
+                self.url, {"facility": self.facility.external_id}
+            )
+            detail_response = self.client.get(detail_url)
+
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_response.data["results"][0]["extensions"], {"core": {}})
+        self.assertEqual(detail_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail_response.data["extensions"], {"core": extension_data})
+        render_list.assert_called_once_with(extension_data, self.encounter)
+        render_retrieve.assert_called_once_with(extension_data, self.encounter)
 
     def test_update_encounter_with_permissions(self):
         role = self.create_role_with_permissions(

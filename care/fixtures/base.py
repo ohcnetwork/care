@@ -12,6 +12,7 @@ from faker import Faker
 from rest_framework import status as http_status
 
 from care.emr.models.invoice import Invoice
+from care.emr.models.questionnaire import Questionnaire
 from care.emr.resources.device.spec import (
     DeviceAvailabilityStatusChoices,
     DeviceStatusChoices,
@@ -30,6 +31,7 @@ from care.emr.resources.location.spec import (
 )
 from care.emr.resources.location.spec import StatusChoices as LocationStatusChoices
 from care.emr.resources.patient.spec import BloodGroupChoices, GenderChoices
+from care.emr.resources.questionnaire.spec import QuestionnaireAuthContext
 from care.facility.models.facility import REVERSE_FACILITY_TYPES, FacilityFeature
 from care.fixtures.constants import build_price_components
 
@@ -261,7 +263,11 @@ class CareFixtureBase:
         return self.post(reverse("encounter-list"), data)
 
     def create_questionnaire(self, organizations, data):
-        questionnaire_data = {**data, "organizations": organizations}
+        questionnaire_data = {
+            "auth_context": QuestionnaireAuthContext.instance.value,
+            **data,
+            "organizations": organizations,
+        }
         return self.post(reverse("questionnaire-list"), questionnaire_data)
 
     def load_questionnaires_from_file(
@@ -273,12 +279,26 @@ class CareFixtureBase:
         with fixture_path.open() as f:
             questionnaires = json.load(f)
         results = []
-        for questionnaire_data in questionnaires:
-            try:
-                result = self.create_questionnaire(organizations, questionnaire_data)
-                results.append(result)
-            except FixtureError:
-                pass
+        for data in questionnaires:
+            scope = data.get("auth_context", QuestionnaireAuthContext.instance)
+            existing = Questionnaire.objects.filter(
+                latest_revision__isnull=True,
+                slug__iexact=data.get("slug") or "",
+                auth_context=scope,
+            )
+            if scope == QuestionnaireAuthContext.facility_organization:
+                existing = existing.filter(
+                    facility_organization__external_id=data.get("facility_organization")
+                )
+            elif scope == QuestionnaireAuthContext.facility:
+                existing = existing.filter(facility__external_id=data.get("facility"))
+            elif scope == QuestionnaireAuthContext.user:
+                existing = existing.filter(
+                    facility__external_id=data.get("facility"), created_by=self.user
+                )
+            if data.get("slug") and existing.exists():
+                continue
+            results.append(self.create_questionnaire(organizations, data))
         return results
 
     def create_resource_category(self, facility_id, title, resource_type, **kwargs):
