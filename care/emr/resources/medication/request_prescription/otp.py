@@ -11,6 +11,7 @@ from care.emr.resources.common.coding import Coding
 from care.emr.resources.medication.request.spec import (
     DoseAndRate,
     DoseRange,
+    MedicationRequestIntent,
     MedicationRequestStatus,
     Timing,
 )
@@ -43,6 +44,7 @@ class OTPPrescribedMedicationSpec(EMRResource):
 
     id: UUID4
     status: MedicationRequestStatus | None
+    intent: MedicationRequestIntent | None
     do_not_perform: bool
     medication: dict | None
     requested_product: OTPRequestedProductSpec | None

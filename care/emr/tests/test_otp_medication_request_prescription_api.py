@@ -281,6 +281,29 @@ class OTPMedicationRequestPrescriptionAPITestCase(CareAPITestBase):
         self.assertEqual(response.data["id"], str(visible.external_id))
         self.assertEqual(hidden_response.status_code, 404)
 
+    def test_detail_preserves_each_medication_intent(self):
+        prescription = self._create_prescription_obj()
+        expected = {}
+        for intent in ("proposal", "order", None):
+            medication = baker.make(
+                MedicationRequest,
+                prescription=prescription,
+                patient=self.patient,
+                encounter=self.encounter,
+                status="active",
+                intent=intent,
+                do_not_perform=False,
+            )
+            expected[str(medication.external_id)] = intent
+
+        response = self.client.get(self.get_detail_url(prescription.external_id))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {item["id"]: item["intent"] for item in response.data["medications"]},
+            expected,
+        )
+
     def test_detail_returns_only_shared_medications_and_patient_fields(self):
         prescription = self._create_prescription_obj(
             note="Internal note", created_by=self.superuser
