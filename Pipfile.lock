@@ -496,6 +496,7 @@
                 "sha256:a9895e6e2758b371e0545e321a3a8fd1fcfd9829ada8824a936dfb16aaaf36cd",
                 "sha256:e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1"
             ],
+            "index": "pypi",
             "markers": "python_version >= '3.7'",
             "version": "==2026.10.23"
         },
@@ -3508,11 +3509,12 @@
         },
         "filelock": {
             "hashes": [
-                "sha256:21decfec02f116ed4c954433cdb31f28c3b346b784543177b6d7059da2702ee9",
-                "sha256:7e7da24d3ac39268b0f156e56870001de44886318f092f9d851e692f7114d6dd"
+                "sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1",
+                "sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979"
             ],
+            "index": "pypi",
             "markers": "python_version >= '3.11'",
-            "version": "==4.2.12"
+            "version": "==4.3.0"
         },
         "freezegun": {
             "hashes": [

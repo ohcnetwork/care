@@ -488,7 +488,9 @@ class TestQuestionnaireScopes(CareAPITestBase):
             self.assertEqual(version.created_by, self.admin)
         self.assertEqual(
             self.client.put(
-                self.detail_url(previous), self.update_data(previous), format="json"
+                self.detail_url(previous),
+                self.update_data(previous, slug=f"scope-{uuid4()}"),
+                format="json",
             ).status_code,
             403,
         )

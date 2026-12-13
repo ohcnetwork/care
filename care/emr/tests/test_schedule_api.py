@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.conf import settings
@@ -237,12 +238,65 @@ class TestScheduleViewSet(CareAPITestBase):
         self.assertEqual(response.data["organizations"], [])
         self.assertEqual(response.data["care_team"], [])
         self.assertIsNone(response.data["encounter_type"])
+        self.assertIsNone(response.data["questionnaire_id"])
 
     def test_create_schedule_without_permissions(self):
         """Users without can_write_user_schedule permission cannot create schedules."""
         schedule_data = self.generate_schedule_data()
         response = self.client.post(self.base_url, schedule_data, format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    @patch.dict(
+        "os.environ",
+        {
+            "CORE_EXTENSIONS_SCHEDULE_WRITE": (
+                '{"type": "object", "properties": {"label": {"type": "string"}}, '
+                '"required": ["label"]}'
+            )
+        },
+    )
+    def test_schedule_extensions(self):
+        self._grant_schedule_defaults_permissions()
+        extensions = {"core": {"label": "Morning clinic"}}
+        data = self.generate_schedule_data(
+            valid_from=(timezone.localdate() + timedelta(days=1)).isoformat(),
+            valid_to=(timezone.localdate() + timedelta(days=2)).isoformat(),
+        )
+        response = self.client.post(
+            self.base_url, {**data, "extensions": extensions}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["extensions"], extensions)
+        schedule = Schedule.objects.get(external_id=response.data["id"])
+        self.assertEqual(schedule.extensions, extensions)
+
+        url = self._get_schedule_url(schedule.external_id)
+        updated = {"core": {"label": "Afternoon clinic"}}
+        for changes, code in [
+            ({"extensions": updated}, status.HTTP_200_OK),
+            ({}, status.HTTP_200_OK),
+            ({"extensions": {"core": {"label": 5}}}, status.HTTP_400_BAD_REQUEST),
+        ]:
+            with self.subTest(changes=changes):
+                response = self.client.put(url, {**data, **changes}, format="json")
+                self.assertEqual(response.status_code, code)
+                schedule.refresh_from_db()
+                self.assertEqual(schedule.extensions, updated)
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["extensions"], updated)
+
+        response = self.client.get(
+            self.base_url,
+            {
+                "resource_type": self.resource.resource_type,
+                "resource_id": str(self.user.external_id),
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        schedules = {item["id"]: item for item in response.data["results"]}
+        self.assertEqual(schedules[str(schedule.external_id)]["extensions"], updated)
 
     def _grant_schedule_defaults_permissions(self):
         role = self.create_role_with_permissions(
@@ -267,22 +321,27 @@ class TestScheduleViewSet(CareAPITestBase):
             },
         }
 
-    def test_schedule_encounter_type_is_stored_and_returned(self):
+    def test_schedule_encounter_type_and_questionnaire_are_stored_and_returned(self):
         self._grant_schedule_defaults_permissions()
+        questionnaire_id = "test-appointment-intake"
         data = self.generate_schedule_data(
             valid_from=(timezone.localdate() + timedelta(days=1)).isoformat(),
             valid_to=(timezone.localdate() + timedelta(days=2)).isoformat(),
             encounter_type="amb",
+            questionnaire_id=questionnaire_id,
         )
         response = self.client.post(self.base_url, data, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         schedule = Schedule.objects.get(external_id=response.data["id"])
         self.assertEqual(schedule.encounter_type, "amb")
+        self.assertEqual(schedule.questionnaire_id, questionnaire_id)
         self.assertEqual(response.data["encounter_type"], "amb")
+        self.assertEqual(response.data["questionnaire_id"], questionnaire_id)
 
         response = self.client.get(self._get_schedule_url(schedule.external_id))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["encounter_type"], "amb")
+        self.assertEqual(response.data["questionnaire_id"], questionnaire_id)
 
         response = self.client.get(
             self.base_url,
@@ -293,9 +352,11 @@ class TestScheduleViewSet(CareAPITestBase):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         schedules = {item["id"]: item for item in response.data["results"]}
-        self.assertEqual(schedules[str(schedule.external_id)]["encounter_type"], "amb")
+        listed_schedule = schedules[str(schedule.external_id)]
+        self.assertEqual(listed_schedule["encounter_type"], "amb")
+        self.assertEqual(listed_schedule["questionnaire_id"], questionnaire_id)
 
-    def test_update_schedule_encounter_type_preserves_replaces_and_clears(self):
+    def test_update_schedule_encounter_type_and_questionnaire(self):
         self._grant_schedule_defaults_permissions()
         data = {
             "name": self.schedule.name,
@@ -303,11 +364,22 @@ class TestScheduleViewSet(CareAPITestBase):
             "valid_from": self.schedule.valid_from,
             "valid_to": self.schedule.valid_to,
         }
-        for changes, expected in [
-            ({"encounter_type": "amb"}, "amb"),
-            ({}, "amb"),
-            ({"encounter_type": "imp"}, "imp"),
-            ({"encounter_type": None}, None),
+        questionnaire_id = "test-appointment-intake"
+        updated_questionnaire_id = str(uuid4())
+        for changes, expected_encounter_type, expected_questionnaire_id in [
+            (
+                {"encounter_type": "amb", "questionnaire_id": questionnaire_id},
+                "amb",
+                questionnaire_id,
+            ),
+            ({}, "amb", questionnaire_id),
+            ({"encounter_type": "imp"}, "imp", questionnaire_id),
+            (
+                {"questionnaire_id": updated_questionnaire_id},
+                "imp",
+                updated_questionnaire_id,
+            ),
+            ({"encounter_type": None, "questionnaire_id": None}, None, None),
         ]:
             with self.subTest(changes=changes):
                 response = self.client.put(
@@ -317,8 +389,16 @@ class TestScheduleViewSet(CareAPITestBase):
                 )
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
                 self.schedule.refresh_from_db()
-                self.assertEqual(self.schedule.encounter_type, expected)
-                self.assertEqual(response.data["encounter_type"], expected)
+                self.assertEqual(self.schedule.encounter_type, expected_encounter_type)
+                self.assertEqual(
+                    response.data["encounter_type"], expected_encounter_type
+                )
+                self.assertEqual(
+                    self.schedule.questionnaire_id, expected_questionnaire_id
+                )
+                self.assertEqual(
+                    response.data["questionnaire_id"], expected_questionnaire_id
+                )
 
     def test_schedule_rejects_invalid_encounter_type(self):
         self._grant_schedule_defaults_permissions()
@@ -747,6 +827,93 @@ class TestScheduleViewSet(CareAPITestBase):
         response = self.client.put(update_url, updated_data, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["name"], "Updated Schedule Name")
+
+    def test_update_schedule_with_valid_from_after_valid_to_fails(self):
+        """Updating a schedule with valid_from greater than valid_to should fail with 400."""
+        permissions = [
+            SchedulePermissions.can_write_schedule.name,
+            SchedulePermissions.can_list_schedule.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        updated_data = {
+            "name": "Updated Schedule Name",
+            "is_public": False,
+            "valid_from": self.schedule.valid_to,
+            "valid_to": self.schedule.valid_from,
+        }
+        update_url = self._get_schedule_url(self.schedule.external_id)
+        response = self.client.put(update_url, updated_data, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertContains(
+            response,
+            "Valid from cannot be greater than valid to",
+            status_code=400,
+        )
+
+    def test_update_schedule_with_valid_from_after_valid_to_with_bookings_fails(self):
+        """Updating a schedule with bookings where valid_from > valid_to returns 400 with period error."""
+        permissions = [
+            SchedulePermissions.can_write_schedule.name,
+            SchedulePermissions.can_list_schedule.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        self.create_booking()
+
+        updated_data = {
+            "name": "Updated Schedule Name",
+            "is_public": False,
+            "valid_from": self.schedule.valid_to,
+            "valid_to": self.schedule.valid_from,
+        }
+        update_url = self._get_schedule_url(self.schedule.external_id)
+        response = self.client.put(update_url, updated_data, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertContains(
+            response,
+            "Valid from cannot be greater than valid to",
+            status_code=400,
+        )
+
+    def test_update_schedule_with_mixed_timezone_validity_fails(self):
+        """Updating a schedule with mixed timezone awareness for valid_from and valid_to returns 400."""
+        permissions = [
+            SchedulePermissions.can_write_schedule.name,
+            SchedulePermissions.can_list_schedule.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        update_url = self._get_schedule_url(self.schedule.external_id)
+
+        # Case 1: valid_from is timezone-aware, valid_to is naive
+        updated_data = {
+            "name": "Updated Schedule Name",
+            "is_public": False,
+            "valid_from": "2026-11-20T00:00:00Z",
+            "valid_to": "2026-11-25T00:00:00",
+        }
+        response = self.client.put(update_url, updated_data, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertContains(
+            response,
+            "Valid from and valid to must both include or omit timezone information",
+            status_code=400,
+        )
+
+        # Case 2: valid_from is naive, valid_to is timezone-aware
+        updated_data["valid_from"] = "2026-11-20T00:00:00"
+        updated_data["valid_to"] = "2026-11-25T00:00:00Z"
+        response = self.client.put(update_url, updated_data, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertContains(
+            response,
+            "Valid from and valid to must both include or omit timezone information",
+            status_code=400,
+        )
 
     def test_update_schedule_without_permissions(self):
         """Users without can_write_user_schedule permission cannot update schedules."""

@@ -1,3 +1,4 @@
+from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
 from care.emr.models.base import SlugBaseModel
@@ -24,6 +25,8 @@ class ProductKnowledge(SlugBaseModel):
         null=True,
         blank=True,
     )
+    tags = ArrayField(models.IntegerField(), default=list)
+    tags_data = models.JSONField(default=dict)
 
     def set_names_cache(self):
         self.names_cache = f"{self.name} "

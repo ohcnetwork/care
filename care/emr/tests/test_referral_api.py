@@ -7,6 +7,7 @@ from django.urls import reverse
 from model_bakery import baker
 
 from care.emr.models.condition import Condition
+from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.notes import NoteMessage, NoteThread
 from care.emr.models.observation import Observation
 from care.emr.models.patient import PatientUser
@@ -2577,9 +2578,70 @@ class ReferralAPITestCase(CareAPITestBase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["count"], 1)
 
+    def test_medication_request_can_be_attached_and_resolved(self):
+        referral = self.create_referral()
+        medication_request = baker.make(
+            MedicationRequest,
+            patient=self.patient,
+            encounter=self.encounter,
+            do_not_perform=False,
+            requester=None,
+            requested_product=None,
+            prescription=None,
+        )
+        response = self.client.post(
+            self.resource_url(referral),
+            {
+                "resource_type": "medication_request",
+                "resource_id": str(medication_request.external_id),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        attachment = ReferralResource.objects.get(external_id=response.data["id"])
+        response = self.client.get(
+            reverse(
+                "referral-resource-resolve",
+                kwargs={
+                    "referral_external_id": referral.external_id,
+                    "external_id": attachment.external_id,
+                },
+            )
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["resource_type"], "medication_request")
+        self.assertEqual(
+            response.data["resource"]["id"], str(medication_request.external_id)
+        )
+
+        other_patient = self.create_patient()
+        other_request = baker.make(
+            MedicationRequest,
+            patient=other_patient,
+            encounter=self.create_encounter(
+                patient=other_patient,
+                facility=self.facility,
+                organization=self.organization,
+            ),
+            do_not_perform=False,
+            requester=None,
+            requested_product=None,
+            prescription=None,
+        )
+        response = self.client.post(
+            self.resource_url(referral),
+            {
+                "resource_type": "medication_request",
+                "resource_id": str(other_request.external_id),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(ReferralResource.objects.count(), 1)
+
     def test_unsupported_resource_types_cannot_be_attached(self):
         referral = self.create_referral()
-        for resource_type in ("diagnosis", "medication_request", "medication_dispense"):
+        for resource_type in ("diagnosis", "medication_dispense"):
             with self.subTest(resource_type=resource_type):
                 response = self.client.post(
                     self.resource_url(referral),

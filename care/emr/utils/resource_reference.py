@@ -9,6 +9,7 @@ from care.emr.models.condition import Condition
 from care.emr.models.diagnostic_report import DiagnosticReport
 from care.emr.models.file_upload import FileUpload
 from care.emr.models.immunisation import Immunization
+from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.observation import Observation
 from care.emr.models.questionnaire import QuestionnaireResponse
 from care.emr.models.referral import Referral
@@ -21,6 +22,7 @@ from care.emr.resources.condition.spec import ConditionReadSpec
 from care.emr.resources.diagnostic_report.spec import DiagnosticReportSpecBase
 from care.emr.resources.file_upload.spec import FileUploadRetrieveSpec
 from care.emr.resources.immunisation.immunization import ImmunizationListSpec
+from care.emr.resources.medication.request.spec import MedicationRequestReadSpec
 from care.emr.resources.observation.spec import ObservationReadSpec
 from care.emr.resources.questionnaire_response.spec import QuestionnaireResponseReadSpec
 from care.emr.resources.referral.spec import ReferralReadSpec
@@ -181,6 +183,18 @@ class ImmunizationResourceReferenceHandler(ClinicalResourceReferenceHandler):
     resource_type = "immunization"
     model = Immunization
     read_spec = ImmunizationListSpec
+
+
+@ResourceReferenceRegistry.register
+class MedicationRequestResourceReferenceHandler(ClinicalResourceReferenceHandler):
+    resource_type = "medication_request"
+    model = MedicationRequest
+    read_spec = MedicationRequestReadSpec
+
+    def can_read(self, user, resource):
+        return super().can_read(user, resource) or AuthorizationController.call(
+            "can_view_as_pharmacist", user, resource.encounter.facility
+        )
 
 
 @ResourceReferenceRegistry.register

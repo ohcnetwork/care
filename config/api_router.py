@@ -3,7 +3,11 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter, SimpleRouter
 from rest_framework_nested.routers import NestedSimpleRouter
 
+from care.emr.api.otp_viewsets.diagnostic_report import OTPDiagnosticReportViewSet
 from care.emr.api.otp_viewsets.login import OTPLoginView
+from care.emr.api.otp_viewsets.medication_request_prescription import (
+    OTPMedicationRequestPrescriptionViewSet,
+)
 from care.emr.api.otp_viewsets.patient import PatientOTPView
 from care.emr.api.otp_viewsets.slot import OTPSlotViewSet
 from care.emr.api.viewsets.account import AccountViewSet
@@ -15,6 +19,11 @@ from care.emr.api.viewsets.charge_item import ChargeItemViewSet
 from care.emr.api.viewsets.charge_item_definition import ChargeItemDefinitionViewSet
 from care.emr.api.viewsets.condition import DiagnosisViewSet, SymptomViewSet
 from care.emr.api.viewsets.consent import ConsentViewSet
+from care.emr.api.viewsets.detected_issue import (
+    DetectedIssueMitigationViewSet,
+    DetectedIssueResourceViewSet,
+    DetectedIssueViewSet,
+)
 from care.emr.api.viewsets.device import (
     DeviceEncounterHistoryViewSet,
     DeviceLocationHistoryViewSet,
@@ -154,6 +163,17 @@ router.register("otp/patient", PatientOTPView, basename="otp-patient")
 
 router.register("otp/slots", OTPSlotViewSet, basename="otp-slots")
 
+router.register(
+    "otp/diagnostic_report",
+    OTPDiagnosticReportViewSet,
+    basename="otp-diagnostic-report",
+)
+
+router.register(
+    "otp/medication_prescription",
+    OTPMedicationRequestPrescriptionViewSet,
+    basename="otp-medication-prescription",
+)
 
 router.register("batch_requests", BatchRequestView, basename="batch-requests")
 
@@ -506,6 +526,19 @@ patient_nested_router.register(
 patient_nested_router.register(r"consent", ConsentViewSet, basename="consent")
 
 patient_nested_router.register(
+    r"detected_issue", DetectedIssueViewSet, basename="detected-issue"
+)
+detected_issue_nested_router = NestedSimpleRouter(
+    patient_nested_router, r"detected_issue", lookup="detected_issue"
+)
+detected_issue_nested_router.register(
+    r"resources", DetectedIssueResourceViewSet, basename="detected-issue-resource"
+)
+detected_issue_nested_router.register(
+    r"mitigations", DetectedIssueMitigationViewSet, basename="detected-issue-mitigation"
+)
+
+patient_nested_router.register(
     "observation", ObservationViewSet, basename="observation"
 )
 
@@ -593,6 +626,7 @@ urlpatterns = [
     path("", include(schedule_nested_router.urls)),
     path("", include(queue_nested_router.urls)),
     path("", include(patient_nested_router.urls)),
+    path("", include(detected_issue_nested_router.urls)),
     path("", include(thread_nested_router.urls)),
     path("", include(referral_nested_router.urls)),
     path("", include(resource_nested_router.urls)),

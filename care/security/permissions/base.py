@@ -6,6 +6,7 @@ from care.security.permissions.charge_item import ChargeItemPermissions
 from care.security.permissions.charge_item_definition import (
     ChargeItemDefinitionPermissions,
 )
+from care.security.permissions.detected_issue import DetectedIssuePermissions
 from care.security.permissions.device import DevicePermissions
 from care.security.permissions.diagnostic_report import DiagnosticReportPermissions
 from care.security.permissions.encounter import EncounterPermissions
@@ -77,6 +78,7 @@ class PermissionController:
         FacilityLocationPermissions,
         ObservationDefinitionPermissions,
         DevicePermissions,
+        DetectedIssuePermissions,
         SpecimenDefinitionPermissions,
         ActivityDefinitionPermissions,
         ServiceRequestPermissions,
