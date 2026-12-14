@@ -299,56 +299,64 @@ class TokenBookingViewSet(
         booking = self.get_object()
         self.authorize_update({}, booking)
         request_data = TokenGenerationSpec(**request.data)
-        if booking.token:
-            raise ValidationError("Token already generated")
-        # slot may start at 1:00 IST (19:30 UTC of previous date), hence
-        # making it tz naive and adding 1 second to ensure correct date extraction
-        token_date = timezone.make_naive(
-            booking.token_slot.start_datetime + timedelta(seconds=1)
-        ).date()
-        filters = {
-            "facility": booking.token_slot.resource.facility,
-            "resource": booking.token_slot.resource,
-            "date": token_date,
-        }
-        if request_data.queue:
-            queue = TokenQueue.objects.filter(
-                external_id=request_data.queue, **filters
-            ).first()
-            if not queue:
-                raise ValidationError("Queue not found")
-        else:
-            queue_exists = TokenQueue.objects.filter(**filters).exists()
-            filters["system_generated"] = True
-            queue = TokenQueue.objects.filter(**filters).first()
-            if not queue:
-                filters["name"] = "System Generated"
-                if not queue_exists:
-                    filters["is_primary"] = True
-                queue = TokenQueue.objects.create(**filters)
-        category = TokenCategory.objects.filter(
-            facility=booking.token_slot.resource.facility,
-            resource_type=booking.token_slot.resource.resource_type,
-            external_id=request_data.category,
-        ).first()
-        if not category:
-            raise ValidationError("Category not found")
-        note = request_data.note
-        with Lock(f"booking:token:{queue.id}"), transaction.atomic():
-            number = Token.get_next_number(queue, category)
-            token = Token.objects.create(
-                facility=booking.token_slot.resource.facility,
-                queue=queue,
-                category=category,
-                number=number,
-                status=TokenStatusOptions.CREATED.value,
-                note=note,
-                booking=booking,
-                patient=booking.patient,
-            )
-            booking.token = token
-            booking.save(update_fields=["token", "modified_date"])
+        token = generate_booking_token(
+            booking, request_data.category, request_data.note, request_data.queue
+        )
         return Response(TokenReadSpec.serialize(token).to_json())
+
+
+def generate_booking_token(booking, category, note=None, queue=None):
+    """
+    Generate a token for a booking in the given queue, or in the resource's
+    system generated queue for the booking date.
+    """
+    if booking.token_id:
+        raise ValidationError("Token already generated")
+    resource = booking.token_slot.resource
+    # slot may start at 1:00 IST (19:30 UTC of previous date), hence
+    # making it tz naive and adding 1 second to ensure correct date extraction
+    token_date = timezone.make_naive(
+        booking.token_slot.start_datetime + timedelta(seconds=1)
+    ).date()
+    filters = {
+        "facility": resource.facility,
+        "resource": resource,
+        "date": token_date,
+    }
+    if queue:
+        queue = TokenQueue.objects.filter(external_id=queue, **filters).first()
+        if not queue:
+            raise ValidationError("Queue not found")
+    else:
+        queue_exists = TokenQueue.objects.filter(**filters).exists()
+        filters["system_generated"] = True
+        queue = TokenQueue.objects.filter(**filters).first()
+        if not queue:
+            filters["name"] = "System Generated"
+            if not queue_exists:
+                filters["is_primary"] = True
+            queue = TokenQueue.objects.create(**filters)
+    category = TokenCategory.objects.filter(
+        facility=resource.facility,
+        resource_type=resource.resource_type,
+        external_id=category,
+    ).first()
+    if not category:
+        raise ValidationError("Category not found")
+    with Lock(f"booking:token:{queue.id}"), transaction.atomic():
+        token = Token.objects.create(
+            facility=resource.facility,
+            queue=queue,
+            category=category,
+            number=Token.get_next_number(queue, category),
+            status=TokenStatusOptions.CREATED.value,
+            note=note,
+            booking=booking,
+            patient=booking.patient,
+        )
+        booking.token = token
+        booking.save(update_fields=["token", "modified_date"])
+    return token
 
 
 def authorize_booking_list(  # noqa PLR0912
