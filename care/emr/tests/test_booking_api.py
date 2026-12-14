@@ -280,17 +280,11 @@ class TestBookingViewSet(CareAPITestBase):
         role = self.create_role_with_permissions(permissions)
 
         # Give the requesting user access to the first organization.
-        self.attach_role_facility_organization_user(
-            self.organization, self.user, role
-        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
 
         # Create a second organization in the same facility.
-        organization_2 = self.create_facility_organization(
-            facility=self.facility
-        )
-        self.attach_role_facility_organization_user(
-            organization_2, self.user, role
-        )
+        organization_2 = self.create_facility_organization(facility=self.facility)
+        self.attach_role_facility_organization_user(organization_2, self.user, role)
 
         # Create a second practitioner and associate them with organization 2.
         practitioner_2 = self.create_user()
@@ -317,16 +311,13 @@ class TestBookingViewSet(CareAPITestBase):
             {
                 "resource_type": SchedulableResourceTypeOptions.practitioner.value,
                 "organization_ids": (
-                    f"{self.organization.external_id},"
-                    f"{organization_2.external_id}"
+                    f"{self.organization.external_id},{organization_2.external_id}"
                 ),
             },
         )
 
         self.assertEqual(response.status_code, 200)
-        returned_ids = {
-            str(booking["id"]) for booking in response.data["results"]
-        }
+        returned_ids = {str(booking["id"]) for booking in response.data["results"]}
 
         self.assertIn(str(booking_1.external_id), returned_ids)
         self.assertIn(str(booking_2.external_id), returned_ids)
