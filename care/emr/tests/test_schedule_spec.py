@@ -1,11 +1,14 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.test import SimpleTestCase, override_settings
 from pydantic import ValidationError
 
+from care.emr.models.scheduling.schedule import Availability
 from care.emr.resources.scheduling.schedule.spec import (
+    AvailabilityCreateSpec,
     AvailabilityDateTimeSpec,
     ScheduleCreateSpec,
 )
@@ -148,3 +151,38 @@ class AvailabilityDateTimeSpecDayOfWeekTests(SimpleTestCase):
                 AvailabilityDateTimeSpec.model_validate(
                     {**self.data, "day_of_week": day_of_week}
                 )
+
+
+class AvailabilityCreateSpecStoredDayOfWeekTests(SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.data = {
+            "name": "Morning",
+            "slot_type": "open",
+            "slot_size_in_minutes": None,
+            "tokens_per_slot": None,
+            "schedule": str(uuid4()),
+            "availability": [
+                {"day_of_week": 0, "start_time": "09:00:00", "end_time": "13:00:00"}
+            ],
+        }
+
+    def validate_with_stored(self, stored):
+        with patch.object(
+            Availability.objects,
+            "filter",
+            return_value=[SimpleNamespace(availability=stored)],
+        ):
+            return AvailabilityCreateSpec.model_validate(self.data)
+
+    def test_ignores_stored_negative_day_of_week(self):
+        spec = self.validate_with_stored(
+            [{"day_of_week": -1, "start_time": "09:00:00", "end_time": "13:00:00"}]
+        )
+        self.assertEqual(spec.availability[0].day_of_week, 0)
+
+    def test_still_rejects_overlap_with_stored_availability(self):
+        with self.assertRaises(ValidationError):
+            self.validate_with_stored(
+                [{"day_of_week": 0, "start_time": "12:00:00", "end_time": "14:00:00"}]
+            )
