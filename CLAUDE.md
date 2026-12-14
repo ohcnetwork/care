@@ -68,7 +68,7 @@ pipenv run python manage.py test care.emr --keepdb --parallel --shuffle   # host
 ```bash
 pipenv run ruff check --fix .
 pipenv run ruff format .
-pre-commit run --all-files     # what CI runs (on the PR diff)
+pre-commit run --all-files     # local full-file check; CI uses --from-ref/--to-ref
 ```
 
 ## Code Style
@@ -108,7 +108,6 @@ plug_config.py, plugs/ # Plugin system
 ### Settings
 
 - `config.settings.local`: CORS open, console email/SMS, rate limits disabled, `django_extensions`. `DEBUG` comes from `DJANGO_DEBUG` and is **not** forced on.
-- `config.settings.test`: used automatically by `manage.py test`.
 - `config.settings.deployment`: the base for deployed environments. `production` (the wsgi/celery default, JWT-only auth) and `staging` extend it.
 
 ### API conventions
@@ -141,9 +140,8 @@ A typical resource touches these pieces:
 
 ### Tests
 
-- API tests subclass `CareAPITestBase` (`care/utils/tests/base.py`). It provides `create_user`, `create_patient`, `create_facility(user=)`, `create_facility_organization`, `create_encounter`, `create_service_request`, `create_role_with_permissions([perm.name])`, `attach_role_facility_organization_user`, and `attach_role_organization_user`, all built with `model_bakery`. Authenticate with `self.client.force_authenticate(user=...)`.
+- API tests subclass `CareAPITestBase` (`care/utils/tests/base.py`). It provides `create_user`, `create_patient`, `create_facility(user=)`, `create_facility_organization`, `create_encounter`, `create_service_request`, `create_role_with_permissions([perm.name])`, `attach_role_facility_organization_user`, and `attach_role_organization_user`. Authenticate with `self.client.force_authenticate(user=...)`.
 - For facility-wide permissions, attach the role to `facility.default_internal_organization`. For patient-scoped permissions, create a `PatientUser(patient=, user=, role=)`.
-- Valueset validation is stubbed out globally in tests, so any code passes.
 - `model_to_dict(obj)` includes JSON fields at their model defaults (e.g. `body_site={}`), which pydantic specs may reject. Exclude them, or build payloads explicitly.
 
 ### Migrations
@@ -167,7 +165,6 @@ Keep these stable when changing core models or APIs. Don't commit a local `plugi
 - Default branch: `develop`. PRs are squash-merged.
 - Branches are named after the Jira ticket: `ENG-<number>` or `ENG-<number>-<slug>`.
 - PR titles **must** start with `[ENG-<number>]`; CI enforces this. Squashed commits read `[ENG-1314] Title (#3884)`.
-- CI runs lint (pre-commit on the diff) and tests (Docker: checkmigration, load-fixtures, test-coverage).
 
 ## Autonomous AI Workflow
 
