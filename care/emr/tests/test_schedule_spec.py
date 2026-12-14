@@ -5,7 +5,10 @@ from uuid import uuid4
 from django.test import SimpleTestCase, override_settings
 from pydantic import ValidationError
 
-from care.emr.resources.scheduling.schedule.spec import ScheduleCreateSpec
+from care.emr.resources.scheduling.schedule.spec import (
+    AvailabilityDateTimeSpec,
+    ScheduleCreateSpec,
+)
 
 
 @override_settings(TIME_ZONE="Asia/Kolkata", USE_TZ=True)
@@ -121,3 +124,27 @@ class ScheduleCreateSpecDateTests(SimpleTestCase):
                     "valid_to": "2026-10-25",
                 }
             )
+
+
+class AvailabilityDateTimeSpecDayOfWeekTests(SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.data = {"start_time": "09:00:00", "end_time": "13:00:00"}
+
+    def test_accepts_every_weekday(self):
+        for day_of_week in range(7):
+            with self.subTest(day_of_week=day_of_week):
+                spec = AvailabilityDateTimeSpec.model_validate(
+                    {**self.data, "day_of_week": day_of_week}
+                )
+                self.assertEqual(spec.day_of_week, day_of_week)
+
+    def test_rejects_day_of_week_outside_monday_to_sunday(self):
+        for day_of_week in [-5, -1, 7]:
+            with (
+                self.subTest(day_of_week=day_of_week),
+                self.assertRaises(ValidationError),
+            ):
+                AvailabilityDateTimeSpec.model_validate(
+                    {**self.data, "day_of_week": day_of_week}
+                )

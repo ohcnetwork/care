@@ -44,7 +44,7 @@ class SchedulableResourceTypeOptions(str, Enum):
 
 
 class AvailabilityDateTimeSpec(EMRResource):
-    day_of_week: int = Field(le=6)
+    day_of_week: int = Field(ge=0, le=6)
     start_time: datetime.time
     end_time: datetime.time
 
