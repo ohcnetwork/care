@@ -17,7 +17,7 @@ from care.emr.models import (
 )
 from care.emr.models.action import Action
 from care.emr.models.scheduling.token import Token, TokenCategory, TokenQueue
-from care.emr.resources.encounter.constants import ClassChoices
+from care.emr.resources.encounter.constants import ClassChoices, StatusChoices
 from care.emr.resources.scheduling.schedule.spec import (
     SchedulableResourceTypeOptions,
     SlotTypeOptions,
@@ -273,6 +273,64 @@ class TestBookingViewSet(CareAPITestBase):
             },
         )
         self.assertEqual(response.status_code, 200)
+
+    def test_list_booking_with_multiple_organizations(self):
+        """Appointments from all selected organizations should be returned."""
+        permissions = [SchedulePermissions.can_write_schedule.name]
+        role = self.create_role_with_permissions(permissions)
+
+        # Give the requesting user access to the first organization.
+        self.attach_role_facility_organization_user(
+            self.organization, self.user, role
+        )
+
+        # Create a second organization in the same facility.
+        organization_2 = self.create_facility_organization(
+            facility=self.facility
+        )
+        self.attach_role_facility_organization_user(
+            organization_2, self.user, role
+        )
+
+        # Create a second practitioner and associate them with organization 2.
+        practitioner_2 = self.create_user()
+        self.attach_role_facility_organization_user(
+            organization_2, practitioner_2, role
+        )
+
+        resource_2 = self.create_resource(user=practitioner_2)
+
+        # Create a schedule and appointment for the second practitioner.
+        schedule_2 = self.create_schedule(resource=resource_2)
+        availability_2 = self.create_availability(schedule=schedule_2)
+        slot_2 = self.create_slot(
+            resource=resource_2,
+            availability=availability_2,
+        )
+
+        # Create one appointment for each organization.
+        booking_1 = self.create_booking()
+        booking_2 = self.create_booking(token_slot=slot_2)
+
+        response = self.client.get(
+            self.base_url,
+            {
+                "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+                "organization_ids": (
+                    f"{self.organization.external_id},"
+                    f"{organization_2.external_id}"
+                ),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        returned_ids = {
+            str(booking["id"]) for booking in response.data["results"]
+        }
+
+        self.assertIn(str(booking_1.external_id), returned_ids)
+        self.assertIn(str(booking_2.external_id), returned_ids)
+        self.assertEqual(len(returned_ids), 2)
 
     def test_list_booking_without_permissions(self):
         """Users without can_list_user_booking permission cannot list bookings."""
@@ -1542,6 +1600,16 @@ class TestOtpSlotViewSet(CareAPITestBase):
         data.update(kwargs)
         return TokenBooking.objects.create(**data)
 
+    def create_appointment_with_encounter(self, status, *, encounter_patient=None):
+        encounter = self.create_encounter(
+            patient=encounter_patient or self.patient,
+            facility=self.facility,
+            organization=self.organization,
+            status=status,
+            external_identifier="internal-encounter-reference",
+        )
+        return self.create_appointment(associated_encounter=encounter)
+
     def create_slot(self, **kwargs):
         data = {
             "resource": self.resource,
@@ -1639,6 +1707,7 @@ class TestOtpSlotViewSet(CareAPITestBase):
         )
         response = self.client.post(url, data, format="json")
         self.assertContains(response, BookingStatusChoices.booked.value)
+        self.assertEqual(response.data["associated_encounter"], {})
 
     def test_create_appointment_of_another_patient(self):
         """OTP authenticated users cannot create appointments for other patients."""
@@ -1679,6 +1748,23 @@ class TestOtpSlotViewSet(CareAPITestBase):
             status_code=400,
         )
 
+    @override_settings(OTP_QUERYSET_ENABLED=False)
+    def test_cancel_appointment_returns_linked_encounter(self):
+        booking = self.create_appointment_with_encounter(StatusChoices.in_progress)
+        response = self.client.post(
+            reverse("otp-slots-cancel-appointment"),
+            {
+                "patient": booking.patient.external_id,
+                "appointment": booking.external_id,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["associated_encounter"]["id"],
+            str(booking.associated_encounter.external_id),
+        )
+
     def test_cancel_appointment_of_another_patient(self):
         """OTP authenticated users cannot cancel appointments of other patients."""
         other_patient = self.create_patient(phone_number="+917777777778")
@@ -1708,6 +1794,38 @@ class TestOtpSlotViewSet(CareAPITestBase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["results"]), 0)
+
+    @override_settings(OTP_QUERYSET_ENABLED=False)
+    def test_get_appointments_returns_linked_encounters(self):
+        completed = self.create_appointment_with_encounter(StatusChoices.completed)
+        in_progress = self.create_appointment_with_encounter(StatusChoices.in_progress)
+        same_phone_patient = self.create_patient(phone_number=self.patient.phone_number)
+        inconsistent = self.create_appointment_with_encounter(
+            StatusChoices.completed, encounter_patient=same_phone_patient
+        )
+        deleted = self.create_appointment_with_encounter(StatusChoices.completed)
+        deleted.associated_encounter.delete()
+        response = self.client.get(reverse("otp-slots-get-appointments"))
+
+        self.assertEqual(response.status_code, 200)
+        results = {
+            booking["id"]: booking["associated_encounter"]
+            for booking in response.data["results"]
+        }
+        for booking in (completed, in_progress):
+            with self.subTest(booking=booking.external_id):
+                encounter = booking.associated_encounter
+                self.assertEqual(
+                    results[str(booking.external_id)],
+                    {
+                        "id": str(encounter.external_id),
+                        "status": encounter.status,
+                        "period": {},
+                        "priority": encounter.priority,
+                    },
+                )
+        self.assertEqual(results[str(inconsistent.external_id)], {})
+        self.assertEqual(results[str(deleted.external_id)], {})
 
 
 @ignore_warnings(category=RuntimeWarning, message=r".*received a naive datetime.*")

@@ -6,7 +6,7 @@ Tag configs include what tags are available for a resource and their configurati
 from enum import Enum
 
 from django.db.models.signals import post_save
-from pydantic import UUID4, BaseModel, model_validator
+from pydantic import UUID4, BaseModel, field_validator, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.exceptions import ValidationError
 
@@ -125,6 +125,13 @@ class TagConfigBaseSpec(EMRResource):
     status: TagStatus
     metadata: TagConfigMetadata | None = None
     expiry_metadata: TagConfigExpiryMetadata | MISSING = MISSING
+
+    @field_validator("display")
+    @classmethod
+    def validate_display(cls, value):
+        if not value.strip():
+            raise ValueError("Display cannot be empty")
+        return value.strip()
 
 
 class TagConfigUpdateSpec(TagConfigBaseSpec):

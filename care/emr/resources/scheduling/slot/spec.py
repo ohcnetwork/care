@@ -8,6 +8,7 @@ from care.emr.models import TokenBooking
 from care.emr.models.scheduling.booking import TokenSlot
 from care.emr.resources.base import EMRResource, model_from_cache
 from care.emr.resources.charge_item.spec import ChargeItemReadSpec
+from care.emr.resources.encounter.otp_based_flow import OTPEncounterBaseSpec
 from care.emr.resources.facility.spec import FacilityBareMinimumSpec
 from care.emr.resources.patient.otp_based_flow import PatientOTPReadSpec
 from care.emr.resources.patient.spec import PatientRetrieveSpec
@@ -147,11 +148,22 @@ class TokenBookingBaseReadSpec(TokenBookingBaseSpec):
 
 class TokenBookingOTPReadSpec(TokenBookingBaseReadSpec):
     patient: PatientOTPReadSpec
+    associated_encounter: dict = {}
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
         super().perform_extra_serialization(mapping, obj)
         mapping["patient"] = PatientOTPReadSpec.serialize(obj.patient).to_json()
+        encounter = obj.associated_encounter
+        if (
+            encounter is not None
+            and not encounter.deleted
+            and encounter.patient_id == obj.patient_id
+            and encounter.facility_id == obj.token_slot.resource.facility_id
+        ):
+            mapping["associated_encounter"] = OTPEncounterBaseSpec.serialize(
+                encounter
+            ).to_json()
 
 
 class TokenBookingReadSpec(TokenBookingBaseReadSpec):

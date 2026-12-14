@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from django.urls import reverse
 from model_bakery import baker
 
+from care.emr.resources.encounter.constants import ClassChoices
 from care.security.permissions.encounter import EncounterPermissions
 from care.security.permissions.patient import PatientPermissions
 from care.utils.tests.base import CareAPITestBase
@@ -92,6 +93,37 @@ class TestMedicationRequestApi(CareAPITestBase):
         """
         response = self.client.get(self.base_url)
         self.assertEqual(response.status_code, 403)
+
+    def test_list_medication_request_filter_by_encounter_class(self):
+        permissions = [PatientPermissions.can_view_clinical_data.name]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        inpatient_encounter = self.create_encounter(
+            patient=self.patient,
+            facility=self.facility,
+            organization=self.organization,
+            encounter_class=ClassChoices.imp.value,
+        )
+        outpatient_encounter = self.create_encounter(
+            patient=self.patient,
+            facility=self.facility,
+            organization=self.organization,
+            encounter_class=ClassChoices.amb.value,
+        )
+        inpatient_request = self.create_medication_request(
+            encounter=inpatient_encounter
+        )
+        self.create_medication_request(encounter=outpatient_encounter)
+
+        response = self.client.get(
+            self.base_url, {"encounter_class": ClassChoices.imp.value}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in response.data["results"]],
+            [str(inpatient_request.external_id)],
+        )
 
     def test_create_medication_request_with_permission(self):
         """

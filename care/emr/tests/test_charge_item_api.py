@@ -791,6 +791,36 @@ class TestChargeItemViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["title"], "Updated Title")
 
+    def test_update_charge_item_with_performer_not_in_facility(self):
+        """Updating with a performer outside the facility is rejected."""
+        self.authenticate_with(*UPDATE_PERMISSIONS)
+        charge_item = self.create_charge_item()
+        outsider = self.create_user()
+
+        response = self.update_charge_item(
+            charge_item, performer_actor=outsider.external_id
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(
+            "Performer is not associated with the facility", str(response.data)
+        )
+        charge_item.refresh_from_db()
+        self.assertIsNone(charge_item.performer_actor)
+
+    def test_update_charge_item_with_performer_in_facility(self):
+        """Updating with a performer from the facility stores the performer."""
+        self.authenticate_with(*UPDATE_PERMISSIONS)
+        charge_item = self.create_charge_item()
+
+        response = self.update_charge_item(
+            charge_item, performer_actor=self.user.external_id
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        charge_item.refresh_from_db()
+        self.assertEqual(charge_item.performer_actor_id, self.user.id)
+
     def test_update_charge_item_without_permission(self):
         """Updating a charge item with only read permission is forbidden."""
         self.authenticate_with(*READ_PERMISSIONS)
