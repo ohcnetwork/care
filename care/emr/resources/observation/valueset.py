@@ -145,6 +145,89 @@ CARE_UCUM_UNITS.register_valueset(
 CARE_UCUM_UNITS.register_as_system()
 
 
+UCUM_SYSTEM = "http://unitsofmeasure.org"
+
+# Short UCUM unit lists for quick pickers. The concept order is the order the
+# clients offer the units in, and the first unit is their default.
+
+CARE_DOSAGE_UNITS = CareValueset(
+    "Dosage Units", "system-dosage-units", ValueSetStatusOptions.active.value
+)
+
+CARE_DOSAGE_UNITS.register_valueset(
+    ValueSetCompose(
+        include=[
+            {
+                "system": UCUM_SYSTEM,
+                "concept": [
+                    {"code": "{tbl}", "display": "tablets"},
+                    {"code": "g", "display": "gram"},
+                    {"code": "mg", "display": "milligram"},
+                    {"code": "ug", "display": "microgram"},
+                    {"code": "mL", "display": "milliliter"},
+                    {"code": "[drp]", "display": "drop"},
+                    {"code": "[iU]", "display": "international unit"},
+                    {"code": "{count}", "display": "count"},
+                ],
+            }
+        ]
+    )
+)
+
+CARE_DOSAGE_UNITS.register_as_system()
+
+
+CARE_SPECIMEN_QUANTITY_UNITS = CareValueset(
+    "Specimen Quantity Units",
+    "system-specimen-quantity-units",
+    ValueSetStatusOptions.active.value,
+)
+
+CARE_SPECIMEN_QUANTITY_UNITS.register_valueset(
+    ValueSetCompose(
+        include=[
+            {
+                "system": UCUM_SYSTEM,
+                "concept": [
+                    {"code": "mg", "display": "milligram"},
+                    {"code": "g", "display": "gram"},
+                    {"code": "mL", "display": "milliliter"},
+                    {"code": "[drp]", "display": "drop"},
+                    {"code": "ug", "display": "microgram"},
+                ],
+            }
+        ]
+    )
+)
+
+CARE_SPECIMEN_QUANTITY_UNITS.register_as_system()
+
+
+CARE_TIME_UNITS = CareValueset(
+    "Units of Time", "system-time-units", ValueSetStatusOptions.active.value
+)
+
+CARE_TIME_UNITS.register_valueset(
+    ValueSetCompose(
+        include=[
+            {
+                "system": UCUM_SYSTEM,
+                "concept": [
+                    {"code": "min", "display": "minute"},
+                    {"code": "h", "display": "hour"},
+                    {"code": "d", "display": "day"},
+                    {"code": "wk", "display": "week"},
+                    {"code": "mo", "display": "month"},
+                    {"code": "a", "display": "year"},
+                ],
+            }
+        ]
+    )
+)
+
+CARE_TIME_UNITS.register_as_system()
+
+
 CARE_OBSERVATION_INTERPRETATION_NORMAL = CareValueset(
     "Normal Coded Value Set",
     "system-normal-coded-valueset",
