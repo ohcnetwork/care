@@ -12,7 +12,10 @@ from care.emr.resources.inventory.product_knowledge.valueset import (
     CARE_SUBSTANCE_VALUSET,
     MEDICATION_FORM_CODES,
 )
-from care.emr.resources.observation.valueset import CARE_UCUM_UNITS
+from care.emr.resources.observation.valueset import (
+    CARE_DOSAGE_UNITS,
+    CARE_UCUM_UNITS,
+)
 from care.emr.resources.resource_category.spec import ResourceCategoryReadSpec
 from care.emr.resources.specimen.spec import DurationSpec
 from care.emr.tagging.base import SingleFacilityTagManager
@@ -102,7 +105,9 @@ class BaseProductKnowledgeSpec(EMRResource):
     status: ProductKnowledgeStatusOptions
     product_type: ProductTypeOptions
     code: Coding | None = None
-    base_unit: ValueSetBoundCoding[CARE_UCUM_UNITS.slug]
+    # Clients offer the dosage units, which an instance may switch to another
+    # terminology, such as SNOMED CT. Any UCUM unit stays valid as well.
+    base_unit: ValueSetBoundCoding[CARE_DOSAGE_UNITS.slug, CARE_UCUM_UNITS.slug]
     name: str
     names: list[ProductName] | None = None
     storage_guidelines: list[StorageGuideline] | None = None
