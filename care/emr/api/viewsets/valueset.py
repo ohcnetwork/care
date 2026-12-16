@@ -1,5 +1,6 @@
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Q
 from django_filters import rest_framework as filters
@@ -192,10 +193,24 @@ class ValueSetViewSet(EMRModelViewSet):
     def authorize_destroy(self, instance):
         self.authorize_update(self.request, instance)
 
+    def validate_unique_slug(self, instance):
+        # Slug uniqueness is scoped by auth_context in the model constraints;
+        # check them before saving so a duplicate is a 400, not a 500.
+        try:
+            instance.validate_constraints()
+        except DjangoValidationError as e:
+            raise ValidationError("A value set with this slug already exists") from e
+
+    def perform_create(self, instance):
+        instance.created_by = self.request.user
+        self.validate_unique_slug(instance)
+        return super().perform_create(instance)
+
     def perform_update(self, instance):
         if instance.inherited:
             old_obj = ValuesetDatabaseModel.objects.get(id=instance.id)
             instance.slug = old_obj.slug
+        self.validate_unique_slug(instance)
         return super().perform_update(instance)
 
     def get_queryset(self):

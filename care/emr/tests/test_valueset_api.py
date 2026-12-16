@@ -724,3 +724,59 @@ class TestValueSetRecentViews(ValueSetTestBase):
         url = self.get_action_url("clear-recent-views", self.valueset.external_id)
         response = self.client.post(url, format="json")
         self.assertEqual(response.status_code, 200)
+
+
+class TestValueSetSlugUniqueness(ValueSetTestBase):
+    """Duplicate slugs are rejected per auth context instead of failing on save."""
+
+    def setUp(self):
+        super().setUp()
+        self.facility = self.create_facility(user=self.user)
+
+    def _payload(self, slug):
+        return {
+            "slug": slug,
+            "name": slug,
+            "description": "desc",
+            "status": "active",
+            "disable_composition": False,
+            "compose": {"include": [{"system": "http://snomed.info/sct"}]},
+        }
+
+    def _create(self, slug, auth_context="instance", facility=None):
+        payload = {
+            **self._payload(slug),
+            "auth_context": auth_context,
+            "inherited": False,
+        }
+        if facility:
+            payload["facility"] = str(facility.external_id)
+        return self.client.post(self.list_url, payload, format="json")
+
+    def test_duplicate_instance_slug_returns_400(self):
+        response = self._create("test-valueset")
+        self.assertEqual(response.status_code, 400, response.content)
+
+    def test_duplicate_facility_slug_returns_400(self):
+        self.assertEqual(
+            self._create("fac-vs", "facility", self.facility).status_code, 200
+        )
+        response = self._create("fac-vs", "facility", self.facility)
+        self.assertEqual(response.status_code, 400, response.content)
+
+    def test_same_slug_in_other_facility_is_allowed(self):
+        self.assertEqual(
+            self._create("fac-vs", "facility", self.facility).status_code, 200
+        )
+        other = self.create_facility(user=self.user)
+        response = self._create("fac-vs", "facility", other)
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_update_to_existing_slug_returns_400(self):
+        other = self._create("other-valueset").json()
+        response = self.client.put(
+            self.get_detail_url(other["id"]),
+            self._payload("test-valueset"),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400, response.content)
