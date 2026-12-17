@@ -32,13 +32,17 @@ def to_slug(question):
     return True
 
 
-def convert_questions(questions, convert):
+def convert_questions(questions, undo):
+    """Convert every question, nested ones included. Returns True if any changed."""
     changed = False
     for question in questions or []:
         if not isinstance(question, dict):
             continue
-        changed |= convert(question)
-        changed |= convert_questions(question.get("questions"), convert)
+        if undo:
+            changed |= to_slug(question)
+        else:
+            changed |= to_config(question)
+        changed |= convert_questions(question.get("questions"), undo)
     return changed
 
 
@@ -59,7 +63,6 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        convert = to_slug if options["undo"] else to_config
         updated = 0
         with transaction.atomic():
             # _base_manager includes soft-deleted rows and older revisions.
@@ -67,7 +70,7 @@ class Command(BaseCommand):
             for questionnaire in questionnaires.iterator(chunk_size=500):
                 if not isinstance(questionnaire.questions, list):
                     continue
-                if not convert_questions(questionnaire.questions, convert):
+                if not convert_questions(questionnaire.questions, options["undo"]):
                     continue
                 updated += 1
                 if options["dry_run"]:
