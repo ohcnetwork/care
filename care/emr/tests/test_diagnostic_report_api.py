@@ -674,6 +674,55 @@ class DiagnosticReportAPITestCases(CareAPITestBase):
                     [item["id"] for item in response.data["results"]], expected_ids
                 )
 
+    def test_get_unique_reports_returns_distinct_codings(self):
+        url = reverse(
+            "diagnostic_report-get-unique-reports",
+            kwargs={"patient_external_id": self.patient.external_id},
+        )
+        code = {"system": "http://loinc.org", "code": "24323-8", "display": "CMP"}
+        other_system_code = {**code, "system": "http://example.org"}
+        self.create_diagnostic_report(code={**code, "display": "Old display"})
+        self.create_diagnostic_report(code=code)
+        self.create_diagnostic_report(code=other_system_code, status="preliminary")
+        self.create_diagnostic_report(code=None)
+        self.create_diagnostic_report(code={**code, "code": "deleted"}, deleted=True)
+        self.client.force_authenticate(user=self.superuser)
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertCountEqual(response.data, [code, other_system_code])
+
+        response = self.client.get(url, {"status": "final"})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, [code])
+
+    def test_get_unique_reports_checks_service_request_permission(self):
+        url = reverse(
+            "diagnostic_report-get-unique-reports",
+            kwargs={"patient_external_id": self.patient.external_id},
+        )
+        code = {"system": "http://loinc.org", "code": "24323-8"}
+        self.create_diagnostic_report(code=code)
+        self.client.force_authenticate(user=self.user)
+        params = {"service_request": self.service_request.external_id}
+
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 403, response.data)
+
+        self.attach_role_facility_organization_user(
+            self.facility_organization,
+            self.user,
+            self.create_role_with_permissions(
+                [DiagnosticReportPermissions.can_read_diagnostic_report.name]
+            ),
+        )
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 403, response.data)
+
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, [code])
+
     # Testcases for updating a diagnostic report status
 
     def test_update_diagnostic_report_as_superuser(self):

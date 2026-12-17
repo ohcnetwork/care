@@ -9,6 +9,12 @@ from pydantic import UUID4, Field, field_validator, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.exceptions import ValidationError
 
+from care.emr.extensions.base import ExtensionResource
+from care.emr.extensions.validator import (
+    ExtensionListRenderer,
+    ExtensionRetrieveRenderer,
+    ExtensionValidator,
+)
 from care.emr.models.organization import FacilityOrganization, FacilityOrganizationUser
 from care.emr.models.scheduling.booking import TokenSlot
 from care.emr.models.scheduling.schedule import Availability, Schedule
@@ -134,18 +140,21 @@ class AvailabilityCreateSpec(AvailabilityForScheduleSpec):
 class ScheduleBaseSpec(EMRResource):
     __model__ = Schedule
     __exclude__ = ["resource", "facility"]
+    ___extension_resource_type__ = ExtensionResource.schedule
 
     id: UUID4 | None = None
     is_public: bool
     encounter_type: ClassChoices | None = None
+    questionnaire_id: str | None = None
 
 
-class ScheduleWriteSpec(ScheduleBaseSpec):
+class ScheduleWriteSpec(ExtensionValidator, ScheduleBaseSpec):
     __exclude__ = [*ScheduleBaseSpec.__exclude__, "organizations", "care_team"]
 
     organizations: list[UUID4] = Field(default_factory=list)
     care_team: list[EncounterCareTeamMemberSpec] = Field(default_factory=list)
     encounter_type: ClassChoices | None | MISSING = MISSING
+    questionnaire_id: str | None | MISSING = MISSING
 
     def perform_extra_deserialization(self, is_update, obj):
         facility_id = obj.resource.facility_id if is_update else obj.facility.id
@@ -282,10 +291,11 @@ def serialize_schedule_metadata(obj):
         ],
         "care_team": serialize_care_team(obj.care_team),
         "encounter_type": obj.encounter_type,
+        "questionnaire_id": obj.questionnaire_id,
     }
 
 
-class ScheduleReadSpec(ScheduleBaseSpec):
+class ScheduleReadSpec(ExtensionListRenderer, ScheduleBaseSpec):
     name: str
     valid_from: datetime.datetime
     valid_to: datetime.datetime
@@ -299,6 +309,7 @@ class ScheduleReadSpec(ScheduleBaseSpec):
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
+        super().perform_extra_serialization(mapping, obj)
         mapping["id"] = obj.external_id
 
         cls.serialize_audit_users(mapping, obj)
@@ -319,7 +330,7 @@ class ScheduleReadSpec(ScheduleBaseSpec):
         )
 
 
-class ScheduleRetrieveSpec(ScheduleReadSpec):
+class ScheduleRetrieveSpec(ExtensionRetrieveRenderer, ScheduleReadSpec):
     organizations: list[dict] = Field(default_factory=list)
     care_team: list[dict] = Field(default_factory=list)
 

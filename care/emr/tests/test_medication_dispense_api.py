@@ -676,6 +676,52 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
         self.assertIsNotNone(response.data["charge_item"])
         self.assertEqual(response.data["charge_item"]["status"], "aborted")
 
+    def test_cancel_medication_dispense_without_chargeitem_resets_authorizing_request(
+        self,
+    ):
+        """
+        Cancelling a dispense whose product has no charge item definition must
+        still reset the medication request's dispense status.
+        """
+        self.client.force_authenticate(user=self.superuser)
+        product = self.create_product(
+            facility=self.facility,
+            product_type="medication",
+            product_knowledge=self.product_knowledge,
+        )
+        inventory_item = self.create_inventory_item(
+            location=self.location,
+            product=product,
+            status="active",
+            net_content=50,
+        )
+        data = self.generate_medication_dispense_data(
+            item=str(inventory_item.external_id),
+            authorizing_request=str(self.medication_request.external_id),
+            fully_dispensed=True,
+        )
+        response = self.client.post(self.generate_base_url(), data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["charge_item"])
+        self.medication_request.refresh_from_db()
+        self.assertEqual(
+            self.medication_request.dispense_status,
+            MedicationRequestDispenseStatus.complete.value,
+        )
+
+        response = self.client.put(
+            self.get_detail_url(response.data["id"]),
+            {"status": MedicationDispenseStatus.cancelled.value},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["authorizing_request"])
+        self.medication_request.refresh_from_db()
+        self.assertEqual(
+            self.medication_request.dispense_status,
+            MedicationRequestDispenseStatus.incomplete.value,
+        )
+
     def test_cancel_medication_dispense_without_authorizing_request(self):
         """
         Test cancelling a medication dispense which does not have an authorizing request should update the medication dispense status to cancelled without any error
