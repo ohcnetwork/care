@@ -11,7 +11,11 @@ def convert_questions(questions):
             continue
         value_set = question.get("answer_value_set")
         if isinstance(value_set, str):
-            question["answer_value_set"] = {"slug": value_set} if value_set else None
+            if value_set:
+                question["answer_value_set"] = {"slug": value_set}
+            else:
+                # Drop it, matching how 3.1 saves questions with no value set.
+                del question["answer_value_set"]
             changed = True
         if convert_questions(question.get("questions")):
             changed = True
