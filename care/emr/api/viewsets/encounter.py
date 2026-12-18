@@ -210,20 +210,10 @@ class EncounterViewSet(
                 )
                 instance.patient.build_facility_identifiers(instance.facility.id)
                 instance.patient.save(update_fields=["facility_identifiers"])
-                self._action_results = self.perform_actions(instance)
                 transaction.on_commit(lock.release)
             except Exception:
                 lock.release()
                 raise
-
-    def get_facility_from_instance(self, instance):
-        return instance.facility
-
-    def handle_create(self, request_data):
-        self._action_results = []
-        data = super().handle_create(request_data)
-        data["_actions"] = self._action_results
-        return data
 
     def perform_update(self, instance):
         with transaction.atomic():
