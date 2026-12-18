@@ -11,6 +11,8 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
 
+from care.action_evaluator.context_engine.contexts.core import EncounterContext
+from care.emr.api.viewsets.action_base import EMRActionBaseViewSet
 from care.emr.api.viewsets.base import (
     EMRBaseViewSet,
     EMRCreateMixin,
@@ -29,6 +31,7 @@ from care.emr.models import (
     Patient,
 )
 from care.emr.models.patient import PatientIdentifier, PatientIdentifierConfig
+from care.emr.resources.action.spec import ActionContextOptions
 from care.emr.resources.encounter.constants import COMPLETED_CHOICES, StatusChoices
 from care.emr.resources.encounter.spec import (
     EncounterCareTeamMemberWriteSpec,
@@ -114,8 +117,12 @@ class EncounterViewSet(
     EMRUpdateMixin,
     EMRListMixin,
     EMRTagMixin,
+    EMRActionBaseViewSet,
     EMRBaseViewSet,
 ):
+    ACTION_CONTEXT = ActionContextOptions.ENCOUNTER.value
+    ACTION_CONTEXT_CLASS = EncounterContext
+
     database_model = Encounter
     pydantic_model = EncounterCreateSpec
     pydantic_update_model = EncounterUpdateSpec
