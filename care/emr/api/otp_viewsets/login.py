@@ -82,7 +82,54 @@ def failure_count(phone_number: str) -> int:
     return total or 0
 
 
+def _send_whatsapp_otp(phone_number: str, otp_value: str) -> None:
+    import json
+    import os
+    import urllib.request
+
+    from care.users.models import PlugConfig
+
+    cfg = PlugConfig.objects.filter(slug="whatsapp-otp").first()
+    meta = (cfg.meta or {}) if cfg else {}
+
+    api_key = meta.get("api_key") or os.environ.get("IT4B_WHATSAPP_API_KEY", "")
+    if not api_key:
+        raise RuntimeError("IT4B_WHATSAPP_API_KEY is not configured")
+    api_url = (meta.get("api_url") or os.environ.get("IT4B_WHATSAPP_API_URL", "https://wa.it4b.in")).rstrip("/")
+    phone_id = meta.get("phone_number_id") or os.environ.get("IT4B_WHATSAPP_PHONE_NUMBER_ID", "1041242705729158")
+    template_name = meta.get("template_name") or "otp_verify_code"
+
+    cleaned = "".join(c for c in str(phone_number) if c.isdigit() or c == "+")
+    if not cleaned.startswith("+"):
+        cleaned = f"+91{cleaned.lstrip('0')}"
+
+    payload = json.dumps(
+        {
+            "phone_number_id": phone_id,
+            "to": cleaned,
+            "template_name": template_name,
+            "language": "en_US",
+            "parameters": [otp_value],
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        f"{api_url}/api/v1/messages/send-template",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        if resp.status >= 400:
+            raise RuntimeError(f"WhatsApp API error: HTTP {resp.status}")
+
+
 def send_otp(phone_number, otp_type: type[BaseOTPType]):
+    import os
+
     with OTPSendLock(phone_number):
         if failure_count(phone_number) >= settings.OTP_MAX_FAILURES:
             raise Throttled(detail="Too many failed login attempts. Try again later.")
@@ -95,9 +142,19 @@ def send_otp(phone_number, otp_type: type[BaseOTPType]):
             raise ValidationError({"phone_number": "Max Retries has exceeded"})
 
         otp_value = (
-            generate_otp(settings.OTP_LENGTH) if settings.IS_PRODUCTION else "45612"
+            generate_otp(settings.OTP_LENGTH)
+            if (settings.IS_PRODUCTION or os.environ.get("IT4B_WHATSAPP_API_KEY"))
+            else "45612"
         )
-        if settings.USE_SMS:
+        if os.environ.get("IT4B_WHATSAPP_API_KEY"):
+            try:
+                _send_whatsapp_otp(phone_number, otp_value)
+            except Exception as e:
+                logger.error(e)
+                raise ValidationError(
+                    {"error": "Error while sending WhatsApp OTP. Contact admin."}
+                ) from e
+        elif settings.USE_SMS:
             try:
                 content = otp_type.render_content(otp_value)
                 sms.send_text_message(
