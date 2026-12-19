@@ -130,9 +130,6 @@ class AvailabilityCreateSpec(AvailabilityForScheduleSpec):
                         end_time=availability["end_time"],
                     )
                     for availability in availability.availability
-                    # Entries saved before day_of_week had a lower bound can hold a
-                    # negative day. They never match a real weekday, so they cannot
-                    # overlap and must not fail validation of the new availability.
                     if availability["day_of_week"] in range(7)
                 ]
             )
