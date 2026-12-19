@@ -7,6 +7,7 @@ from django.urls import reverse
 from care.emr.locks.questionnaire import QuestionnaireLock
 from care.emr.models.action import Action
 from care.emr.models.questionnaire import Questionnaire
+from care.security.permissions.actions import ActionConfigurationPermissions
 from care.utils.tests.base import CareAPITestBase
 
 
@@ -85,20 +86,99 @@ class ActionConfigurationAPITests(CareAPITestBase):
         self.assertEqual(action.name, self.payload["name"])
         self.assertEqual(Action.objects.count(), 1)
 
-    def test_facility_actions_cannot_be_managed_through_instance_api(self):
-        response = self.client.post(
+    def create_facility_action_permitted_user(self):
+        user = self.create_user()
+        role = self.create_role_with_permissions(
+            [
+                ActionConfigurationPermissions.can_write_facility_action_configuration.name
+            ]
+        )
+        self.attach_role_facility_organization_user(
+            self.facility.default_internal_organization, user, role
+        )
+        return user
+
+    def create_facility_action_via_api(self):
+        return self.client.post(
             reverse("action-configuration-list"),
             self.payload | {"facility": str(self.facility.external_id)},
             format="json",
         )
+
+    def update_facility_action_via_api(self, action):
+        return self.client.put(
+            self.detail_url(action), {"name": "Edited"}, format="json"
+        )
+
+    # Create
+
+    def test_superuser_can_create_facility_action(self):
+        response = self.create_facility_action_via_api()
+        self.assertEqual(response.status_code, 200, response.data)
+        action = Action.objects.get(external_id=response.data["id"])
+        self.assertEqual(action.facility, self.facility)
+
+    def test_user_with_permission_can_create_facility_action(self):
+        user = self.create_facility_action_permitted_user()
+        self.client.force_authenticate(user)
+        response = self.create_facility_action_via_api()
+        self.assertEqual(response.status_code, 200, response.data)
+        action = Action.objects.get(external_id=response.data["id"])
+        self.assertEqual(action.facility, self.facility)
+        self.assertEqual(action.created_by, user)
+
+    def test_user_without_permission_cannot_create_facility_action(self):
+        self.client.force_authenticate(self.create_user())
+        response = self.create_facility_action_via_api()
         self.assertEqual(response.status_code, 403, response.data)
+        self.assertFalse(Action.objects.exists())
+
+    # Update
+
+    def test_superuser_can_update_facility_action(self):
         action = self.create_action(facility=self.facility)
-        for method, payload in (("put", {"name": "Edited"}), ("delete", {})):
-            with self.subTest(method=method):
-                response = getattr(self.client, method)(
-                    self.detail_url(action), payload, format="json"
-                )
-                self.assertEqual(response.status_code, 403, response.data)
+        response = self.update_facility_action_via_api(action)
+        self.assertEqual(response.status_code, 200, response.data)
+        action.refresh_from_db()
+        self.assertEqual(action.name, "Edited")
+
+    def test_user_with_permission_can_update_facility_action(self):
+        action = self.create_action(facility=self.facility)
+        self.client.force_authenticate(self.create_facility_action_permitted_user())
+        response = self.update_facility_action_via_api(action)
+        self.assertEqual(response.status_code, 200, response.data)
+        action.refresh_from_db()
+        self.assertEqual(action.name, "Edited")
+
+    def test_user_without_permission_cannot_update_facility_action(self):
+        action = self.create_action(facility=self.facility)
+        self.client.force_authenticate(self.create_user())
+        response = self.update_facility_action_via_api(action)
+        self.assertEqual(response.status_code, 403, response.data)
+        action.refresh_from_db()
+        self.assertEqual(action.name, self.payload["name"])
+
+    # Delete
+
+    def test_superuser_can_delete_facility_action(self):
+        action = self.create_action(facility=self.facility)
+        response = self.client.delete(self.detail_url(action))
+        self.assertEqual(response.status_code, 204, response.data)
+        self.assertFalse(Action.objects.filter(pk=action.pk).exists())
+
+    def test_user_with_permission_can_delete_facility_action(self):
+        action = self.create_action(facility=self.facility)
+        self.client.force_authenticate(self.create_facility_action_permitted_user())
+        response = self.client.delete(self.detail_url(action))
+        self.assertEqual(response.status_code, 204, response.data)
+        self.assertFalse(Action.objects.filter(pk=action.pk).exists())
+
+    def test_user_without_permission_cannot_delete_facility_action(self):
+        action = self.create_action(facility=self.facility)
+        self.client.force_authenticate(self.create_user())
+        response = self.client.delete(self.detail_url(action))
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertTrue(Action.objects.filter(pk=action.pk).exists())
 
     def test_creation_validates_context_and_name(self):
         for values in ({"action_context": "UNKNOWN"}, {"name": "x" * 255}):

@@ -119,6 +119,7 @@ class EncounterViewSet(
     EMRTagMixin,
     EMRActionBaseViewSet,
     EMRBaseViewSet,
+    EMRActionBaseViewSet,
 ):
     ACTION_CONTEXT = ActionContextOptions.ENCOUNTER.value
     ACTION_CONTEXT_CLASS = EncounterContext
@@ -135,6 +136,10 @@ class EncounterViewSet(
         OrderingFilter,
         SingleFacilityTagFilter,
     ]
+    ACTION_CONTEXT = ActionContextOptions.ENCOUNTER.value
+    ACTION_CONTEXT_CLASS = EncounterContext
+    PERFORM_INDEPENDENT_ACTIONS = True
+
     ordering_fields = ["created_date", "modified_date"]
     resource_type = TagResource.encounter
 

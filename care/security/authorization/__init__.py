@@ -1,4 +1,5 @@
 from .account import *  # noqa
+from .actions import *  # noqa
 from .activity_definition import *  # noqa
 from .base import *  # noqa
 from .booking import *  # noqa
