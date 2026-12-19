@@ -645,6 +645,54 @@ class TestPatientViewSet(CareAPITestBase):
             ).exists()
         )
 
+    def test_update_identifier_clear_optional_empty_value(self):
+        patient_id, _, _, _ = self._setup_patient_with_write_permission()
+        config = PatientIdentifierConfig.objects.create(
+            status="active",
+            config={
+                "use": "official",
+                "system": "test-id",
+                "required": False,
+                "unique": False,
+                "regex": "",
+                "display": "Test Identifier",
+            },
+        )
+        url = reverse("patient-update-identifier", kwargs={"external_id": patient_id})
+
+        # Sending an empty value before any identifier exists should not create a blank row.
+        response = self.client.post(
+            url,
+            {"config": str(config.external_id), "value": ""},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(
+            PatientIdentifier.objects.filter(
+                patient__external_id=patient_id, config=config
+            ).exists()
+        )
+
+        # Set a value, then clear it with an empty string.
+        response = self.client.post(
+            url,
+            {"config": str(config.external_id), "value": "ID-12345"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        response = self.client.post(
+            url,
+            {"config": str(config.external_id), "value": ""},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(
+            PatientIdentifier.objects.filter(
+                patient__external_id=patient_id, config=config
+            ).exists()
+        )
+        self.assertEqual(response.json()["instance_identifiers"], [])
+
     def test_update_identifier_auto_maintained(self):
         patient_id, _, _, _ = self._setup_patient_with_write_permission()
         config = PatientIdentifierConfig.objects.create(
