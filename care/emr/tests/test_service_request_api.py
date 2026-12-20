@@ -598,6 +598,41 @@ class TestServiceRequestViewSet(CareAPITestBase):
             str(activity_definition.external_id),
         )
 
+    def test_apply_activity_definition_defaults_category_to_classification(self):
+        from care.emr.models import ServiceRequest
+
+        category = baker.make(
+            "emr.ResourceCategory",
+            facility=self.facility,
+            slug=f"f-{self.facility.external_id}-chemistry",
+            resource_type="activity_definition",
+            title="Chemistry",
+        )
+        activity_definition = self.create_activity_definition(
+            slug="blood-glucose", title="Blood glucose", category=category
+        )
+        self.client.force_authenticate(user=self.superuser)
+        url = reverse(
+            "service_request-apply-activity-definition",
+            kwargs={"facility_external_id": self.facility.external_id},
+        )
+        override = ActivityDefinitionCategoryOptions.imaging.value
+        for fields, expected in (
+            ({}, activity_definition.classification),
+            ({"category": override}, override),
+        ):
+            with self.subTest(service_request=fields):
+                data = {
+                    "activity_definition": activity_definition.slug,
+                    "encounter": str(self.encounter.external_id),
+                    "service_request": fields,
+                }
+                response = self.client.post(url, data, format="json")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["category"], expected)
+                request = ServiceRequest.objects.get(external_id=response.data["id"])
+                self.assertEqual(request.category, expected)
+
     def test_apply_activity_definition_as_user_with_permission(self):
         activity_definition = self.create_activity_definition(
             slug="test-activity-definition",
