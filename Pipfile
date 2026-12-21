@@ -72,7 +72,7 @@ watchdog = "==6.0.0"
 werkzeug = "==3.1.6"
 ruff = "==0.14.14"
 model-bakery = "==1.20.5"
-Faker = "==38.2.0"
+faker = "==38.2.0"
 
 [docs]
 sphinx = "==8.2.3"
