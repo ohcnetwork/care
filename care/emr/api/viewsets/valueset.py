@@ -338,13 +338,15 @@ class ValueSetViewSet(EMRModelViewSet):
     @extend_schema(request=Coding, responses={200: None}, methods=["POST"])
     @action(detail=False, methods=["POST"])
     def lookup_code(self, request, *args, **kwargs):
-        Coding(**request.data)
+        coding = Coding(**request.data)
+        if not coding.system:
+            return Response({"error": "system is required"}, status=400)
         try:
             result = (
                 CodeConceptResource()
                 .filter(
-                    code=request.data["code"],
-                    system=request.data["system"],
+                    code=coding.code,
+                    system=coding.system,
                     property="*",
                 )
                 .get()

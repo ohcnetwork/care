@@ -441,6 +441,19 @@ class TestValueSetLookupCode(ValueSetTestBase):
         response = self.client.post(url, payload, format="json")
         self.assertEqual(response.status_code, 200)
 
+    def test_lookup_code_missing_system(self):
+        url = reverse("value-set-lookup-code")
+        payload = {"code": "123"}
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "system is required")
+
+    def test_lookup_code_missing_code(self):
+        url = reverse("value-set-lookup-code")
+        payload = {"system": "http://snomed.info/sct"}
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 400)
+
 
 class TestValueSetFavourites(ValueSetTestBase):
     """Tests for favourites, add_favourite, remove_favourite, clear_favourites actions."""
