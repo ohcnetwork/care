@@ -26,6 +26,7 @@ from care.emr.resources.specimen_definition.spec import SpecimenDefinitionReadSp
 from care.emr.tagging.base import SingleFacilityTagManager
 from care.emr.utils.slug_type import ExtendedSlugType, SlugType
 from care.emr.utils.valueset_coding_type import ValueSetBoundCoding
+from care.utils.shortcuts import get_object_or_404
 
 
 class ActivityDefinitionStatusOptions(str, Enum):
@@ -81,8 +82,8 @@ class ActivityDefinitionWriteSpec(BaseActivityDefinitionSpec):
 
     def perform_extra_deserialization(self, is_update, obj):
         if self.healthcare_service:
-            obj.healthcare_service = HealthcareService.objects.only("id").get(
-                external_id=self.healthcare_service
+            obj.healthcare_service = get_object_or_404(
+                HealthcareService, external_id=self.healthcare_service
             )
         else:
             obj.healthcare_service = None
