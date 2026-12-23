@@ -446,7 +446,7 @@ class TestValueSetLookupCode(ValueSetTestBase):
         payload = {"code": "123"}
         response = self.client.post(url, payload, format="json")
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"], "system is required")
+        self.assertEqual(response.json()["errors"][0]["msg"], "system is required")
 
     def test_lookup_code_missing_code(self):
         url = reverse("value-set-lookup-code")

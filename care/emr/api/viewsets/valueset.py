@@ -340,7 +340,7 @@ class ValueSetViewSet(EMRModelViewSet):
     def lookup_code(self, request, *args, **kwargs):
         coding = Coding(**request.data)
         if not coding.system:
-            return Response({"error": "system is required"}, status=400)
+            raise ValidationError("system is required")
         try:
             result = (
                 CodeConceptResource()
