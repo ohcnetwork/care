@@ -422,16 +422,21 @@ class PatientViewSet(EMRModelViewSet):
         patient_identifier = PatientIdentifier.objects.filter(
             patient=patient, config=request_config
         ).first()
-        if patient_identifier and not value:
-            patient_identifier.delete()
-        if not patient_identifier:
+        if not value:
+            if patient_identifier:
+                patient_identifier.delete()
+        elif not patient_identifier:
             patient_identifier = PatientIdentifier.objects.create(
-                patient=patient, config=request_config, value=value
+                patient=patient,
+                config=request_config,
+                value=value,
+                facility=request_config.facility,
             )
-        patient_identifier.value = value
-        if request_config.facility:
-            patient_identifier.facility = request_config.facility
-        patient_identifier.save()
+        else:
+            patient_identifier.value = value
+            if request_config.facility:
+                patient_identifier.facility = request_config.facility
+            patient_identifier.save()
         if request_config.facility:
             patient.build_facility_identifiers(request_config.facility.id)
         else:
