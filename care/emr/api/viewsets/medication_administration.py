@@ -1,9 +1,11 @@
 from django_filters import rest_framework as filters
 from rest_framework import filters as rest_framework_filters
+from rest_framework.exceptions import ValidationError
 
 from care.emr.api.viewsets.base import EMRModelViewSet, EMRQuestionnaireResponseMixin
 from care.emr.api.viewsets.encounter_authz_base import EncounterBasedAuthorizationBase
 from care.emr.models.medication_administration import MedicationAdministration
+from care.emr.models.patient import Patient
 from care.emr.registries.system_questionnaire.system_questionnaire import (
     InternalQuestionnaireRegistry,
 )
@@ -41,6 +43,18 @@ class MedicationAdministrationViewSet(
         rest_framework_filters.OrderingFilter,
     ]
     ordering_fields = ["created_date", "modified_date"]
+
+    def perform_create(self, instance):
+        if not Patient.objects.filter(
+            id=instance.patient_id, external_id=self.kwargs["patient_external_id"]
+        ).exists():
+            raise ValidationError(
+                "Patient external ID mismatch with encounter's patient"
+            )
+
+        if instance.request and instance.request.patient_id != instance.patient_id:
+            raise ValidationError("Medication request does not belong to the patient")
+        super().perform_create(instance)
 
     def get_queryset(self):
         self.authorize_read_encounter()
