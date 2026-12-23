@@ -318,16 +318,50 @@ class FacilityOrganizationUsersViewSet(EMRModelViewSet):
             raise ValidationError("User has association to some child organization")
 
     def validate_destroy(self, instance):
-        if (
-            instance.organization.org_type == "root"
-            and FacilityOrganizationUser.objects.filter(
-                organization=self.get_organization_obj()
-            ).count()
-            <= 1
-        ):
+        if instance.organization.org_type != "root":
+            return
+        root_users = FacilityOrganizationUser.objects.filter(
+            organization=self.get_organization_obj()
+        )
+        if root_users.count() <= 1:
             raise ValidationError(
                 "Cannot delete the last user from the root organization"
             )
+        # Keep at least one facility admin, as validate_data does for role changes
+        if (
+            instance.role.name == FACILITY_ADMIN_ROLE.name
+            and not root_users.filter(role=instance.role)
+            .exclude(id=instance.id)
+            .exists()
+        ):
+            raise ValidationError(
+                "Cannot delete the last admin user in the root organization"
+            )
+
+    def lock_organization(self):
+        # Removals and role changes lock the organization row first, so two of
+        # them can't both pass the last-admin checks before either is saved
+        FacilityOrganization.objects.select_for_update().get(
+            id=self.get_organization_obj().id
+        )
+
+    def destroy(self, request, *args, **kwargs):
+        with transaction.atomic():
+            self.lock_organization()
+            return super().destroy(request, *args, **kwargs)
+
+    def handle_update(self, instance, request_data):
+        with transaction.atomic():
+            self.lock_organization()
+            # Read the membership again under the lock, so validate_data checks
+            # its current role rather than the one loaded before the lock. It
+            # must belong to the organization in the URL, which is the one locked.
+            instance = get_object_or_404(
+                FacilityOrganizationUser,
+                id=instance.id,
+                organization=self.get_organization_obj(),
+            )
+            return super().handle_update(instance, request_data)
 
     def authorize_destroy(self, instance):
         organization = self.get_organization_obj()
