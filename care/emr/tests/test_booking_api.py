@@ -280,17 +280,11 @@ class TestBookingViewSet(CareAPITestBase):
         role = self.create_role_with_permissions(permissions)
 
         # Give the requesting user access to the first organization.
-        self.attach_role_facility_organization_user(
-            self.organization, self.user, role
-        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
 
         # Create a second organization in the same facility.
-        organization_2 = self.create_facility_organization(
-            facility=self.facility
-        )
-        self.attach_role_facility_organization_user(
-            organization_2, self.user, role
-        )
+        organization_2 = self.create_facility_organization(facility=self.facility)
+        self.attach_role_facility_organization_user(organization_2, self.user, role)
 
         # Create a second practitioner and associate them with organization 2.
         practitioner_2 = self.create_user()
@@ -317,16 +311,13 @@ class TestBookingViewSet(CareAPITestBase):
             {
                 "resource_type": SchedulableResourceTypeOptions.practitioner.value,
                 "organization_ids": (
-                    f"{self.organization.external_id},"
-                    f"{organization_2.external_id}"
+                    f"{self.organization.external_id},{organization_2.external_id}"
                 ),
             },
         )
 
         self.assertEqual(response.status_code, 200)
-        returned_ids = {
-            str(booking["id"]) for booking in response.data["results"]
-        }
+        returned_ids = {str(booking["id"]) for booking in response.data["results"]}
 
         self.assertIn(str(booking_1.external_id), returned_ids)
         self.assertIn(str(booking_2.external_id), returned_ids)
@@ -2064,3 +2055,68 @@ class TestGenerateTokenApi(CareAPITestBase):
             self._get_generate_token_url(booking.external_id), data, format="json"
         )
         self.assertContains(response, "Category not found", status_code=400)
+
+    def _evaluate_generate_token_instruction(self, context):
+        from care.action_evaluator.instruction_engine.instructions.generate_token import (
+            GenerateTokenInstruction,
+        )
+
+        params = {
+            "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+            "category": str(self.category.external_id),
+            "note": "From action",
+        }
+        return GenerateTokenInstruction(
+            None, self.user, context, params, {}, {}
+        ).evaluate()
+
+    def test_generate_token_instruction_uses_appointment_context(self):
+        permissions = [SchedulePermissions.can_write_booking.name]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        booking = self.create_booking()
+
+        result = self._evaluate_generate_token_instruction(booking)
+
+        self.assertTrue(result["performed"])
+        booking.refresh_from_db()
+        self.assertEqual(booking.token.number, result["token"])
+        self.assertEqual(booking.token.note, "From action")
+        self.assertEqual(booking.token.patient, self.patient)
+
+        result = self._evaluate_generate_token_instruction(booking)
+        self.assertFalse(result["performed"])
+        self.assertEqual(result["message"], "Token already generated")
+
+    def test_generate_token_instruction_without_permission(self):
+        booking = self.create_booking()
+
+        result = self._evaluate_generate_token_instruction(booking)
+
+        self.assertFalse(result["performed"])
+        self.assertEqual(Token.objects.count(), 0)
+
+    def test_generate_token_instruction_authorize_checks_resource_type(self):
+        from rest_framework.exceptions import ValidationError
+
+        from care.action_evaluator.instruction_engine.instructions.generate_token import (
+            GenerateTokenInstruction,
+        )
+
+        category = str(self.category.external_id)
+        practitioner = SchedulableResourceTypeOptions.practitioner.value
+        location = SchedulableResourceTypeOptions.location.value
+
+        self.assertTrue(
+            GenerateTokenInstruction.authorize(
+                None, self.user, {"resource_type": practitioner, "category": category}
+            )
+        )
+        with self.assertRaisesMessage(ValidationError, "is not a location category"):
+            GenerateTokenInstruction.authorize(
+                None, self.user, {"resource_type": location, "category": category}
+            )
+        with self.assertRaisesMessage(ValidationError, "Unknown resource type"):
+            GenerateTokenInstruction.authorize(
+                None, self.user, {"resource_type": "invalid", "category": category}
+            )
