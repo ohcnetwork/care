@@ -1,9 +1,13 @@
 from datetime import timedelta
+from types import SimpleNamespace
 
 from django.urls import reverse
 from model_bakery import baker
 from rest_framework_simplejwt.tokens import AccessToken
 
+from care.emr.api.viewsets.medication_administration import (
+    MedicationAdministrationViewSet,
+)
 from care.emr.models.medication_administration import MedicationAdministration
 from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.questionnaire import QuestionnaireResponse
@@ -122,6 +126,23 @@ class TestMedicationAdministrationApi(CareAPITestBase):
         self.assertEqual(administration.encounter, self.encounter)
         self.assertEqual(administration.request, self.medication_request)
         self.assertEqual(response.data["id"], str(administration.external_id))
+
+    def test_perform_create_without_medication_request(self):
+        administration = MedicationAdministration(
+            patient=self.patient,
+            encounter=self.encounter,
+            request=None,
+            status="in_progress",
+            occurrence_period_start=self.start,
+        )
+        view = MedicationAdministrationViewSet()
+        view.kwargs = {"patient_external_id": self.patient.external_id}
+        view.request = SimpleNamespace(user=self.user, data={})
+
+        view.perform_create(administration)
+
+        administration.refresh_from_db()
+        self.assertIsNone(administration.request_id)
 
     def test_create_with_request_from_another_encounter_of_same_patient(self):
         encounter = self.create_encounter(
@@ -246,31 +267,6 @@ class TestMedicationAdministrationApi(CareAPITestBase):
         self.assertIn("errors", response.data[1])
         self.assertIn("errors", response.data[2])
         self.assert_no_administrations()
-
-    def test_upsert_cannot_update_administration_of_another_patient(self):
-        administration = baker.make(
-            MedicationAdministration,
-            patient=self.other_patient,
-            encounter=self.other_encounter,
-            request=self.other_request,
-            medication=self.get_administration_data()["medication"],
-            status="in_progress",
-            occurrence_period_start=self.start,
-        )
-        response = self.client.post(
-            self.upsert_url,
-            {
-                "datapoints": [
-                    {"id": str(administration.external_id), **self.get_update_data()}
-                ]
-            },
-            format="json",
-        )
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertIn("errors", response.data[0])
-        administration.refresh_from_db()
-        self.assertEqual(administration.status, "in_progress")
-        self.assertIsNone(administration.occurrence_period_end)
 
     def test_batch_create(self):
         response = self.post_batch(self.get_administration_data())

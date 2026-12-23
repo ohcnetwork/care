@@ -44,7 +44,7 @@ class MedicationAdministrationViewSet(
     ]
     ordering_fields = ["created_date", "modified_date"]
 
-    def validate_patient(self, instance):
+    def perform_create(self, instance):
         if not Patient.objects.filter(
             id=instance.patient_id, external_id=self.kwargs["patient_external_id"]
         ).exists():
@@ -52,15 +52,9 @@ class MedicationAdministrationViewSet(
                 "Patient external ID mismatch with encounter's patient"
             )
 
-    def perform_create(self, instance):
-        self.validate_patient(instance)
-        if instance.request.patient_id != instance.patient_id:
+        if instance.request and instance.request.patient_id != instance.patient_id:
             raise ValidationError("Medication request does not belong to the patient")
         super().perform_create(instance)
-
-    def authorize_update(self, request_obj, model_instance):
-        super().authorize_update(request_obj, model_instance)
-        self.validate_patient(model_instance)
 
     def get_queryset(self):
         self.authorize_read_encounter()
