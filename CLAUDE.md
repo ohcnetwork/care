@@ -61,7 +61,7 @@ pipenv run python manage.py test care.emr --keepdb --parallel --shuffle   # host
 - `make test-no-keep`, `make test-coverage`
 - `make reset-db`, `make reset-and-setup`, `make dump-db` / `make load-db`
 - `make ruff-fix-all` runs `ruff check --fix .` **on the host**. It does not format. The `ruff-docker` / `ruff-all-docker` targets are broken: they exec into a container named `care`, which doesn't exist.
-- `make install` has a typo (`dev-packeges`). Use `pipenv sync --categories "packages dev-packages docs"` instead.
+- `make install` installs the application, development and documentation dependencies.
 
 ### Lint/format
 
