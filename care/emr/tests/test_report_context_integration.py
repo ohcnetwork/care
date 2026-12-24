@@ -1,11 +1,13 @@
 from jinja2.exceptions import SecurityError, UndefinedError
 from rest_framework.authtoken.models import Token
 
+from care.emr.models.condition import Condition
 from care.emr.reports.context_builder.data_points.encounter import (
     EncounterReportContext,
 )
 from care.emr.reports.context_builder.data_points.user import SingleUserIdContextBuilder
 from care.emr.reports.renderer.template_engine import TemplateEngine
+from care.emr.resources.condition.spec import CategoryChoices
 from care.utils.tests.base import CareAPITestBase
 
 
@@ -49,6 +51,43 @@ class ReportContextIntegrationTests(CareAPITestBase):
             "Report Patient|Report Facility|Clinical Department;|"
             "Template Author:Primary clinician;",
         )
+
+    def create_symptom(self, **kwargs):
+        return Condition.objects.create(
+            patient=self.patient,
+            encounter=self.encounter,
+            category=CategoryChoices.problem_list_item.value,
+            code={"display": "Cough"},
+            **kwargs,
+        )
+
+    def test_symptom_created_by_and_updated_by_render_user_details(self):
+        editor = self.create_user(first_name="Symptom", last_name="Editor")
+        self.create_symptom(created_by=self.user, updated_by=editor)
+        for field, expected in (
+            ("created_by", "Template Author"),
+            ("updated_by", "Symptom Editor"),
+        ):
+            with self.subTest(field=field):
+                report = self.engine.render(
+                    "{% for symptom in encounter.symptoms %}"
+                    f"{{{{ symptom.name }}}}:{{{{ symptom.{field}.full_name }}}}"
+                    "{% endfor %}",
+                    self.context,
+                )
+                self.assertEqual(report, f"Cough:{expected}")
+
+    def test_symptom_without_author_renders_empty_user_details(self):
+        self.create_symptom()
+        for field in ("created_by", "updated_by"):
+            with self.subTest(field=field):
+                report = self.engine.render(
+                    "{% for symptom in encounter.symptoms %}"
+                    f"{{{{ symptom.name }}}}:{{{{ symptom.{field}.full_name }}}}"
+                    "{% endfor %}",
+                    self.context,
+                )
+                self.assertEqual(report, "Cough:")
 
     def test_peer_credentials_and_service_tokens_are_unreachable_without_queries(self):
         role = self.create_role()
