@@ -17,6 +17,7 @@ from care.emr.api.viewsets.base import (
     EMRRetrieveMixin,
 )
 from care.emr.api.viewsets.scheduling.schedule import get_schedulable_resource
+from care.emr.locks.billing import TokenSlotLock
 from care.emr.models import AvailabilityException, Schedule, TokenBooking
 from care.emr.models.patient import Patient
 from care.emr.models.scheduling.booking import TokenSlot
@@ -130,7 +131,7 @@ def convert_availability_and_exceptions_to_slots(availabilities, exceptions, day
 
 
 def lock_create_appointment(token_slot, patient, created_by, note):
-    with Lock(f"booking:resource:{token_slot.resource.id}"), transaction.atomic():
+    with Lock(f"booking:resource:{token_slot.resource.id}"), TokenSlotLock(token_slot):
         if token_slot.end_datetime < timezone.now():
             raise ValidationError("Slot is already past")
         if token_slot.allocated >= token_slot.availability.tokens_per_slot:

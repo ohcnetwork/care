@@ -23,6 +23,7 @@ from care.emr.api.viewsets.base import (
 )
 from care.emr.api.viewsets.scheduling import lock_create_appointment
 from care.emr.api.viewsets.scheduling.schedule import get_schedulable_resource
+from care.emr.locks.billing import TokenSlotLock
 from care.emr.models import TokenSlot
 from care.emr.models.organization import (
     FacilityOrganization,
@@ -186,9 +187,12 @@ class TokenBookingViewSet(
     @classmethod
     def cancel_appointment_handler(cls, instance, request_data, user):
         request_data = CancelBookingSpec(**request_data)
-        if instance.status == BookingStatusChoices.in_consultation:
-            raise ValidationError("You cannot cancel an appointment In-Consultation")
-        with transaction.atomic():
+        with TokenSlotLock(instance.token_slot):
+            instance.refresh_from_db(fields=["status"])
+            if instance.status == BookingStatusChoices.in_consultation:
+                raise ValidationError(
+                    "You cannot cancel an appointment In-Consultation"
+                )
             if instance.status not in CANCELLED_STATUS_CHOICES:
                 # Free up the slot if it is not cancelled already
                 instance.token_slot.allocated -= 1
