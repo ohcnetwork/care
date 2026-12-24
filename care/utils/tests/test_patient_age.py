@@ -1,0 +1,41 @@
+from datetime import UTC, date, datetime
+
+from django.test import SimpleTestCase, override_settings
+from freezegun import freeze_time
+
+from care.emr.models.patient import Patient
+from care.utils.evaluators.evaluation_metric.patient_age import PatientAgeMetric
+
+
+@override_settings(TIME_ZONE="Asia/Kolkata")
+class PatientAgeLocalDateTests(SimpleTestCase):
+    # 02:30 on 24 December in India, still 23 December in UTC
+    AFTER_LOCAL_MIDNIGHT = datetime(2026, 12, 23, 21, 0, tzinfo=UTC)
+
+    def assert_age_in_range(self, patient, value_type, age):
+        rule = {"min": age, "max": age, "value_type": value_type}
+        self.assertTrue(PatientAgeMetric(patient).evaluate_in_range(rule))
+
+    @freeze_time(AFTER_LOCAL_MIDNIGHT)
+    def test_newborn_is_zero_days_old_after_local_midnight(self):
+        patient = Patient(date_of_birth=date(2026, 12, 24))
+
+        self.assert_age_in_range(patient, "days", 0)
+
+    @freeze_time(AFTER_LOCAL_MIDNIGHT)
+    def test_age_increases_at_local_midnight_on_the_birthday(self):
+        patient = Patient(date_of_birth=date(2008, 12, 24))
+
+        self.assert_age_in_range(patient, "years", 18)
+        self.assertEqual(patient.age, 18)
+        self.assertEqual(patient.get_age(), "18 years")
+
+    def test_age_at_death_uses_the_local_date(self):
+        patient = Patient(
+            date_of_birth=date(2008, 12, 24),
+            deceased_datetime=self.AFTER_LOCAL_MIDNIGHT,
+        )
+
+        self.assert_age_in_range(patient, "years", 18)
+        self.assertEqual(patient.age, 18)
+        self.assertEqual(patient.get_age(), "18 years")

@@ -23,7 +23,7 @@ class PatientAgeMetric(EvaluationMetricBase):
         start = self.context_object.date_of_birth or date(
             self.context_object.year_of_birth, 1, 1
         )
-        end = (self.context_object.deceased_datetime or timezone.now()).date()
+        end = timezone.localdate(self.context_object.deceased_datetime)
         return relativedelta(end, start).normalized()
 
     def convert_value_to_units(self, value, value_type):
