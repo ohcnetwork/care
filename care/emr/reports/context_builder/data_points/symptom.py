@@ -5,7 +5,9 @@ from care.emr.reports.context_builder.data_points.base import (
     Field,
     QuerysetContextBuilder,
 )
-from care.emr.reports.context_builder.data_points.user import SingleUserIdContextBuilder
+from care.emr.reports.context_builder.data_points.user import (
+    SingleUserRelatedContextBuilder,
+)
 from care.emr.resources.condition.spec import CategoryChoices
 from care.utils.filters.multiselect import MultiSelectFilter
 
@@ -101,13 +103,13 @@ class SymptomsContextBuilder(QuerysetContextBuilder):
     )
     created_by = Field(
         display="Created By",
-        target_context=SingleUserIdContextBuilder,
+        target_context=SingleUserRelatedContextBuilder,
         preview_value="",
         description="User who created the symptom",
     )
     updated_by = Field(
         display="Updated By",
-        target_context=SingleUserIdContextBuilder,
+        target_context=SingleUserRelatedContextBuilder,
         preview_value="",
         description="User who updated the symptom",
     )
