@@ -196,3 +196,39 @@ class FacilityOrganizationUserApiTestCases(CareAPITestBase):
 
         response = self.client.put(url, data={"role": role_to_update.external_id})
         self.assertEqual(response.status_code, 200, response.data)
+
+
+class FacilityOrganizationUpdateTests(CareAPITestBase):
+    def test_update_back_to_default_values(self):
+        """Test that values equal to their default are saved on update."""
+        user = self.create_super_user()
+        self.client.force_authenticate(user=user)
+        facility = self.create_facility(user=user)
+        organization = self.create_facility_organization(
+            facility=facility,
+            org_type="dept",
+            active=False,
+            description="Old description",
+            metadata={"floor": 2},
+        )
+        url = reverse(
+            "facility-organization-detail",
+            kwargs={
+                "facility_external_id": facility.external_id,
+                "external_id": organization.external_id,
+            },
+        )
+        data = {"name": organization.name, "org_type": "dept"}
+        response = self.client.put(url, data, format="json")
+        self.assertEqual(response.status_code, 200)
+        organization.refresh_from_db()
+        self.assertFalse(organization.active)
+        self.assertEqual(organization.description, "Old description")
+
+        data |= {"active": True, "description": "", "metadata": {}}
+        response = self.client.put(url, data, format="json")
+        self.assertEqual(response.status_code, 200)
+        organization.refresh_from_db()
+        self.assertTrue(organization.active)
+        self.assertEqual(organization.description, "")
+        self.assertEqual(organization.metadata, {})

@@ -1,6 +1,7 @@
 from enum import Enum
 
 from pydantic import UUID4, model_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from care.emr.models.organization import Organization
 from care.emr.resources.base import EMRResource
@@ -26,7 +27,10 @@ class OrganizationBaseSpec(EMRResource):
 
 
 class OrganizationUpdateSpec(OrganizationBaseSpec):
-    pass
+    # A value equal to its default isn't written, so these need no default
+    active: bool | MISSING = MISSING
+    description: str | MISSING = MISSING
+    metadata: dict | MISSING = MISSING
 
 
 class OrganizationWriteSpec(OrganizationBaseSpec):

@@ -250,6 +250,18 @@ class RoleApiTestCase(CareAPITestBase):
         role.refresh_from_db()
         self.assertEqual(role.name, update_data["name"])
 
+    def test_unarchive_role_as_superuser(self):
+        self.client.force_authenticate(user=self.superuser)
+        role = self._create_role()
+        url = self._get_role_detail_url(role.external_id)
+        for is_archived in (True, False):
+            response = self.client.put(
+                url, {**self.role_data, "is_archived": is_archived}, format="json"
+            )
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            role.refresh_from_db()
+            self.assertEqual(role.is_archived, is_archived)
+
     def test_update_role_permissions_as_superuser(self):
         """Superusers can update role permissions"""
         role = self._create_role()
