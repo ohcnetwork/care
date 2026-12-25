@@ -1,4 +1,5 @@
 from pydantic import UUID4, model_validator
+from pydantic.experimental.missing_sentinel import MISSING
 from pydantic_core.core_schema import ValidationInfo
 
 from care.emr.resources.base import EMRResource
@@ -29,6 +30,8 @@ class RoleBaseSpec(EMRResource):
 
 
 class RoleCreateSpec(RoleBaseSpec):
+    # A value equal to its default isn't written, so this needs no default
+    is_archived: bool | MISSING = MISSING
     permissions: list[PermissionController.get_enum()] = []
 
     @model_validator(mode="after")
