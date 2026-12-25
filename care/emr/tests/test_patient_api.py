@@ -7,6 +7,7 @@ import phonenumbers
 from django.db import transaction
 from django.test import override_settings
 from django.urls import reverse
+from django.utils import timezone
 from model_bakery import baker
 from phonenumbers import PhoneNumberFormat, PhoneNumberType
 from rest_framework import status
@@ -320,7 +321,7 @@ class TestPatientViewSet(CareAPITestBase):
         response = self.create_patient_via_api(self.superuser, age=30)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIsNone(response.data["date_of_birth"])
-        self.assertEqual(response.data["year_of_birth"], care_now().year - 30)
+        self.assertEqual(response.data["year_of_birth"], timezone.localdate().year - 30)
 
     def test_create_patient_with_missing_optional_fields(self):
         """Optional fields default to empty values when omitted."""
@@ -908,7 +909,7 @@ class TestPatientViewSet(CareAPITestBase):
         response = self.client.patch(url, {"age": 33}, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIsNone(response.data["date_of_birth"])
-        self.assertEqual(response.data["year_of_birth"], care_now().year - 33)
+        self.assertEqual(response.data["year_of_birth"], timezone.localdate().year - 33)
 
         response = self.client.patch(
             url, {"date_of_birth": "1992-01-10"}, format="json"
