@@ -780,3 +780,25 @@ class TestValueSetSlugUniqueness(ValueSetTestBase):
             format="json",
         )
         self.assertEqual(response.status_code, 400, response.content)
+
+    def test_slug_taken_after_the_check_returns_400(self):
+        """Another request can save the slug between the check and the save."""
+        validate_constraints = ValueSet.validate_constraints
+        checks = []
+
+        def skip_first_check(instance):
+            checks.append(instance.slug)
+            if len(checks) > 1:
+                validate_constraints(instance)
+
+        other = self._create("other-valueset").json()
+        with patch.object(ValueSet, "validate_constraints", skip_first_check):
+            response = self._create("test-valueset")
+            self.assertEqual(response.status_code, 400, response.content)
+            checks.clear()
+            response = self.client.put(
+                self.get_detail_url(other["id"]),
+                self._payload("test-valueset"),
+                format="json",
+            )
+            self.assertEqual(response.status_code, 400, response.content)
