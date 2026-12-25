@@ -1,10 +1,13 @@
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.test import SimpleTestCase, override_settings
 from freezegun import freeze_time
+from rest_framework.exceptions import ValidationError
 
+from care.emr.api.viewsets.patient import PatientViewSet
 from care.emr.models import Organization
 from care.emr.models.patient import Patient
 from care.emr.resources.patient.otp_based_flow import PatientOTPWriteSpec
@@ -65,3 +68,20 @@ class PatientAgeLocalDateTests(SimpleTestCase):
 
                 self.assertEqual(patient.age, 18)
                 self.assert_age_in_range(patient, "years", 18)
+
+    def validate_dates(self, deceased_datetime, date_of_birth=None, age=None):
+        PatientViewSet().validate_data(
+            SimpleNamespace(
+                date_of_birth=date_of_birth,
+                age=age,
+                deceased_datetime=deceased_datetime,
+            )
+        )
+
+    def test_birth_and_death_on_the_same_local_day_is_valid(self):
+        self.validate_dates(self.AFTER_LOCAL_MIDNIGHT, date_of_birth=date(2026, 12, 24))
+
+    @freeze_time(datetime(2026, 12, 31, 21, 0, tzinfo=UTC))
+    def test_birth_year_after_death_is_rejected_after_local_new_year(self):
+        with self.assertRaises(ValidationError):
+            self.validate_dates(datetime(2025, 6, 1, 12, 0, tzinfo=UTC), age=1)
