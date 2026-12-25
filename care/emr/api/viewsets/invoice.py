@@ -119,18 +119,14 @@ class InvoiceViewSet(
                 raise ValidationError(
                     "Account is required when payment reconciliation filter is present"
                 )
+            # A NULL in the subquery would make the exclude below match nothing
+            invoices_with_payment = PaymentReconciliation.objects.filter(
+                account__external_id=account_id, target_invoice__isnull=False
+            ).values("target_invoice_id")
             if payment_reconciliation_present:
-                queryset = queryset.filter(
-                    id__in=PaymentReconciliation.objects.filter(
-                        account__external_id=account_id
-                    ).values("target_invoice_id")
-                )
+                queryset = queryset.filter(id__in=invoices_with_payment)
             else:
-                queryset = queryset.exclude(
-                    id__in=PaymentReconciliation.objects.filter(
-                        account__external_id=account_id
-                    ).values("target_invoice_id")
-                )
+                queryset = queryset.exclude(id__in=invoices_with_payment)
 
         return queryset.filter(facility=facility)
 
