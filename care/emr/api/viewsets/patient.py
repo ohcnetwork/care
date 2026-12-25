@@ -83,7 +83,7 @@ class PatientViewSet(EMRModelViewSet):
             else (model_obj and model_obj.deceased_datetime)
         )
 
-        if dob and deceased and dob > deceased.date():
+        if dob and deceased and dob > timezone.localdate(deceased):
             raise ValidationError("Date of birth cannot be after the date of death")
 
         age = (
@@ -92,13 +92,13 @@ class PatientViewSet(EMRModelViewSet):
             else (
                 model_obj
                 and model_obj.year_of_birth
-                and timezone.now().year - model_obj.year_of_birth
+                and timezone.localdate().year - model_obj.year_of_birth
             )
         )
 
         if age is not None and deceased:
-            calculated_birth_year = timezone.now().year - age
-            if calculated_birth_year > deceased.year:
+            calculated_birth_year = timezone.localdate().year - age
+            if calculated_birth_year > timezone.localdate(deceased).year:
                 raise ValidationError("Year of birth cannot be after the year of death")
 
     def get_queryset(self):
