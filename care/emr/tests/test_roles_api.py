@@ -254,10 +254,12 @@ class RoleApiTestCase(CareAPITestBase):
         self.client.force_authenticate(user=self.superuser)
         role = self._create_role()
         url = self._get_role_detail_url(role.external_id)
-        for is_archived in (True, False):
-            response = self.client.put(
-                url, {**self.role_data, "is_archived": is_archived}, format="json"
-            )
+        for sent, is_archived in (
+            ({"is_archived": True}, True),
+            ({}, True),
+            ({"is_archived": False}, False),
+        ):
+            response = self.client.put(url, {**self.role_data, **sent}, format="json")
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             role.refresh_from_db()
             self.assertEqual(role.is_archived, is_archived)

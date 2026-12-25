@@ -242,6 +242,7 @@ class OrganizationAPITestCase(CareAPITestBase):
         organization.refresh_from_db()
         self.assertFalse(organization.active)
         self.assertEqual(organization.description, "Old description")
+        self.assertEqual(organization.metadata, {"code": "KL"})
 
         data |= {"active": True, "description": "", "metadata": {}}
         response = self.client.put(url, data, format="json")
