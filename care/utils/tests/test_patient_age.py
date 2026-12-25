@@ -1,9 +1,14 @@
 from datetime import UTC, date, datetime
+from unittest.mock import patch
+from uuid import uuid4
 
 from django.test import SimpleTestCase, override_settings
 from freezegun import freeze_time
 
+from care.emr.models import Organization
 from care.emr.models.patient import Patient
+from care.emr.resources.patient.otp_based_flow import PatientOTPWriteSpec
+from care.emr.resources.patient.spec import PatientCreateSpec, PatientUpdateSpec
 from care.utils.evaluators.evaluation_metric.patient_age import PatientAgeMetric
 
 
@@ -39,3 +44,24 @@ class PatientAgeLocalDateTests(SimpleTestCase):
         self.assert_age_in_range(patient, "years", 18)
         self.assertEqual(patient.age, 18)
         self.assertEqual(patient.get_age(), "18 years")
+
+    # 02:30 on 1 January 2027 in India, still 2026 in UTC
+    @freeze_time(datetime(2026, 12, 31, 21, 0, tzinfo=UTC))
+    def test_submitted_age_is_kept_after_local_new_year(self):
+        for spec_class, is_update in (
+            (PatientCreateSpec, False),
+            (PatientUpdateSpec, True),
+            (PatientOTPWriteSpec, False),
+        ):
+            with (
+                self.subTest(spec_class.__name__),
+                patch.object(Organization.objects, "get", return_value=Organization()),
+            ):
+                patient = Patient()
+                spec = spec_class.model_construct(
+                    age=18, geo_organization=uuid4(), pincode=682001
+                )
+                spec.perform_extra_deserialization(is_update, patient)
+
+                self.assertEqual(patient.age, 18)
+                self.assert_age_in_range(patient, "years", 18)

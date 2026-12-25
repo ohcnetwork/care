@@ -3,6 +3,7 @@ from secrets import choice
 
 import phonenumbers
 from django.urls import reverse
+from django.utils import timezone
 from phonenumbers import PhoneNumberFormat, PhoneNumberType
 from rest_framework import status
 
@@ -178,7 +179,7 @@ class TestPatientViewSet(CareAPITestBase):
         self.assertEqual(response.data["date_of_birth"], None)
         self.assertEqual(
             response.data["year_of_birth"],
-            datetime.datetime.now(datetime.UTC).year - 33,
+            timezone.localdate().year - 33,
         )
         patient_data["date_of_birth"] = datetime.date(1992, 1, 10)
         del patient_data["age"]

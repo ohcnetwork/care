@@ -69,6 +69,6 @@ class PatientOTPWriteSpec(ExtensionValidator, PatientOTPBaseSpec):
                 external_id=self.geo_organization
             )
             if self.age:
-                obj.year_of_birth = timezone.now().date().year - self.age
+                obj.year_of_birth = timezone.localdate().year - self.age
             else:
                 obj.year_of_birth = self.date_of_birth.year
