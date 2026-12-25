@@ -54,7 +54,7 @@ class Patient(EMRBaseModel):
 
     def get_age(self) -> str:
         start = self.date_of_birth or date(self.year_of_birth, 1, 1)
-        end = (self.deceased_datetime or timezone.now()).date()
+        end = timezone.localdate(self.deceased_datetime)
 
         delta = relativedelta(end, start)
 
@@ -77,7 +77,7 @@ class Patient(EMRBaseModel):
     @property
     def age(self) -> int:
         start = self.date_of_birth or date(self.year_of_birth, 1, 1)
-        end = (self.deceased_datetime or timezone.now()).date()
+        end = timezone.localdate(self.deceased_datetime)
         delta = relativedelta(end, start)
         return delta.years
 

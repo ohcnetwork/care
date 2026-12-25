@@ -142,7 +142,7 @@ class PatientCreateSpec(ExtensionValidator, PatientBaseSpec):
         if self.age:
             # override dob if user chooses to update age
             obj.date_of_birth = None
-            obj.year_of_birth = timezone.now().date().year - self.age
+            obj.year_of_birth = timezone.localdate().year - self.age
         else:
             obj.year_of_birth = self.date_of_birth.year
         obj._identifiers = self.identifiers  # noqa: SLF001
@@ -186,7 +186,7 @@ class PatientUpdateSpec(ExtensionValidator, PatientBaseSpec):
                 )
             if self.age is not None:
                 obj.date_of_birth = None
-                obj.year_of_birth = timezone.now().year - self.age
+                obj.year_of_birth = timezone.localdate().year - self.age
             elif self.date_of_birth:
                 obj.year_of_birth = self.date_of_birth.year
         if not self.pincode:
