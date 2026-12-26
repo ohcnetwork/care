@@ -94,5 +94,7 @@ def apply_charge_item_definition(
         unit_price_components=selected_components,
         discount_configuration=compute_discount_configuration(charge_item_definition),
     )
-    sync_charge_item_costs(charge_item, reverse=reverse or negative_allowed)
+    sync_charge_item_costs(
+        charge_item, reverse=reverse, negative_allowed=negative_allowed
+    )
     return charge_item
