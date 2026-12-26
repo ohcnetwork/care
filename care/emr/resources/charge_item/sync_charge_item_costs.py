@@ -20,21 +20,25 @@ def calculate_amount(component, quantity, base):
     raise ValidationError("Amount or factor is required")
 
 
-def discount_size(component):
-    # Amounts are negative on a refund; it must pick the same discounts as the sale
-    return abs(convert_to_decimal(component["amount"]))
-
-
-def apply_discount_configuration(discount_components, discount_configuration):
+def apply_discount_configuration(
+    discount_components, discount_configuration, net_price
+):
     if discount_configuration:
         max_applicable = discount_configuration.get("max_applicable", 0)
         applicability_order = discount_configuration.get(
             "applicability_order", "total_asc"
         )
+        # Every amount is negated on a refund, which reverses their order. Undo that
+        # so the refund picks the same discounts as the sale.
+        sign = -1 if net_price < 0 else 1
         if applicability_order == "total_asc":
-            discount_components.sort(key=discount_size)
+            discount_components.sort(
+                key=lambda x: sign * convert_to_decimal(x["amount"])
+            )
         elif applicability_order == "total_desc":
-            discount_components.sort(key=discount_size, reverse=True)
+            discount_components.sort(
+                key=lambda x: sign * convert_to_decimal(x["amount"]), reverse=True
+            )
         if max_applicable == 0:
             return []
         discount_components = discount_components[:max_applicable]
@@ -71,7 +75,9 @@ def sync_charge_item_costs(charge_item, reverse=None):
             # total_price -= _component.amount
             discounts.append(_component.model_dump(mode="json", exclude_defaults=True))
     discount_configuration = charge_item.discount_configuration
-    discounts = apply_discount_configuration(discounts, discount_configuration)
+    discounts = apply_discount_configuration(
+        discounts, discount_configuration, net_price
+    )
     for discount in discounts:
         total_price -= convert_to_decimal(discount["amount"])
         components.append(discount)

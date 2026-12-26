@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+from django.db import transaction
+
 from care.emr.models.charge_item import ChargeItem
 from care.emr.resources.charge_item.apply_charge_item_definition import (
     apply_charge_item_definition,
@@ -38,3 +40,12 @@ class ReturnInvoiceDiscountTests(ReturnInvoiceFixtures, CareAPITestBase):
         self.assert_refund_matches_sale(
             "total_asc", [{"amount": "30"}, {"amount": "10"}], 90
         )
+
+    def test_negative_discount_is_ordered_by_its_signed_amount(self):
+        discounts = [{"amount": "-30"}, {"amount": "10"}]
+        for order, expected in [("total_desc", 90), ("total_asc", 130)]:
+            with self.subTest(order=order), transaction.atomic():
+                self.assert_refund_matches_sale(order, discounts, expected)
+                transaction.set_rollback(True)
+            self.order.refresh_from_db()
+            self.delivery.refresh_from_db()
