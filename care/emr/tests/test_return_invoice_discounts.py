@@ -49,3 +49,19 @@ class ReturnInvoiceDiscountTests(ReturnInvoiceFixtures, CareAPITestBase):
                 transaction.set_rollback(True)
             self.order.refresh_from_db()
             self.delivery.refresh_from_db()
+
+    def test_negative_price_that_is_not_a_refund_keeps_the_signed_order(self):
+        definition = self.stock.product.charge_item_definition
+        definition.price_components = [
+            {"monetary_component_type": "base", "amount": "-100"},
+            {"monetary_component_type": "discount", "amount": "-20"},
+            {"monetary_component_type": "discount", "amount": "-50"},
+        ]
+        definition.discount_configuration = {
+            "max_applicable": 1,
+            "applicability_order": "total_desc",
+        }
+        item = apply_charge_item_definition(
+            definition, self.patient, self.facility, negative_allowed=True
+        )
+        self.assertEqual(item.total_price, Decimal(-80))

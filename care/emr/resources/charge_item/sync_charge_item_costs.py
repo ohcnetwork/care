@@ -21,7 +21,7 @@ def calculate_amount(component, quantity, base):
 
 
 def apply_discount_configuration(
-    discount_components, discount_configuration, net_price
+    discount_components, discount_configuration, reverse=None
 ):
     if discount_configuration:
         max_applicable = discount_configuration.get("max_applicable", 0)
@@ -30,7 +30,7 @@ def apply_discount_configuration(
         )
         # Every amount is negated on a refund, which reverses their order. Undo that
         # so the refund picks the same discounts as the sale.
-        sign = -1 if net_price < 0 else 1
+        sign = -1 if reverse else 1
         if applicability_order == "total_asc":
             discount_components.sort(
                 key=lambda x: sign * convert_to_decimal(x["amount"])
@@ -45,7 +45,7 @@ def apply_discount_configuration(
     return discount_components
 
 
-def sync_charge_item_costs(charge_item, reverse=None):
+def sync_charge_item_costs(charge_item, reverse=None, negative_allowed=False):
     """
     Calculate total cost of charge item based on quantity and other factors
     """
@@ -76,7 +76,7 @@ def sync_charge_item_costs(charge_item, reverse=None):
             discounts.append(_component.model_dump(mode="json", exclude_defaults=True))
     discount_configuration = charge_item.discount_configuration
     discounts = apply_discount_configuration(
-        discounts, discount_configuration, net_price
+        discounts, discount_configuration, reverse=reverse
     )
     for discount in discounts:
         total_price -= convert_to_decimal(discount["amount"])
@@ -89,5 +89,5 @@ def sync_charge_item_costs(charge_item, reverse=None):
             components.append(_component.model_dump(mode="json", exclude_defaults=True))
     charge_item.total_price = total_price
     charge_item.total_price_components = components
-    if charge_item.total_price < 0 and not reverse:
+    if charge_item.total_price < 0 and not (reverse or negative_allowed):
         raise ValidationError("Total price is less than 0")
