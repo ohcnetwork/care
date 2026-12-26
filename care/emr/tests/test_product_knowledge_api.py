@@ -103,6 +103,25 @@ class ProductKnowledgeAPITest(CareAPITestBase):
         self.assertEqual(get_response.status_code, 200)
         self.assertEqual(get_response.data["id"], response.data["id"])
 
+    def test_create_instance_product_knowledge_with_unknown_category(self):
+        self.client.force_authenticate(user=self.superuser)
+        data = self.generate_product_knowledge_data()
+        data["category"] = "does-not-exist"
+        response = self.client.post(self.get_base_url(), data, format="json")
+        self.assertEqual(response.status_code, 404)
+
+    def test_update_instance_product_knowledge_with_unknown_category(self):
+        self.client.force_authenticate(user=self.superuser)
+        product_knowledge = self.create_product_knowledge(facility=None)
+        data = self.create_update_product_knowledge_data(slug="test-product-knowledge")
+        data["category"] = "does-not-exist"
+        response = self.client.put(
+            self.get_details_url(product_knowledge.slug), data, format="json"
+        )
+        self.assertEqual(response.status_code, 404)
+        product_knowledge.refresh_from_db()
+        self.assertIsNone(product_knowledge.category)
+
     def test_create_product_knowledge_with_tags_and_filter_by_tags(self):
         self.client.force_authenticate(user=self.superuser)
         tag = baker.make(
