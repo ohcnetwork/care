@@ -1,7 +1,14 @@
 import enum
 from decimal import Decimal
 
-from pydantic import UUID4, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    UUID4,
+    AliasChoices,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from care.emr.models.observation_definition import ObservationDefinition
 from care.emr.resources.base import EMRResource
@@ -73,7 +80,8 @@ class NumericRangeSpec(BaseModel):
 
 class ValueSetInterpretationSpec(BaseModel):
     interpretation: InterpretationSpec
-    valuset: str
+    # The API used to call it "valuset"
+    valueset: str = Field(validation_alias=AliasChoices("valueset", "valuset"))
 
 
 NORMAL_INTERPRETATION = {"display": "Normal"}
@@ -128,7 +136,7 @@ class QualifiedRangeSpec(BaseModel):
 
         if has_coded_values:
             slugs = [
-                interpretation.valuset
+                interpretation.valueset
                 for interpretation in self.valueset_interpretation
             ]
             if self.abnormal_coded_value_set:
