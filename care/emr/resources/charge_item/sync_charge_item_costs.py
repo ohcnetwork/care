@@ -20,6 +20,11 @@ def calculate_amount(component, quantity, base):
     raise ValidationError("Amount or factor is required")
 
 
+def discount_size(component):
+    # Amounts are negative on a refund; it must pick the same discounts as the sale
+    return abs(convert_to_decimal(component["amount"]))
+
+
 def apply_discount_configuration(discount_components, discount_configuration):
     if discount_configuration:
         max_applicable = discount_configuration.get("max_applicable", 0)
@@ -27,11 +32,9 @@ def apply_discount_configuration(discount_components, discount_configuration):
             "applicability_order", "total_asc"
         )
         if applicability_order == "total_asc":
-            discount_components.sort(key=lambda x: convert_to_decimal(x["amount"]))
+            discount_components.sort(key=discount_size)
         elif applicability_order == "total_desc":
-            discount_components.sort(
-                key=lambda x: convert_to_decimal(x["amount"]), reverse=True
-            )
+            discount_components.sort(key=discount_size, reverse=True)
         if max_applicable == 0:
             return []
         discount_components = discount_components[:max_applicable]

@@ -1,0 +1,40 @@
+from decimal import Decimal
+
+from care.emr.models.charge_item import ChargeItem
+from care.emr.resources.charge_item.apply_charge_item_definition import (
+    apply_charge_item_definition,
+)
+from care.emr.tests.test_return_invoice_idempotency import ReturnInvoiceFixtures
+from care.utils.tests.base import CareAPITestBase
+
+
+class ReturnInvoiceDiscountTests(ReturnInvoiceFixtures, CareAPITestBase):
+    def assert_refund_matches_sale(self, order, discounts, expected):
+        definition = self.stock.product.charge_item_definition
+        definition.price_components = [
+            {"monetary_component_type": "base", "amount": "100"},
+            *({"monetary_component_type": "discount", **d} for d in discounts),
+        ]
+        definition.discount_configuration = {
+            "max_applicable": 1,
+            "applicability_order": order,
+        }
+        definition.save()
+        sale = apply_charge_item_definition(definition, self.patient, self.facility)
+        self.assertEqual(sale.total_price, Decimal(expected))
+
+        invoice = self.complete_order()
+
+        self.assertEqual(invoice.total_gross, -sale.total_price)
+        refund = ChargeItem.objects.get(pk=invoice.charge_items[0])
+        self.assertEqual(refund.total_price, -sale.total_price)
+
+    def test_refund_uses_the_highest_discount_of_the_sale(self):
+        self.assert_refund_matches_sale(
+            "total_desc", [{"factor": "10"}, {"factor": "30"}], 70
+        )
+
+    def test_refund_uses_the_lowest_discount_of_the_sale(self):
+        self.assert_refund_matches_sale(
+            "total_asc", [{"amount": "30"}, {"amount": "10"}], 90
+        )
