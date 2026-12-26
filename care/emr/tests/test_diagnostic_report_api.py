@@ -1,14 +1,17 @@
 from secrets import choice
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.urls import reverse
 from model_bakery import baker
 from rest_framework import status
 
+from care.emr.fhir.resources.valueset import ValueSetResource
 from care.emr.models.diagnostic_report import DiagnosticReport
 from care.emr.models.location import FacilityLocation, FacilityLocationOrganization
 from care.emr.models.observation import Observation
 from care.emr.models.observation_definition import ObservationDefinition
+from care.emr.models.valueset import ValueSet
 from care.emr.resources.activity_definition.spec import (
     ActivityDefinitionCategoryOptions,
 )
@@ -1055,6 +1058,71 @@ class DiagnosticReportUpsertObservationAPITestCases(CareAPITestBase):
         }
         response = self.client.post(self.url, data=data, format="json")
         self.assertEqual(response.status_code, 404, response.data)
+
+    def test_upsert_interprets_a_coded_value_with_valuesets(self):
+        """
+        A result is compared with the value sets of its definition by its code.
+        Without a code it is saved without an interpretation.
+        """
+        self.client.force_authenticate(user=self.superuser)
+        abnormal = {"display": "Abnormal"}
+        ValueSet.objects.create(
+            slug="abnormal-colours",
+            name="Abnormal colours",
+            compose={"include": [{"system": "http://snomed.info/sct"}]},
+        )
+        red = {
+            "system": "http://snomed.info/sct",
+            "code": "371240000",
+            "display": "Red color",
+        }
+        for key in ("valueset", "valuset"):
+            observation_definition = baker.make(
+                ObservationDefinition,
+                facility=self.facility,
+                slug=f"urine-colour-{key}",
+                code={"code": "5778-6", "system": "http://loinc.org"},
+                category="laboratory",
+                permitted_data_type="string",
+                status="active",
+                description="Test observation definition",
+                qualified_ranges=[
+                    {
+                        "valueset_interpretation": [
+                            {key: "abnormal-colours", "interpretation": abnormal}
+                        ]
+                    }
+                ],
+            )
+            for value, expected in (
+                ({"value": "Red"}, {}),
+                ({"value": "Red", "coding": red}, abnormal),
+            ):
+                data = {
+                    "observations": [
+                        {
+                            "observation_definition": observation_definition.slug,
+                            "observation": self.generate_observation_data(
+                                value_type="string", value=value
+                            ),
+                        }
+                    ]
+                }
+                with (
+                    self.subTest(key=key, value=value),
+                    patch.object(
+                        ValueSetResource,
+                        "query",
+                        return_value={
+                            "parameter": [{"name": "result", "valueBoolean": True}]
+                        },
+                    ),
+                ):
+                    response = self.client.post(self.url, data=data, format="json")
+                    self.assertEqual(response.status_code, 200, response.data)
+                    observation = Observation.objects.latest("id")
+                    self.assertEqual(observation.value, value)
+                    self.assertEqual(observation.interpretation, expected)
 
     def test_upsert_non_numeric_value_saves_without_interpretation(self):
         """

@@ -101,6 +101,31 @@ class ObservationDefinitionAPITest(CareAPITestBase):
         self.assertEqual(get_response.status_code, 200)
         self.assertEqual(get_response.data["id"], response.data["id"])
 
+    def test_create_observation_definition_with_valueset_interpretation(self):
+        self.client.force_authenticate(user=self.superuser)
+        interpretation = {"display": "Abnormal", "highlight": True}
+        # "valuset" is the name that the API used to have
+        for index, key in enumerate(("valueset", "valuset")):
+            data = {
+                **self.observation_definition_data,
+                "slug_value": f"valueset-interpretation-{index}",
+                "qualified_ranges": [
+                    {
+                        "valueset_interpretation": [
+                            {key: "abnormal-colours", "interpretation": interpretation}
+                        ]
+                    }
+                ],
+            }
+            response = self.client.post(self.url, data, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+            response = self.client.get(self.get_detail_url(response.data["slug"]))
+            saved = response.data["qualified_ranges"][0]["valueset_interpretation"]
+            self.assertEqual(
+                saved,
+                [{"valueset": "abnormal-colours", "interpretation": interpretation}],
+            )
+
     def test_create_observation_definition_without_permission(self):
         self.client.force_authenticate(user=self.user)
         response = self.client.post(
