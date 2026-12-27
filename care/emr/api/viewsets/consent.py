@@ -9,12 +9,14 @@ from care.emr.api.viewsets.base import EMRModelViewSet
 from care.emr.api.viewsets.condition import ValidateEncounterMixin
 from care.emr.api.viewsets.encounter_authz_base import EncounterBasedAuthorizationBase
 from care.emr.models.consent import Consent
+from care.emr.resources.base import PeriodSpec
 from care.emr.resources.consent.spec import (
     ConsentCreateSpec,
     ConsentListSpec,
     ConsentRetrieveSpec,
     ConsentUpdateSpec,
     ConsentVerificationSpec,
+    validate_period_start,
 )
 from care.utils.time_util import care_now
 
@@ -44,6 +46,18 @@ class ConsentViewSet(
             .filter(encounter__patient__external_id=self.kwargs["patient_external_id"])
             .select_related("encounter", "created_by", "updated_by")
         )
+
+    def validate_data(self, instance, model_obj=None):
+        super().validate_data(instance, model_obj)
+        if not model_obj:
+            return
+        # Compare with the stored values, as an update may send only one of them
+        stored_period = PeriodSpec(**model_obj.period)
+        date = instance.date or model_obj.date
+        period = instance.period or stored_period
+        # Consents saved before this check can still be edited
+        if date != model_obj.date or period != stored_period:
+            validate_period_start(period, date)
 
     @extend_schema(request=ConsentVerificationSpec)
     @action(detail=True, methods=["POST"])

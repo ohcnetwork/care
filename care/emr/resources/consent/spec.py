@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import Enum
 
 from django.contrib.auth import get_user_model
-from pydantic import UUID4, BaseModel, Field, model_validator
+from pydantic import UUID4, AwareDatetime, BaseModel, Field, model_validator
 from rest_framework.exceptions import ValidationError
 
 from care.emr.models import Encounter, FileUpload
@@ -64,20 +64,24 @@ class ConsentBaseSpec(EMRResource):
     )
     status: ConsentStatusChoices
     category: CategoryChoice
-    date: datetime
-    period: PeriodSpec = dict
+    date: AwareDatetime
+    period: PeriodSpec = Field(default_factory=PeriodSpec)
     encounter: UUID4
     decision: DecisionType
     note: str | None = None
 
 
+def validate_period_start(period: PeriodSpec, date: datetime):
+    if period.start and period.start < date:
+        raise ValidationError(
+            "Start of the period cannot be before than the Consent date"
+        )
+
+
 class ConsentCreateSpec(ConsentBaseSpec):
     @model_validator(mode="after")
     def validate_period_and_date(self):
-        if self.period.start and self.period.start < self.date:
-            raise ValidationError(
-                "Start of the period cannot be before than the Consent date"
-            )
+        validate_period_start(self.period, self.date)
         return self
 
     def perform_extra_deserialization(self, is_update, obj):
@@ -88,7 +92,7 @@ class ConsentCreateSpec(ConsentBaseSpec):
 class ConsentUpdateSpec(ConsentBaseSpec):
     status: ConsentStatusChoices | None = None
     category: CategoryChoice | None = None
-    date: datetime | None = None
+    date: AwareDatetime | None = None
     period: PeriodSpec | None = None
     encounter: UUID4 | None = None
     decision: DecisionType | None = None
