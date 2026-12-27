@@ -22,6 +22,21 @@ expression_model.nodes.append("FormattedValue")
 expression_model.nodes.append("Mult")
 
 
+def _build_eval_context(field_cache: dict) -> dict:
+    """Build a nested dict view from flat dotted cache keys for evalidate."""
+    context = {}
+    for key, value in field_cache.items():
+        parts = key.split(".")
+        node = context
+        for part in parts[:-1]:
+            if not isinstance(node.get(part), dict):
+                node[part] = {}
+            node = node[part]
+        if not isinstance(node.get(parts[-1]), dict):
+            node[parts[-1]] = value
+    return context
+
+
 class Instruction(BaseModel):
     slug: str
     params: dict
@@ -100,7 +115,9 @@ class ActionEvaluator:
                 self.evaluate_context(variable)
         try:
             return bool(
-                Expr(condition.strip(), model=expression_model).eval(self.field_cache)
+                Expr(condition.strip(), model=expression_model).eval(
+                    _build_eval_context(self.field_cache)
+                )
             )
         except EvalException as e:
             raise ValueError(e) from e
@@ -128,7 +145,7 @@ class ActionEvaluator:
                 self.evaluate_field(field_name)
                 instruction.params[field] = Expr(
                     field_name.strip(), model=expression_model
-                ).eval(self.field_cache)
+                ).eval(_build_eval_context(self.field_cache))
         instruction_class = ActionInstructionRegistry.get_instruction(instruction.slug)
         if not instruction_class:
             err = f"Instruction {instruction.slug} not found"

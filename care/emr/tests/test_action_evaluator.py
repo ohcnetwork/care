@@ -165,6 +165,87 @@ class ActionEvaluatorTests(SimpleTestCase):
         evaluator = ActionContextEvaluator(None, None, {"name": "Cached"}, {}, {})
         self.assertEqual(evaluator.evaluate("name", "Patient", Patient()), "Cached")
 
+    def test_evaluating_context_and_nested_field_does_not_collide_in_cache(self):
+        patient = Patient(name="Example Patient", date_of_birth=date(2000, 1, 2))
+        response = SimpleNamespace(patient=patient)
+
+        for context_mode in (False, True):
+            for order in ("parent_then_child", "child_then_parent"):
+                with self.subTest(context_mode=context_mode, order=order):
+                    fields, contexts = {}, {}
+                    cache = contexts if context_mode else fields
+                    evaluator = ActionContextEvaluator(
+                        None, None, fields, contexts, {}
+                    )
+                    if order == "parent_then_child":
+                        parent = evaluator.evaluate(
+                            "patient", "PatientQuestionnaire", response, context_mode
+                        )
+                        child = evaluator.evaluate(
+                            "patient.date_of_birth",
+                            "PatientQuestionnaire",
+                            response,
+                            context_mode,
+                        )
+                    else:
+                        child = evaluator.evaluate(
+                            "patient.date_of_birth",
+                            "PatientQuestionnaire",
+                            response,
+                            context_mode,
+                        )
+                        parent = evaluator.evaluate(
+                            "patient", "PatientQuestionnaire", response, context_mode
+                        )
+                    self.assertIsInstance(parent, PatientContext)
+                    self.assertEqual(child, "2000-01-02")
+                    self.assertEqual(set(cache), {"patient", "patient.date_of_birth"})
+                    self.assertIs(cache["patient"], parent)
+
+    def test_traversing_past_non_context_field_raises_value_error(self):
+        cases = [
+            ("scalar", date(2000, 1, 2), "patient.date_of_birth.year"),
+            ("none", None, "patient.date_of_birth.name"),
+        ]
+        for label, dob, field in cases:
+            with self.subTest(case=label):
+                patient = Patient(name="Example Patient", date_of_birth=dob)
+                evaluator = ActionContextEvaluator(None, None, {}, {}, {})
+                response = SimpleNamespace(patient=patient)
+                with self.assertRaisesRegex(
+                    ValueError, "not a subclass of ActionContextBase"
+                ):
+                    evaluator.evaluate(field, "PatientQuestionnaire", response)
+
+    def test_bracket_lookup_expressions_resolve_from_flat_field_cache(self):
+        patient = Patient(name="Example Patient", date_of_birth=date(2000, 1, 2))
+        response = SimpleNamespace(patient=patient)
+        action = {
+            "condition": "patient['date_of_birth'] == '2000-01-02'",
+            "instructions": [
+                {
+                    "slug": "show_message",
+                    "context": "self",
+                    "params": {"message": "{{'DOB ' + patient['date_of_birth']}}"},
+                }
+            ],
+        }
+        evaluator = ActionEvaluator(
+            None, None, "PatientQuestionnaire", response, [action]
+        )
+        evaluator.evaluate_context("patient")
+        self.assertEqual(
+            evaluator.evaluate(),
+            [
+                {
+                    "slug": "show_message",
+                    "instruction_type": "NOTIFY",
+                    "results": {"message": "DOB 2000-01-02"},
+                }
+            ],
+        )
+        self.assertIsInstance(evaluator.field_cache["patient"], PatientContext)
+
     def test_resolvers_accept_models_wrappers_and_questionnaire_responses(self):
         patient = Patient()
         encounter = Encounter()
