@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, RootModel, model_validator
 
 from care.emr.resources.common.coding import Coding
 from care.emr.resources.common.condition_evaluator import EvaluatorConditionSpec
+from care.utils.rounding.rounding import care_round
 
 
 class MonetaryComponentType(str, Enum):
@@ -101,7 +102,9 @@ class MonetaryComponentsWithoutBase(RootModel):
             if component.amount is not None:
                 total_tax += component.amount
             elif component.factor is not None:
-                total_tax += base_price_component.amount * component.factor
+                total_tax += care_round(
+                    base_price_component.amount * component.factor / 100
+                )
         if (
             total_tax + base_price_component.tax_included_amount
             != base_price_component.amount
