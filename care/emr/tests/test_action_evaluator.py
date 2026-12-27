@@ -174,9 +174,7 @@ class ActionEvaluatorTests(SimpleTestCase):
                 with self.subTest(context_mode=context_mode, order=order):
                     fields, contexts = {}, {}
                     cache = contexts if context_mode else fields
-                    evaluator = ActionContextEvaluator(
-                        None, None, fields, contexts, {}
-                    )
+                    evaluator = ActionContextEvaluator(None, None, fields, contexts, {})
                     if order == "parent_then_child":
                         parent = evaluator.evaluate(
                             "patient", "PatientQuestionnaire", response, context_mode
@@ -253,7 +251,8 @@ class ActionEvaluatorTests(SimpleTestCase):
         )
         self.assertEqual(evaluator.evaluate(), [])
         self.assertFalse(evaluator.evaluate_condition("q_flag"))
-        self.assertIs(evaluator.field_cache["q_flag"], False)
+        self.assertFalse(evaluator.field_cache["q_flag"])
+        self.assertIsInstance(evaluator.field_cache["q_flag"], bool)
 
     def test_parent_context_proxy_preserves_attributes_and_bracket_lookups(self):
         patient = Patient(name="Example Patient", date_of_birth=date(2000, 1, 2))

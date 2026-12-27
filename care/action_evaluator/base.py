@@ -27,13 +27,13 @@ class _ContextEvalProxy:
 
     def __init__(self, value, children: dict | None = None):
         self._value = value
-        self._children = children if children is not None else {}
+        self.children = children if children is not None else {}
 
     def __getitem__(self, key):
-        return self._children[key]
+        return self.children[key]
 
     def __contains__(self, key):
-        return key in self._children
+        return key in self.children
 
     def __bool__(self):
         return bool(self._value)
@@ -58,13 +58,13 @@ def _build_eval_context(field_cache: dict) -> dict:
         for part in parts[:-1]:
             existing = node.get(part)
             if isinstance(existing, _ContextEvalProxy):
-                node = existing._children
+                node = existing.children
             elif isinstance(existing, dict):
                 node = existing
             elif part in node:
                 proxy = _ContextEvalProxy(existing)
                 node[part] = proxy
-                node = proxy._children
+                node = proxy.children
             else:
                 child = {}
                 node[part] = child
