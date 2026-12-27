@@ -246,6 +246,45 @@ class ActionEvaluatorTests(SimpleTestCase):
         )
         self.assertIsInstance(evaluator.field_cache["patient"], PatientContext)
 
+    def test_dotted_questionnaire_answers_preserve_scalar_bindings(self):
+        evaluator = self.evaluator(
+            [self.message_action("q_flag", "Should not trigger")],
+            field_cache={"q_flag": False, "q_flag.detail": "some note"},
+        )
+        self.assertEqual(evaluator.evaluate(), [])
+        self.assertFalse(evaluator.evaluate_condition("q_flag"))
+        self.assertIs(evaluator.field_cache["q_flag"], False)
+
+    def test_parent_context_proxy_preserves_attributes_and_bracket_lookups(self):
+        patient = Patient(name="Example Patient", date_of_birth=date(2000, 1, 2))
+        response = SimpleNamespace(patient=patient)
+        action = {
+            "condition": "patient['name'] == 'Example Patient'",
+            "instructions": [
+                {
+                    "slug": "show_message",
+                    "context": "self",
+                    "params": {"message": "{{'Hello ' + patient['name']}}"},
+                }
+            ],
+        }
+        evaluator = ActionEvaluator(
+            None, None, "PatientQuestionnaire", response, [action]
+        )
+        evaluator.evaluate_context("patient")
+        evaluator.evaluate_context("patient.date_of_birth")
+        self.assertEqual(
+            evaluator.evaluate(),
+            [
+                {
+                    "slug": "show_message",
+                    "instruction_type": "NOTIFY",
+                    "results": {"message": "Hello Example Patient"},
+                }
+            ],
+        )
+        self.assertIsInstance(evaluator.field_cache["patient"], PatientContext)
+
     def test_resolvers_accept_models_wrappers_and_questionnaire_responses(self):
         patient = Patient()
         encounter = Encounter()
