@@ -27,10 +27,10 @@ def apply_discount_configuration(discount_components, discount_configuration):
             "applicability_order", "total_asc"
         )
         if applicability_order == "total_asc":
-            discount_components.sort(key=lambda x: convert_to_decimal(x["amount"]))
+            discount_components.sort(key=lambda x: abs(convert_to_decimal(x["amount"])))
         elif applicability_order == "total_desc":
             discount_components.sort(
-                key=lambda x: convert_to_decimal(x["amount"]), reverse=True
+                key=lambda x: abs(convert_to_decimal(x["amount"])), reverse=True
             )
         if max_applicable == 0:
             return []

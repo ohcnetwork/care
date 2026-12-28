@@ -1979,3 +1979,72 @@ class TestChargeItemViewSet(CareAPITestBase):
         )
         with self.assertRaises(PydanticValidationError):
             sync_charge_item_costs(charge_item)
+
+    def test_discount_configuration_order_on_sale_and_refund(self):
+        """
+        Verify discount applicability_order sorts by magnitude so refunds
+        select the same discounts as sales when max_applicable is set.
+        """
+        cases = [
+            # (applicability_order, discounts, expected_sale, expected_refund)
+            (
+                "total_desc",
+                [
+                    make_price_component("discount", amount=None, factor="10.00"),
+                    make_price_component("discount", amount=None, factor="30.00"),
+                ],
+                "70.00",
+                "-70.00",
+            ),
+            (
+                "total_asc",
+                [
+                    make_price_component("discount", amount=None, factor="10.00"),
+                    make_price_component("discount", amount=None, factor="30.00"),
+                ],
+                "90.00",
+                "-90.00",
+            ),
+            (
+                "total_desc",
+                [
+                    make_price_component("discount", amount="10.00"),
+                    make_price_component("discount", amount="30.00"),
+                ],
+                "70.00",
+                "-70.00",
+            ),
+            (
+                "total_asc",
+                [
+                    make_price_component("discount", amount="10.00"),
+                    make_price_component("discount", amount="30.00"),
+                ],
+                "90.00",
+                "-90.00",
+            ),
+        ]
+        for applicability_order, discounts, expected_sale, expected_refund in cases:
+            discount_configuration = {
+                "max_applicable": 1,
+                "applicability_order": applicability_order,
+            }
+            sale_item = self.build_charge_item(
+                unit_price_components=[make_price_component(), *discounts],
+                discount_configuration=discount_configuration,
+            )
+            sync_charge_item_costs(sale_item)
+            self.assertEqual(sale_item.total_price, Decimal(expected_sale))
+
+            refund_components = [make_price_component(amount="-100.00")]
+            for discount in discounts:
+                d = dict(discount)
+                if d.get("amount") is not None:
+                    d["amount"] = str(-Decimal(d["amount"]))
+                refund_components.append(d)
+            refund_item = self.build_charge_item(
+                unit_price_components=refund_components,
+                discount_configuration=discount_configuration,
+            )
+            sync_charge_item_costs(refund_item, reverse=True)
+            self.assertEqual(refund_item.total_price, Decimal(expected_refund))
