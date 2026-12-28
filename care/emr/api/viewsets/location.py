@@ -8,7 +8,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from care.emr.api.viewsets.base import EMRModelViewSet
+from care.emr.api.viewsets.base import EMRModelViewSet, EMRTagMixin
 from care.emr.models import (
     Encounter,
     FacilityLocation,
@@ -31,6 +31,8 @@ from care.emr.resources.location.spec import (
     LocationAvailabilityStatusChoices,
     LocationEncounterAvailabilityStatusChoices,
 )
+from care.emr.resources.tag.config_spec import TagResource
+from care.emr.tagging.filters import SingleFacilityTagFilter
 from care.facility.models import Facility
 from care.security.authorization import AuthorizationController
 from care.utils.lock import Lock
@@ -57,9 +59,11 @@ class FacilityLocationFilter(filters.FilterSet):
     )
     status = filters.CharFilter(field_name="status", lookup_expr="iexact")
     available = AvailabilityFilter(field_name="available")
+    has_beds = filters.BooleanFilter(field_name="has_beds")
+    has_sub_locations = filters.BooleanFilter(field_name="has_sub_locations")
 
 
-class FacilityLocationViewSet(EMRModelViewSet):
+class FacilityLocationViewSet(EMRModelViewSet, EMRTagMixin):
     database_model = FacilityLocation
     pydantic_model = FacilityLocationWriteSpec
     pydantic_read_model = FacilityLocationListSpec
@@ -69,8 +73,10 @@ class FacilityLocationViewSet(EMRModelViewSet):
     filter_backends = [
         filters.DjangoFilterBackend,
         rest_framework_filters.OrderingFilter,
+        SingleFacilityTagFilter,
     ]
     ordering_fields = ["sort_index"]
+    resource_type = TagResource.location
 
     def get_facility_obj(self):
         return get_object_or_404(
@@ -81,22 +87,21 @@ class FacilityLocationViewSet(EMRModelViewSet):
         # Validate that there is no children if exists
         if FacilityLocation.objects.filter(parent=instance).exists():
             raise ValidationError("Location has active children")
-        # TODO Add validation to check if patient association exists
+        if FacilityLocationEncounter.objects.filter(
+            location=instance,
+            status__in=[
+                LocationEncounterAvailabilityStatusChoices.planned.value,
+                LocationEncounterAvailabilityStatusChoices.active.value,
+                LocationEncounterAvailabilityStatusChoices.reserved.value,
+            ],
+        ).exists():
+            raise ValidationError("Location has patients assigned to it")
 
     def perform_destroy(self, instance):
-        parent = instance.parent
         with transaction.atomic():
             instance.deleted = True
             instance.updated_by = self.request.user
             instance.save(update_fields=["deleted", "updated_by", "modified_date"])
-            if parent:
-                parent.has_children = FacilityLocation.objects.filter(
-                    parent=parent
-                ).exists()
-                parent.updated_by = self.request.user
-                parent.save(
-                    update_fields=["has_children", "updated_by", "modified_date"]
-                )
 
     def validate_data(self, instance, model_obj=None):
         facility = self.get_facility_obj()

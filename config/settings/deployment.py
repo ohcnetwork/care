@@ -108,6 +108,10 @@ if SENTRY_DSN := env("SENTRY_DSN", default=""):
         environment=env("SENTRY_ENVIRONMENT", default="deployment-unknown"),
         traces_sample_rate=env.float("SENTRY_TRACES_SAMPLE_RATE", default=0),
         profiles_sample_rate=env.float("SENTRY_PROFILES_SAMPLE_RATE", default=0),
+        # request bodies and frame locals carry patient data
+        send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
         integrations=[
             LoggingIntegration(
                 event_level=env.int("SENTRY_EVENT_LEVEL", default=logging.ERROR)
@@ -120,6 +124,7 @@ if SENTRY_DSN := env("SENTRY_DSN", default=""):
     ignore_logger("django.security.DisallowedHost")
 
 # SMS API KEYS
+SMS_BACKEND = env("SMS_BACKEND", default="care.utils.sms.backend.sns.SnsBackend")
 SNS_ACCESS_KEY = env("SNS_ACCESS_KEY", default="")
 SNS_SECRET_KEY = env("SNS_SECRET_KEY", default="")
 SNS_REGION = env("SNS_REGION", default="ap-south-1")

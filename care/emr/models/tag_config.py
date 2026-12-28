@@ -48,6 +48,7 @@ class TagConfig(EMRBaseModel):
         null=True,
         blank=True,
     )
+    expiry_metadata = models.JSONField(default=dict)
     resource = models.CharField(max_length=255)
     metadata = models.JSONField(default=None, null=True, blank=True)
 
@@ -102,3 +103,30 @@ class TagConfig(EMRBaseModel):
             super().save(*args, **kwargs)
             self.update_parent_json()
             self.update_descendants_cached_parent_json()
+
+
+class TagDeleteRequest(models.Model):
+    resource_type = models.CharField(max_length=255)
+    resource_id = models.IntegerField()
+    tag_config = models.ForeignKey(TagConfig, on_delete=models.CASCADE)
+    trigger_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["resource_type", "resource_id", "tag_config"],
+                name="unique_tag_delete_request",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.resource_type}:{self.resource_id} - {self.tag_config_id}"
+
+    @classmethod
+    def create_delete_request(cls, resource_type, resource_id, tag_config, trigger_at):
+        return cls.objects.update_or_create(
+            resource_type=getattr(resource_type, "value", resource_type),
+            resource_id=resource_id,
+            tag_config=tag_config,
+            defaults={"trigger_at": trigger_at},
+        )

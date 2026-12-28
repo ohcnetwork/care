@@ -506,7 +506,7 @@ class TestSymptomViewSet(CareAPITestBase):
         symptom = self.create_symptom(encounter=encounter, patient=self.patient)
 
         url = self._get_symptom_url(symptom.external_id)
-        symptom_data_updated = model_to_dict(symptom)
+        symptom_data_updated = model_to_dict(symptom, exclude=["body_site"])
         symptom_data_updated["severity"] = "mild"
         symptom_data_updated["code"] = self.valid_code
 
@@ -534,7 +534,7 @@ class TestSymptomViewSet(CareAPITestBase):
         symptom = self.create_symptom(encounter=encounter, patient=self.patient)
 
         url = self._get_symptom_url(symptom.external_id)
-        symptom_data_updated = model_to_dict(symptom)
+        symptom_data_updated = model_to_dict(symptom, exclude=["body_site"])
         symptom_data_updated["severity"] = "mild"
         symptom_data_updated["code"] = self.valid_code
 
@@ -563,7 +563,7 @@ class TestSymptomViewSet(CareAPITestBase):
         symptom = self.create_symptom(encounter=encounter, patient=self.patient)
 
         url = self._get_symptom_url(symptom.external_id)
-        symptom_data_updated = model_to_dict(symptom)
+        symptom_data_updated = model_to_dict(symptom, exclude=["body_site"])
         symptom_data_updated["severity"] = "mild"
 
         update_response = self.client.put(
@@ -592,7 +592,7 @@ class TestSymptomViewSet(CareAPITestBase):
         symptom = self.create_symptom(encounter=encounter, patient=self.patient)
 
         url = self._get_symptom_url(symptom.external_id)
-        symptom_data_updated = model_to_dict(symptom)
+        symptom_data_updated = model_to_dict(symptom, exclude=["body_site"])
         symptom_data_updated["severity"] = "mild"
 
         update_response = self.client.put(url, symptom_data_updated, format="json")
@@ -619,7 +619,7 @@ class TestSymptomViewSet(CareAPITestBase):
         symptom = self.create_symptom(encounter=encounter, patient=self.patient)
 
         url = self._get_symptom_url(symptom.external_id)
-        symptom_data_updated = model_to_dict(symptom)
+        symptom_data_updated = model_to_dict(symptom, exclude=["body_site"])
         symptom_data_updated["severity"] = "mild"
 
         update_response = self.client.put(url, symptom_data_updated, format="json")

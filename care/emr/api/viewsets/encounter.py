@@ -11,6 +11,8 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
 
+from care.action_evaluator.context_engine.contexts.core import EncounterContext
+from care.emr.api.viewsets.action_base import EMRActionBaseViewSet
 from care.emr.api.viewsets.base import (
     EMRBaseViewSet,
     EMRCreateMixin,
@@ -21,6 +23,7 @@ from care.emr.api.viewsets.base import (
 )
 from care.emr.api.viewsets.device import disassociate_device_from_encounter
 from care.emr.api.viewsets.location import close_related_location_from_encounter
+from care.emr.locks.billing import FacilityEncounterCreateLock
 from care.emr.models import (
     Encounter,
     EncounterOrganization,
@@ -28,6 +31,7 @@ from care.emr.models import (
     Patient,
 )
 from care.emr.models.patient import PatientIdentifier, PatientIdentifierConfig
+from care.emr.resources.action.spec import ActionContextOptions
 from care.emr.resources.encounter.constants import COMPLETED_CHOICES, StatusChoices
 from care.emr.resources.encounter.spec import (
     EncounterCareTeamMemberWriteSpec,
@@ -40,6 +44,7 @@ from care.emr.resources.facility_organization.spec import FacilityOrganizationRe
 from care.emr.resources.patient.spec import validate_identifier_config
 from care.emr.resources.patient_identifier.default_expression_evaluator import (
     evaluate_patient_default_expression,
+    evaluate_patient_facility_default_values,
 )
 from care.emr.resources.tag.config_spec import TagResource
 from care.emr.tagging.filters import SingleFacilityTagFilter
@@ -47,6 +52,7 @@ from care.facility.models import Facility
 from care.security.authorization import AuthorizationController
 from care.users.models import User
 from care.utils.filters.multiselect import MultiSelectFilter
+from care.utils.lock import ObjectLocked
 from care.utils.shortcuts import get_object_or_404
 from care.utils.time_util import care_now
 
@@ -111,8 +117,12 @@ class EncounterViewSet(
     EMRUpdateMixin,
     EMRListMixin,
     EMRTagMixin,
+    EMRActionBaseViewSet,
     EMRBaseViewSet,
 ):
+    ACTION_CONTEXT = ActionContextOptions.ENCOUNTER.value
+    ACTION_CONTEXT_CLASS = EncounterContext
+
     database_model = Encounter
     pydantic_model = EncounterCreateSpec
     pydantic_update_model = EncounterUpdateSpec
@@ -187,6 +197,23 @@ class EncounterViewSet(
                         "modified_date",
                     ]
                 )
+            lock = FacilityEncounterCreateLock(instance.facility.id)
+            try:
+                lock.acquire()
+            except ObjectLocked as e:
+                raise ValidationError(
+                    "Encounter creation failed, try again after a while"
+                ) from e
+            try:
+                evaluate_patient_facility_default_values(
+                    instance.patient, instance.facility
+                )
+                instance.patient.build_facility_identifiers(instance.facility.id)
+                instance.patient.save(update_fields=["facility_identifiers"])
+                transaction.on_commit(lock.release)
+            except Exception:
+                lock.release()
+                raise
 
     def perform_update(self, instance):
         with transaction.atomic():

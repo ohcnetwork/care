@@ -15,6 +15,9 @@ from care.emr.resources.inventory.inventory_item.sync_inventory_item import (
 from care.emr.resources.inventory.supply_delivery.spec import (
     SupplyDeliveryStatusOptions,
 )
+from care.emr.resources.medication.dispense.dispense_order import (
+    MedicationDispenseOrderStatusOptions,
+)
 from care.emr.resources.medication.dispense.spec import MedicationDispenseStatus
 from care.emr.resources.medication.request.spec import MedicationRequestDispenseStatus
 from care.security.permissions.medication import MedicationPermissions
@@ -36,7 +39,6 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
             facility=self.facility,
             organization=self.facility_organization,
             status_history={"history": []},
-            encounter_class_history={"history": []},
         )
         self.supplier = self.create_organization(name="Test Supplier")
         self.location = self.create_facility_location(
@@ -91,7 +93,7 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
             patient=self.patient,
             location=self.location,
             facility=self.facility,
-            status=MedicationDispenseStatus.cancelled.value,
+            status=MedicationDispenseOrderStatusOptions.in_progress.value,
             alternate_identifier="test-alternate-id",
         )
         self.delivery_order_destination_external = self.create_delivery_order(
@@ -202,6 +204,7 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
             response.data["status"], MedicationDispenseStatus.in_progress.value
         )
         self.assertEqual(response.data["quantity"], "10")
+        self.assertEqual(Decimal(response.data["item"]["net_content"]), Decimal(40))
         self.assertEqual(
             response.data["item"]["id"], str(self.inventory_item.external_id)
         )
@@ -285,6 +288,10 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
     ):
         """Test creating a medication dispense with create dispense order for an inactive prescription"""
         self.client.force_authenticate(user=self.superuser)
+        self.dispense_order.status = (
+            MedicationDispenseOrderStatusOptions.completed.value
+        )
+        self.dispense_order.save(update_fields=["status"])
 
         data = self.generate_medication_dispense_data(
             create_dispense_order={
@@ -301,6 +308,34 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
             response.data["errors"][0]["msg"],
             "Prescription is not active",
         )
+
+    def test_create_medication_dispense_rejects_cancelled_order(self):
+        self.client.force_authenticate(user=self.superuser)
+        for status in (
+            MedicationDispenseOrderStatusOptions.abandoned,
+            MedicationDispenseOrderStatusOptions.entered_in_error,
+        ):
+            with self.subTest(status=status):
+                self.dispense_order.status = status.value
+                self.dispense_order.save(update_fields=["status"])
+                response = self.client.post(
+                    self.generate_base_url(),
+                    self.generate_medication_dispense_data(
+                        order=str(self.dispense_order.external_id)
+                    ),
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.data["errors"][0]["msg"],
+                    "Dispense order is abandoned or entered in error",
+                )
+                self.assertFalse(MedicationDispense.objects.exists())
+                self.inventory_item.refresh_from_db()
+                self.assertEqual(self.inventory_item.net_content, 50)
+                self.dispense_order.refresh_from_db()
+                self.assertEqual(self.dispense_order.status, status.value)
 
     def test_create_medication_dispense_with_product_with_chargeitem_definition(self):
         """
@@ -411,6 +446,56 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
         )
 
     # Testcases for update dispenses
+
+    def test_reassign_medication_dispense_rejects_cancelled_order(self):
+        self.client.force_authenticate(user=self.superuser)
+        response = self.client.post(
+            self.generate_base_url(),
+            self.generate_medication_dispense_data(
+                order=str(self.dispense_order.external_id)
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        dispense = MedicationDispense.objects.get(external_id=response.data["id"])
+        self.inventory_item.refresh_from_db()
+        self.assertEqual(self.inventory_item.net_content, 40)
+
+        for status in (
+            MedicationDispenseOrderStatusOptions.abandoned,
+            MedicationDispenseOrderStatusOptions.entered_in_error,
+        ):
+            with self.subTest(status=status):
+                cancelled_order = self.create_dispense_order(
+                    patient=self.patient,
+                    location=self.location,
+                    facility=self.facility,
+                    status=status.value,
+                )
+                response = self.client.put(
+                    self.get_detail_url(dispense.external_id),
+                    {
+                        "status": MedicationDispenseStatus.completed.value,
+                        "order": str(cancelled_order.external_id),
+                    },
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.data["errors"][0]["msg"],
+                    "Dispense order is abandoned or entered in error",
+                )
+                dispense.refresh_from_db()
+                self.assertEqual(dispense.order_id, self.dispense_order.id)
+                self.assertEqual(
+                    dispense.status, MedicationDispenseStatus.in_progress.value
+                )
+                self.assertFalse(
+                    MedicationDispense.objects.filter(order=cancelled_order).exists()
+                )
+                self.inventory_item.refresh_from_db()
+                self.assertEqual(self.inventory_item.net_content, 40)
 
     def test_update_medication_dispense_as_superuser(self):
         """
@@ -590,6 +675,52 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
         self.assertIsNone(response.data["authorizing_request"])
         self.assertIsNotNone(response.data["charge_item"])
         self.assertEqual(response.data["charge_item"]["status"], "aborted")
+
+    def test_cancel_medication_dispense_without_chargeitem_resets_authorizing_request(
+        self,
+    ):
+        """
+        Cancelling a dispense whose product has no charge item definition must
+        still reset the medication request's dispense status.
+        """
+        self.client.force_authenticate(user=self.superuser)
+        product = self.create_product(
+            facility=self.facility,
+            product_type="medication",
+            product_knowledge=self.product_knowledge,
+        )
+        inventory_item = self.create_inventory_item(
+            location=self.location,
+            product=product,
+            status="active",
+            net_content=50,
+        )
+        data = self.generate_medication_dispense_data(
+            item=str(inventory_item.external_id),
+            authorizing_request=str(self.medication_request.external_id),
+            fully_dispensed=True,
+        )
+        response = self.client.post(self.generate_base_url(), data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["charge_item"])
+        self.medication_request.refresh_from_db()
+        self.assertEqual(
+            self.medication_request.dispense_status,
+            MedicationRequestDispenseStatus.complete.value,
+        )
+
+        response = self.client.put(
+            self.get_detail_url(response.data["id"]),
+            {"status": MedicationDispenseStatus.cancelled.value},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["authorizing_request"])
+        self.medication_request.refresh_from_db()
+        self.assertEqual(
+            self.medication_request.dispense_status,
+            MedicationRequestDispenseStatus.incomplete.value,
+        )
 
     def test_cancel_medication_dispense_without_authorizing_request(self):
         """

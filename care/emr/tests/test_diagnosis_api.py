@@ -504,7 +504,7 @@ class TestDiagnosisViewSet(CareAPITestBase):
         diagnosis = self.create_diagnosis(encounter=encounter, patient=self.patient)
 
         url = self._get_diagnosis_url(diagnosis.external_id)
-        diagnosis_data_updated = model_to_dict(diagnosis)
+        diagnosis_data_updated = model_to_dict(diagnosis, exclude=["body_site"])
         diagnosis_data_updated["severity"] = "mild"
         diagnosis_data_updated["code"] = self.valid_code
 
@@ -532,7 +532,7 @@ class TestDiagnosisViewSet(CareAPITestBase):
         diagnosis = self.create_diagnosis(encounter=encounter, patient=self.patient)
 
         url = self._get_diagnosis_url(diagnosis.external_id)
-        diagnosis_data_updated = model_to_dict(diagnosis)
+        diagnosis_data_updated = model_to_dict(diagnosis, exclude=["body_site"])
         diagnosis_data_updated["severity"] = "mild"
         diagnosis_data_updated["code"] = self.valid_code
 
@@ -561,7 +561,7 @@ class TestDiagnosisViewSet(CareAPITestBase):
         diagnosis = self.create_diagnosis(encounter=encounter, patient=self.patient)
 
         url = self._get_diagnosis_url(diagnosis.external_id)
-        diagnosis_data_updated = model_to_dict(diagnosis)
+        diagnosis_data_updated = model_to_dict(diagnosis, exclude=["body_site"])
         diagnosis_data_updated["severity"] = "mild"
 
         update_response = self.client.put(
@@ -590,7 +590,7 @@ class TestDiagnosisViewSet(CareAPITestBase):
         diagnosis = self.create_diagnosis(encounter=encounter, patient=self.patient)
 
         url = self._get_diagnosis_url(diagnosis.external_id)
-        diagnosis_data_updated = model_to_dict(diagnosis)
+        diagnosis_data_updated = model_to_dict(diagnosis, exclude=["body_site"])
         diagnosis_data_updated["severity"] = "mild"
 
         update_response = self.client.put(url, diagnosis_data_updated, format="json")
@@ -617,7 +617,7 @@ class TestDiagnosisViewSet(CareAPITestBase):
         diagnosis = self.create_diagnosis(encounter=encounter, patient=self.patient)
 
         url = self._get_diagnosis_url(diagnosis.external_id)
-        diagnosis_data_updated = model_to_dict(diagnosis)
+        diagnosis_data_updated = model_to_dict(diagnosis, exclude=["body_site"])
         diagnosis_data_updated["severity"] = "mild"
 
         update_response = self.client.put(url, diagnosis_data_updated, format="json")

@@ -1284,6 +1284,30 @@ class TokenQueueAPITestCase(CareAPITestBase):
         self.assertIn(str(token_queue1.external_id), returned_ids)
         self.assertIn(str(token_queue2.external_id), returned_ids)
 
+    def test_list_token_queues_with_status_param(self):
+        """
+        Token queues have no status field, so a status query parameter is
+        ignored instead of failing the request.
+        """
+        token_queue = self.create_token_queue(
+            facility=self.facility,
+            name="Token Queue 1",
+            date=(timezone.now() + timedelta(days=1)).date(),
+            resource=self.superuser_resource,
+        )
+        self.client.force_authenticate(user=self.superuser)
+        response = self.client.get(
+            self.base_url,
+            {
+                "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+                "resource_id": self.superuser.external_id,
+                "status": "active",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        returned_ids = {item["id"] for item in response.data["results"]}
+        self.assertIn(str(token_queue.external_id), returned_ids)
+
     def test_list_token_queues_as_user_with_permissions(self):
         """
         Test listing token queues as a user with the required permissions.
@@ -2060,6 +2084,29 @@ class TokenQueueAPIGenerateTokenTestCase(CareAPITestBase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.data["number"], i)
             self.assertEqual(response.data["note"], f"Test token note {i}")
+
+    def test_generate_token_does_not_reuse_deleted_token_number(self):
+        """Numbers of deleted tokens are not given to newly generated tokens."""
+        self.client.force_authenticate(user=self.superuser)
+        data = {
+            "patient": str(self.patient.external_id),
+            "category": str(self.token_category.external_id),
+            "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+            "resource_id": str(self.superuser.external_id),
+            "date": (timezone.now() + timedelta(days=1)).date().isoformat(),
+        }
+        numbers = []
+        for _ in range(2):
+            response = self.client.post(self.base_url, data, format="json")
+            self.assertEqual(response.status_code, 200)
+            numbers.append(response.data["number"])
+        self.assertEqual(numbers, [1, 2])
+
+        Token.objects.get(number=1, category=self.token_category).delete()
+
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["number"], 3)
 
     def test_generate_token_with_invalid_category(self):
         """

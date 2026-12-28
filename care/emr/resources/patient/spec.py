@@ -6,6 +6,7 @@ from enum import Enum
 from django.conf import settings
 from django.utils import timezone
 from pydantic import UUID4, BaseModel, Field, field_validator, model_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from care.emr.extensions.base import ExtensionResource
 from care.emr.extensions.validator import (
@@ -22,6 +23,7 @@ from care.emr.models.patient import (
 from care.emr.resources.base import EMRResource, PhoneNumber
 from care.emr.resources.patient_identifier.spec import PatientIdentifierListSpec
 from care.emr.resources.permissions import PatientPermissionsMixin
+from care.emr.resources.tag.config_spec import TagSetRequest
 from care.emr.tagging.base import PatientFacilityTagManager, PatientInstanceTagManager
 from care.emr.utils.datetime_type import StrictTZAwareDateTime
 from care.utils.time_util import care_now
@@ -63,40 +65,37 @@ class PatientBaseSpec(EMRResource):
     gender: GenderChoices
     phone_number: PhoneNumber = Field(max_length=14)
     emergency_phone_number: PhoneNumber | None = Field(None, max_length=14)
-    address: str | None = None
-    permanent_address: str | None = None
-    pincode: int | None = None
-    deceased_datetime: StrictTZAwareDateTime | None = None
-    blood_group: BloodGroupChoices | None = None
+    address: str | MISSING = MISSING
+    permanent_address: str | MISSING = MISSING
+    pincode: int | MISSING = MISSING
+    deceased_datetime: StrictTZAwareDateTime | MISSING = MISSING
+    blood_group: BloodGroupChoices | MISSING = MISSING
 
     @field_validator("deceased_datetime")
     @classmethod
     def validate_deceased_datetime(cls, deceased_datetime):
-        if deceased_datetime is None:
-            return None
+        if deceased_datetime is None or deceased_datetime is MISSING:
+            return deceased_datetime
         if deceased_datetime > care_now():
             raise ValueError("Deceased datetime cannot be in the future")
         return deceased_datetime
 
 
 def validate_identifier_config(config, value, obj=None):
-    queryset = PatientIdentifier.objects.filter(value=value)
-    if "config_obj" in config:
-        queryset = queryset.filter(config=config["config_obj"])
-    else:
-        queryset = queryset.filter(config__external_id=config["id"])
-    if obj:
-        queryset = queryset.exclude(patient=obj)
-    if config["config"]["unique"] and queryset.exists():
-        err = f"Identifier config {config['config']['system']} is not unique"
-        raise ValueError(err)
-    if (
-        value
-        and config["config"]["regex"]
-        and not re.match(config["config"]["regex"], value)
-    ):
-        err = f"Identifier config {config['config']['system']} is not valid"
-        raise ValueError(err)
+    if value:
+        queryset = PatientIdentifier.objects.filter(value=value)
+        if "config_obj" in config:
+            queryset = queryset.filter(config=config["config_obj"])
+        else:
+            queryset = queryset.filter(config__external_id=config["id"])
+        if obj:
+            queryset = queryset.exclude(patient=obj)
+        if config["config"]["unique"] and queryset.exists():
+            err = f"Identifier config {config['config']['system']} is not unique"
+            raise ValueError(err)
+        if config["config"]["regex"] and not re.match(config["config"]["regex"], value):
+            err = f"Identifier config {config['config']['system']} is not valid"
+            raise ValueError(err)
 
 
 class PatientIdentifierConfigRequest(BaseModel):
@@ -109,11 +108,11 @@ class PatientCreateSpec(ExtensionValidator, PatientBaseSpec):
     geo_organization: UUID4
     date_of_birth: datetime.date | None = None
 
-    age: int | None = None
+    age: int | MISSING = MISSING
 
     identifiers: list[PatientIdentifierConfigRequest] = []
 
-    tags: list[UUID4] = []
+    tags: list[TagSetRequest] = []
 
     @field_validator("geo_organization")
     @classmethod
@@ -141,7 +140,7 @@ class PatientCreateSpec(ExtensionValidator, PatientBaseSpec):
         obj.geo_organization = Organization.objects.get(
             external_id=self.geo_organization
         )
-        if self.age:
+        if self.age is not MISSING:
             # override dob if user chooses to update age
             obj.date_of_birth = None
             obj.year_of_birth = timezone.now().date().year - self.age
@@ -149,22 +148,26 @@ class PatientCreateSpec(ExtensionValidator, PatientBaseSpec):
             obj.year_of_birth = self.date_of_birth.year
         obj._identifiers = self.identifiers  # noqa: SLF001
         obj._tags = self.tags  # noqa: SLF001
-        if not self.pincode:
+        if self.pincode is MISSING or not self.pincode:
             obj.pincode = None
 
 
 class PatientUpdateSpec(ExtensionValidator, PatientBaseSpec):
-    name: str | None = Field(default=None, max_length=settings.PATIENT_NAME_MAX_LENGTH)
-    gender: GenderChoices | None = None
-    phone_number: PhoneNumber | None = Field(default=None, max_length=14)
-    emergency_phone_number: PhoneNumber | None = Field(default=None, max_length=14)
-    address: str | None = None
-    permanent_address: str | None = None
-    pincode: int | None = None
-    blood_group: BloodGroupChoices | None = None
-    date_of_birth: datetime.date | None = None
-    age: int | None = None
-    geo_organization: UUID4 | None = None
+    name: str | MISSING = Field(
+        default=MISSING, max_length=settings.PATIENT_NAME_MAX_LENGTH
+    )
+    gender: GenderChoices | MISSING = MISSING
+    phone_number: PhoneNumber | MISSING = Field(default=MISSING, max_length=14)
+    emergency_phone_number: PhoneNumber | MISSING = Field(
+        default=MISSING, max_length=14
+    )
+    address: str | MISSING = MISSING
+    permanent_address: str | MISSING = MISSING
+    pincode: int | MISSING = MISSING
+    blood_group: BloodGroupChoices | MISSING = MISSING
+    date_of_birth: datetime.date | None | MISSING = MISSING
+    age: int | MISSING = MISSING
+    geo_organization: UUID4 | MISSING = MISSING
 
     identifiers: list[PatientIdentifierConfigRequest] = []
 
@@ -182,16 +185,16 @@ class PatientUpdateSpec(ExtensionValidator, PatientBaseSpec):
     def perform_extra_deserialization(self, is_update, obj):
         if is_update:
             obj._identifiers = self.identifiers  # noqa: SLF001
-            if self.geo_organization:
+            if self.geo_organization is not MISSING and self.geo_organization:
                 obj.geo_organization = Organization.objects.get(
                     external_id=self.geo_organization
                 )
-            if self.age is not None:
+            if self.age is not MISSING:
                 obj.date_of_birth = None
                 obj.year_of_birth = timezone.now().year - self.age
-            elif self.date_of_birth:
+            elif self.date_of_birth is not MISSING and self.date_of_birth:
                 obj.year_of_birth = self.date_of_birth.year
-        if not self.pincode:
+        if self.pincode is MISSING or not self.pincode:
             obj.pincode = None
 
     @field_validator("identifiers")

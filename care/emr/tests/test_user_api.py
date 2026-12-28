@@ -1,6 +1,7 @@
 from io import BytesIO
 from unittest.mock import patch
 
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 from django.utils import timezone
@@ -415,6 +416,9 @@ class UserProfilePictureTestCase(CareAPITestBase):
 
     def setUp(self):
         super().setUp()
+        storage = patch("care.utils.file_uploads.cover_image.boto3.client")
+        self.addCleanup(storage.stop)
+        self.s3 = storage.start().return_value
         self.super_user = self.create_super_user(
             username="superuser", first_name="Super", last_name="User"
         )
@@ -463,6 +467,10 @@ class UserProfilePictureTestCase(CareAPITestBase):
         self.assertEqual(response.status_code, 200)
         self.user.refresh_from_db()
         self.assertIsNotNone(self.user.profile_picture_url)
+        self.s3.put_object.assert_called_once()
+        self.assertEqual(
+            self.s3.put_object.call_args.kwargs["Key"], self.user.profile_picture_url
+        )
 
     def test_upload_invalid_file_format(self):
         """Test uploading a file with an unsupported format"""
@@ -541,9 +549,14 @@ class UserProfilePictureTestCase(CareAPITestBase):
         image_file = self.generate_image(500, 500, "red", 95)
         self.client.force_authenticate(user=self.user)
         self.client.post(self.url, {"profile_picture": image_file}, format="multipart")
+        self.user.refresh_from_db()
+        file_path = self.user.profile_picture_url
         # Now delete the profile picture
         response = self.client.delete(self.url)
         self.assertEqual(response.status_code, 204)
+        self.s3.delete_object.assert_called_once()
+        self.assertEqual(self.s3.delete_object.call_args.kwargs["Key"], file_path)
+        self.user.refresh_from_db()
         self.assertIsNone(self.user.profile_picture_url)
 
     def test_delete_profile_picture_without_authentication(self):
@@ -616,3 +629,76 @@ class UserProfilePictureTestCase(CareAPITestBase):
 
             self.user.refresh_from_db()
             self.assertIsNone(self.user.profile_picture_url)
+
+
+class UserCreatePasswordEmailTestCase(CareAPITestBase):
+    """Test the password reset email that the API sends when it creates a user."""
+
+    def setUp(self):
+        super().setUp()
+        self.super_user = self.create_super_user(
+            username="superuser", first_name="Super", last_name="User"
+        )
+        self.organization = self.create_organization(
+            user=self.super_user, name="Parent Organization", org_type="govt"
+        )
+        self.url = reverse("users-list")
+
+    def build_user_data(self, **kwargs):
+        data = {
+            "username": "newuser",
+            "first_name": "New",
+            "last_name": "User",
+            "email": "newuser@example.com",
+            "gender": GenderChoices.non_binary,
+            "geo_organization": self.organization.external_id,
+            "phone_number": "1234567890",
+            "role_orgs": [],
+        }
+        data.update(kwargs)
+        return data
+
+    def test_create_user_without_password_delivers_email(self):
+        """The email goes to the address of the new user."""
+        self.client.force_authenticate(user=self.super_user)
+        response = self.client.post(self.url, self.build_user_data(), format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["newuser@example.com"])
+
+    def test_create_user_with_password_does_not_send_email(self):
+        """The API does not send the email if the usual user has a password."""
+        self.client.force_authenticate(user=self.super_user)
+        with patch(
+            "care.emr.api.viewsets.user.send_password_reset_email"
+        ) as mock_send_email:
+            response = self.client.post(
+                self.url,
+                self.build_user_data(password="ComplexP@ssw0rd"),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        mock_send_email.assert_not_called()
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertTrue(User.objects.get(username="newuser").has_usable_password())
+
+    def test_create_service_account_without_password_does_not_send_email(self):
+        """The API does not send the email to a service account that has no password."""
+        self.client.force_authenticate(user=self.super_user)
+        with patch(
+            "care.emr.api.viewsets.user.send_password_reset_email"
+        ) as mock_send_email:
+            response = self.client.post(
+                self.url,
+                self.build_user_data(is_service_account=True),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        mock_send_email.assert_not_called()
+        self.assertEqual(len(mail.outbox), 0)
+        created_user = User.objects.get(username="newuser")
+        self.assertTrue(created_user.is_service_account)
+        self.assertFalse(created_user.has_usable_password())

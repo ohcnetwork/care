@@ -4,13 +4,29 @@ from enum import Enum
 
 from django.conf import settings
 from django.db.models import Sum
+from django.utils import timezone
 from pydantic import UUID4, Field, field_validator, model_validator
+from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.exceptions import ValidationError
 
+from care.emr.extensions.base import ExtensionResource
+from care.emr.extensions.validator import (
+    ExtensionListRenderer,
+    ExtensionRetrieveRenderer,
+    ExtensionValidator,
+)
+from care.emr.models.organization import FacilityOrganization, FacilityOrganizationUser
 from care.emr.models.scheduling.booking import TokenSlot
 from care.emr.models.scheduling.schedule import Availability, Schedule
 from care.emr.resources.base import EMRResource
 from care.emr.resources.charge_item_definition.spec import ChargeItemDefinitionReadSpec
+from care.emr.resources.encounter.care_team import EncounterCareTeamMemberSpec
+from care.emr.resources.encounter.constants import ClassChoices
+from care.emr.resources.facility_organization.spec import FacilityOrganizationReadSpec
+from care.emr.resources.referral.common import (
+    deserialize_care_team,
+    serialize_care_team,
+)
 from care.facility.models import Facility
 from care.utils.time_util import care_now
 
@@ -124,12 +140,53 @@ class AvailabilityCreateSpec(AvailabilityForScheduleSpec):
 class ScheduleBaseSpec(EMRResource):
     __model__ = Schedule
     __exclude__ = ["resource", "facility"]
+    ___extension_resource_type__ = ExtensionResource.schedule
 
     id: UUID4 | None = None
     is_public: bool
+    encounter_type: ClassChoices | None = None
+    questionnaire_id: str | None = None
 
 
-class ScheduleCreateSpec(ScheduleBaseSpec):
+class ScheduleWriteSpec(ExtensionValidator, ScheduleBaseSpec):
+    __exclude__ = [*ScheduleBaseSpec.__exclude__, "organizations", "care_team"]
+
+    organizations: list[UUID4] = Field(default_factory=list)
+    care_team: list[EncounterCareTeamMemberSpec] = Field(default_factory=list)
+    encounter_type: ClassChoices | None | MISSING = MISSING
+    questionnaire_id: str | None | MISSING = MISSING
+
+    def perform_extra_deserialization(self, is_update, obj):
+        facility_id = obj.resource.facility_id if is_update else obj.facility.id
+        if "organizations" in self.model_fields_set:
+            organizations = list(
+                FacilityOrganization.objects.filter(
+                    external_id__in=self.organizations, facility_id=facility_id
+                ).values_list("id", flat=True)
+            )
+            if len(organizations) != len(set(self.organizations)):
+                raise ValidationError(
+                    "Organizations must belong to the schedule facility"
+                )
+            obj.organizations = organizations
+        if "care_team" in self.model_fields_set:
+            care_team = deserialize_care_team(self.care_team)
+            user_ids = {member["user_id"] for member in care_team}
+            facility_users = set(
+                FacilityOrganizationUser.objects.filter(
+                    organization__facility_id=facility_id,
+                    organization__deleted=False,
+                    user_id__in=user_ids,
+                ).values_list("user_id", flat=True)
+            )
+            if user_ids != facility_users:
+                raise ValidationError(
+                    "Care team members must belong to the schedule facility"
+                )
+            obj.care_team = care_team
+
+
+class ScheduleCreateSpec(ScheduleWriteSpec):
     facility: UUID4
     name: str
     valid_from: datetime.datetime
@@ -141,8 +198,12 @@ class ScheduleCreateSpec(ScheduleBaseSpec):
     @field_validator("valid_from", "valid_to")
     @classmethod
     def validate_dates(cls, value):
-        now = care_now().replace(tzinfo=None)
-        if value < now:
+        date = (
+            timezone.localtime(value).date()
+            if timezone.is_aware(value)
+            else value.date()
+        )
+        if date < timezone.localdate(care_now()):
             raise ValueError("Date cannot be before the current date")
         return value
 
@@ -169,12 +230,23 @@ class ScheduleCreateSpec(ScheduleBaseSpec):
         obj._resource_id = self.resource_id  # noqa SLF001
         obj._resource_type = self.resource_type  # noqa SLF001
         obj.availabilities = self.availabilities
+        super().perform_extra_deserialization(is_update, obj)
 
 
-class ScheduleUpdateSpec(ScheduleBaseSpec):
+class ScheduleUpdateSpec(ScheduleWriteSpec):
     name: str
     valid_from: datetime.datetime
     valid_to: datetime.datetime
+
+    @model_validator(mode="after")
+    def validate_period(self):
+        if (self.valid_from.tzinfo is None) != (self.valid_to.tzinfo is None):
+            raise ValueError(
+                "Valid from and valid to must both include or omit timezone information"
+            )
+        if self.valid_from > self.valid_to:
+            raise ValueError("Valid from cannot be greater than valid to")
+        return self
 
     def perform_extra_deserialization(self, is_update, obj):
         old_instance = Schedule.objects.get(id=obj.id)
@@ -207,9 +279,23 @@ class ScheduleUpdateSpec(ScheduleBaseSpec):
                 f"Old range has {old_allocated_sum} allocated slots while new range has {new_allocated_sum} allocated slots."
             )
             raise ValidationError(msg)
+        super().perform_extra_deserialization(is_update, obj)
 
 
-class ScheduleReadSpec(ScheduleBaseSpec):
+def serialize_schedule_metadata(obj):
+    organizations = FacilityOrganization.objects.filter(id__in=obj.organizations)
+    return {
+        "organizations": [
+            FacilityOrganizationReadSpec.serialize(organization).to_json()
+            for organization in organizations
+        ],
+        "care_team": serialize_care_team(obj.care_team),
+        "encounter_type": obj.encounter_type,
+        "questionnaire_id": obj.questionnaire_id,
+    }
+
+
+class ScheduleReadSpec(ExtensionListRenderer, ScheduleBaseSpec):
     name: str
     valid_from: datetime.datetime
     valid_to: datetime.datetime
@@ -223,6 +309,7 @@ class ScheduleReadSpec(ScheduleBaseSpec):
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
+        super().perform_extra_serialization(mapping, obj)
         mapping["id"] = obj.external_id
 
         cls.serialize_audit_users(mapping, obj)
@@ -241,6 +328,16 @@ class ScheduleReadSpec(ScheduleBaseSpec):
             if obj.revisit_charge_item_definition
             else None
         )
+
+
+class ScheduleRetrieveSpec(ExtensionRetrieveRenderer, ScheduleReadSpec):
+    organizations: list[dict] = Field(default_factory=list)
+    care_team: list[dict] = Field(default_factory=list)
+
+    @classmethod
+    def perform_extra_serialization(cls, mapping, obj):
+        super().perform_extra_serialization(mapping, obj)
+        mapping.update(serialize_schedule_metadata(obj))
 
 
 def has_overlapping_availability(availabilities: list[AvailabilityDateTimeSpec]):
