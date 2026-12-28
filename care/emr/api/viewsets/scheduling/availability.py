@@ -10,16 +10,25 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from care.emr.api.viewsets.base import EMRBaseViewSet, EMRRetrieveMixin
+from care.action_evaluator.context_engine.contexts.core import AppointmentContext
+from care.emr.api.viewsets.action_base import EMRActionBaseViewSet
+from care.emr.api.viewsets.base import (
+    EMRBaseViewSet,
+    EMRRetrieveMixin,
+)
 from care.emr.api.viewsets.scheduling.schedule import get_schedulable_resource
 from care.emr.models import AvailabilityException, Schedule, TokenBooking
 from care.emr.models.patient import Patient
 from care.emr.models.scheduling.booking import TokenSlot
 from care.emr.models.scheduling.schedule import Availability
+from care.emr.resources.action.spec import ActionContextOptions
 from care.emr.resources.charge_item.apply_charge_item_definition import (
     apply_charge_item_definition,
 )
-from care.emr.resources.charge_item.spec import ChargeItemResourceOptions
+from care.emr.resources.charge_item.spec import (
+    ChargeItemResourceOptions,
+    ChargeItemStatusOptions,
+)
 from care.emr.resources.scheduling.schedule.spec import (
     SchedulableResourceTypeOptions,
     SlotTypeOptions,
@@ -30,7 +39,7 @@ from care.emr.resources.scheduling.slot.spec import (
     TokenBookingReadSpec,
     TokenSlotBaseSpec,
 )
-from care.emr.resources.tag.config_spec import TagResource
+from care.emr.resources.tag.config_spec import TagResource, TagSetRequest
 from care.emr.tagging.base import SingleFacilityTagManager
 from care.facility.models.facility import Facility
 from care.security.authorization import AuthorizationController
@@ -49,7 +58,7 @@ class AppointmentBookingSpec(BaseModel):
     patient: UUID4
     note: str
 
-    tags: list[UUID4] = []
+    tags: list[TagSetRequest] = []
 
 
 class AvailabilityStatsRequestSpec(BaseModel):
@@ -107,7 +116,7 @@ def convert_availability_and_exceptions_to_slots(availabilities, exceptions, day
 
             if not conflicting:
                 slots[
-                    f"{current_time.time()}-{(current_time + datetime.timedelta(minutes=slot_size_in_minutes)).time()}"
+                    f"{availability_id}-{current_time.time()}-{(current_time + datetime.timedelta(minutes=slot_size_in_minutes)).time()}"
                 ] = {
                     "start_time": current_time.time(),
                     "end_time": (
@@ -145,26 +154,33 @@ def lock_create_appointment(token_slot, patient, created_by, note):
         )
         # Generate Charge Item
         schedule = booking.token_slot.availability.schedule
+        if not schedule.charge_item_definition:
+            return booking
         last_booking = (
             TokenBooking.objects.exclude(status__in=CANCELLED_STATUS_CHOICES)
             .filter(
                 patient=patient,
                 token_slot__availability__schedule=schedule,
                 charge_item__isnull=False,
+                charge_item__status=ChargeItemStatusOptions.paid.value,
                 token_slot__start_datetime__lte=token_slot.start_datetime,
+                charge_item__charge_item_definition=schedule.charge_item_definition,
             )
             .order_by("-token_slot__start_datetime")
         ).first()
         if last_booking:
-            booking_start_time = last_booking.token_slot.start_datetime
-            current_time = timezone.now()
-            diff_days = (booking_start_time - current_time).days
+            booking_start_time = last_booking.charge_item.paid_on
+            if not booking_start_time:
+                diff_days = None
+            else:
+                new_booking_start_time = token_slot.start_datetime
+                diff_days = (booking_start_time - new_booking_start_time).days
         else:
-            diff_days = -1
+            diff_days = None
         if (
             schedule.revisit_allowed_days
-            and diff_days != -1
-            and diff_days <= schedule.revisit_allowed_days
+            and diff_days is not None
+            and abs(diff_days) <= schedule.revisit_allowed_days
         ):
             charge_item_definition = schedule.revisit_charge_item_definition
         else:
@@ -178,25 +194,32 @@ def lock_create_appointment(token_slot, patient, created_by, note):
             )
             charge_item.service_resource = ChargeItemResourceOptions.appointment.value
             charge_item.service_resource_id = str(booking.external_id)
+            charge_item.created_by = created_by
+            charge_item.updated_by = created_by
+            charge_item.performer_actor = token_slot.resource.user
             charge_item.save()
             booking.charge_item = charge_item
-            booking.save(update_fields=["charge_item"])
+            booking.save(update_fields=["charge_item", "modified_date"])
         return booking
 
 
-class SlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
+class SlotViewSet(EMRRetrieveMixin, EMRBaseViewSet, EMRActionBaseViewSet):
     database_model = TokenSlot
     pydantic_read_model = TokenSlotBaseSpec
+    ACTION_CONTEXT = ActionContextOptions.APPOINTMENT.value
+    ACTION_CONTEXT_CLASS = AppointmentContext
 
     @action(detail=False, methods=["POST"])
     def get_slots_for_day(self, request, *args, **kwargs):
         # TODO : Add Authorization, Need to confirm what works here
         return self.get_slots_for_day_handler(
-            self.kwargs["facility_external_id"], request.data
+            self.kwargs["facility_external_id"], request.data, is_public=None
         )
 
     @classmethod
-    def get_slots_for_day_handler(cls, facility_external_id, request_data):
+    def get_slots_for_day_handler(
+        cls, facility_external_id, request_data, is_public=None
+    ):
         request_data = SlotsForDayRequestSpec(**request_data)
         facility = get_object_or_404(Facility, external_id=facility_external_id)
         resource = get_schedulable_resource(
@@ -213,6 +236,8 @@ class SlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
             schedule__valid_to__gte=request_data.day,
             schedule__resource=resource,
         )
+        if is_public is True:
+            availabilities = availabilities.filter(schedule__is_public=True)
         # Fetch all availabilities for that day of week
         calculated_dow_availabilities = []
         for schedule_availability in availabilities:
@@ -240,8 +265,10 @@ class SlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
             end_datetime__date=request_data.day,
             resource=resource,
         )
+        if is_public is True:
+            created_slots = created_slots.filter(availability__schedule__is_public=True)
         for slot in created_slots:
-            slot_key = f"{timezone.make_naive(slot.start_datetime).time()}-{timezone.make_naive(slot.end_datetime).time()}"
+            slot_key = f"{slot.availability.id}-{timezone.make_naive(slot.start_datetime).time()}-{timezone.make_naive(slot.end_datetime).time()}"
             if (
                 slot_key in slots
                 and slots[slot_key]["availability_id"] == slot.availability.id
@@ -265,17 +292,15 @@ class SlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
                 availability_id=slot["availability_id"],
             )
         # Compare and figure out what needs to be created
+        slots = TokenSlot.objects.filter(
+            start_datetime__date=request_data.day,
+            end_datetime__date=request_data.day,
+            resource=resource,
+        ).select_related("availability", "availability__schedule")
+        if is_public is True:
+            slots = slots.filter(availability__schedule__is_public=True)
         return Response(
-            {
-                "results": [
-                    TokenSlotBaseSpec.serialize(slot).model_dump(exclude=["meta"])
-                    for slot in TokenSlot.objects.filter(
-                        start_datetime__date=request_data.day,
-                        end_datetime__date=request_data.day,
-                        resource=resource,
-                    ).select_related("availability")
-                ]
-            }
+            {"results": [TokenSlotBaseSpec.serialize(slot).to_json() for slot in slots]}
         )
         # Find all existing Slot objects for that period
         # Get list of all slots, create if missed
@@ -318,14 +343,22 @@ class SlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
         ):
             raise PermissionDenied("You do not have permission to create appointments")
 
+    def get_facility_from_instance(self, instance):
+        return instance.token_slot.resource.facility
+
     @action(detail=True, methods=["POST"])
     def create_appointment(self, request, *args, **kwargs):
         slot_obj = self.get_object()
         self.authorize_update(None, slot_obj)
-        appointment = self.create_appointment_handler(
-            slot_obj, request.data, request.user
-        )
-        return Response(TokenBookingReadSpec.serialize(appointment).to_json())
+        actions_response = []
+        with transaction.atomic():
+            appointment = self.create_appointment_handler(
+                slot_obj, request.data, request.user
+            )
+            actions_response = self.perform_actions(appointment)
+        response = TokenBookingReadSpec.serialize(appointment).to_json()
+        response["_actions"] = actions_response
+        return Response(response)
 
     @action(detail=False, methods=["POST"])
     def availability_stats(self, request, *args, **kwargs):

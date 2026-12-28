@@ -4,7 +4,7 @@ Base settings to build other settings files upon.
 
 import logging
 import warnings
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import environ
@@ -66,6 +66,38 @@ LANGUAGES = [
     ("hi", _("Hindi")),
     ("ta", _("Tamil")),
 ]
+
+USER_QUALIFICATION_DEGREES = env.json(
+    "USER_QUALIFICATION_DEGREES",
+    default=[
+        {
+            "code": "mbbs",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "MBBS",
+        },
+        {
+            "code": "md",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "MD",
+        },
+        {
+            "code": "ms",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "MS",
+        },
+        {
+            "code": "bds",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "BDS",
+        },
+        {
+            "code": "bsc-nursing",
+            "system": "http://ohc.network/codes/qualification-degree",
+            "display": "B.Sc. Nursing",
+        },
+    ],
+)
+
 # DATABASES
 # ------------------------------------------------------------------------------
 # https://docs.djangoproject.com/en/dev/ref/settings/#databases
@@ -115,7 +147,7 @@ DJANGO_APPS = [
     "django.contrib.sites",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    "django.contrib.admin",
+    "config.apps.CareAdminConfig",
     "django.forms",
 ]
 THIRD_PARTY_APPS = [
@@ -123,9 +155,7 @@ THIRD_PARTY_APPS = [
     "rest_framework.authtoken",
     "drf_spectacular",
     "django_filters",
-    "simple_history",
     "django_ratelimit",
-    "dry_rest_permissions",
     "corsheaders",
     "djangoql",
     "maintenance_mode",
@@ -204,7 +234,6 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.common.BrokenLinkEmailsMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
-    "simple_history.middleware.HistoryRequestMiddleware",
     "maintenance_mode.middleware.MaintenanceModeMiddleware",
     "care.audit_log.middleware.AuditLogMiddleware",
 ]
@@ -334,8 +363,7 @@ LOGGING = {
     "disable_existing_loggers": False,
     "formatters": {
         "verbose": {
-            "format": "%(levelname)s %(asctime)s %(module)s "
-            "%(process)d %(thread)d %(message)s"
+            "format": "%(levelname)s %(asctime)s %(module)s %(process)d %(thread)d %(message)s"
         },
         "request_time": {
             "format": "INFO %(asctime)s %(message)s",
@@ -375,6 +403,7 @@ REST_FRAMEWORK = {
         "config.authentication.CustomJWTAuthentication",
         "config.authentication.CustomBasicAuthentication",
         "rest_framework.authentication.SessionAuthentication",
+        "rest_framework.authentication.TokenAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
@@ -412,6 +441,7 @@ SIMPLE_JWT = {
     ),
     "ROTATE_REFRESH_TOKENS": True,
     "USER_ID_FIELD": "external_id",
+    "CHECK_REVOKE_TOKEN": True,
 }
 
 # Celery (background tasks)
@@ -505,18 +535,31 @@ AUDIT_LOG = {
 
 # OTP
 # ------------------------------------------------------------------------------
-OTP_REPEAT_WINDOW = 6  # OTPs will only be valid for 6 hours to login
-OTP_MAX_REPEATS_WINDOW = 10  # times OTPs can be sent within OTP_REPEAT_WINDOW
 OTP_LENGTH = 5
 
-# ICD
-# ------------------------------------------------------------------------------
-ICD_SCRAPER_ROOT_CONCEPTS_URL = (
-    "https://icd.who.int/browse11/l-m/en/JsonGetRootConcepts"
-)
-ICD_SCRAPER_CHILD_CONCEPTS_URL = (
-    "https://icd.who.int/browse11/l-m/en/JsonGetChildrenConcepts"
-)
+# The time window (in minutes) for tracking OTP request limits
+OTP_SEND_WINDOW_MINUTES = env.int("OTP_SEND_WINDOW_MINUTES", default=60)
+
+# Maximum number of OTPs that can be generated within the window defined above
+OTP_MAX_SENDS_PER_WINDOW = env.int("OTP_MAX_SENDS_PER_WINDOW", default=10)
+
+# Number of failed verification attempts allowed before an OTP is invalidated
+OTP_MAX_VERIFY_ATTEMPTS = env.int("OTP_MAX_VERIFY_ATTEMPTS", default=3)
+
+# Maximum total failures allowed before the phone number is restricted
+OTP_MAX_FAILURES = env.int("OTP_MAX_FAILURES", default=5)
+
+# Duration (in minutes) the account remains locked after reaching maximum failures
+OTP_LOCKOUT_MINUTES = env.int("OTP_LOCKOUT_MINUTES", default=60)
+
+# Duration (in minutes) an OTP remains valid for verification after it is generated
+OTP_VALIDITY_MINUTES = env.int("OTP_VALIDITY_MINUTES", default=10)
+
+# Duration (in hours) an OTP stays valid for the password reset flow
+OTP_REPEAT_WINDOW = env.int("OTP_REPEAT_WINDOW", default=6)
+
+# Maximum number of OTPs that can be sent within OTP_REPEAT_WINDOW (password reset flow)
+OTP_MAX_REPEATS_WINDOW = env.int("OTP_MAX_REPEATS_WINDOW", default=10)
 
 # Rate Limiting
 # ------------------------------------------------------------------------------
@@ -529,18 +572,6 @@ GOOGLE_CAPTCHA_POST_KEY = "g-recaptcha-response"
 # SMS
 # ------------------------------------------------------------------------------
 USE_SMS = False
-
-# Push Notifications
-# ------------------------------------------------------------------------------
-VAPID_PUBLIC_KEY = env(
-    "VAPID_PUBLIC_KEY",
-    default="BKNxrOpAeB_OBfXI-GlRAlw_vUVCc3mD_AkpE74iZj97twMOHXEFUeJqA7bDqGY10O-RmkvG30NaMf5ZWihnT3k",
-)
-VAPID_PRIVATE_KEY = env(
-    "VAPID_PRIVATE_KEY", default="7mf3OFreFsgFF4jd8A71ZGdVaj8kpJdOto4cFbfAS-s"
-)
-SEND_SMS_NOTIFICATION = False
-NOTIFICATION_RETENTION_DAYS = env.int("NOTIFICATION_RETENTION_DAYS", default=30)
 
 # Cloud and Buckets
 # ------------------------------------------------------------------------------
@@ -695,21 +726,33 @@ FACILITY_S3_BUCKET_EXTERNAL_ENDPOINT = env(
     ),
 )
 FACILITY_CDN = env("FACILITY_CDN", default=None)
-# for setting the shifting mode
-PEACETIME_MODE = env.bool("PEACETIME_MODE", default=True)
 
-# we are making this tz aware in the app so no need to make it aware here
-MIN_ENCOUNTER_DATE = env(
-    "MIN_ENCOUNTER_DATE",
-    cast=lambda d: datetime.strptime(d, "%Y-%m-%d"),  # noqa: DTZ007
-    default=datetime(2020, 1, 1),  # noqa: DTZ001
+# REPORT RENDERING
+# ------------------------------------------------------------------------------
+REPORT_MAX_RESOURCE_SIZE_BYTES = env.int(
+    "REPORT_MAX_RESOURCE_SIZE_BYTES", default=10 * 1024 * 1024
+)
+REPORT_ALLOWED_RESOURCE_ORIGINS = env.list(
+    "REPORT_ALLOWED_RESOURCE_ORIGINS",
+    default=env.list(
+        "REPORT_ALLOWED_IMAGE_ORIGINS", default=[FACILITY_CDN] if FACILITY_CDN else []
+    ),
+)
+REPORT_CONTENT_SECURITY_POLICY = env(
+    "REPORT_CONTENT_SECURITY_POLICY",
+    default=(
+        "default-src 'none'; img-src "
+        + " ".join(["data:", *REPORT_ALLOWED_RESOURCE_ORIGINS])
+        + "; font-src "
+        + " ".join(["data:", *REPORT_ALLOWED_RESOURCE_ORIGINS])
+        + "; style-src "
+        + " ".join(["'unsafe-inline'", *REPORT_ALLOWED_RESOURCE_ORIGINS])
+        + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
 )
 
-# for exporting csv
-CSV_REQUEST_PARAMETER = "csv"
-
 # current hosted domain
-CURRENT_DOMAIN = env("CURRENT_DOMAIN", default="localhost:8000")
+CURRENT_DOMAIN = env("CURRENT_DOMAIN", default="localhost:4000")
 BACKEND_DOMAIN = env("BACKEND_DOMAIN", default="localhost:9000")
 
 APP_VERSION = env("APP_VERSION", default="unknown")
@@ -722,14 +765,21 @@ SNOWSTORM_DEPLOYMENT_URL = env(
     "SNOWSTORM_DEPLOYMENT_URL", default="http://165.22.211.144/fhir"
 )
 
-# Path to the typst binary, see scripts/install_typst.sh
-TYPST_BIN = env("TYPST_BIN", default="typst")
-
 DJANGO_REST_MULTITOKENAUTH_REQUIRE_USABLE_PASSWORD = False
 
 SMS_BACKEND = "care.utils.sms.backend.sns.SnsBackend"
 
-OTP_SMS_TEMPLATE_PATH = env("OTP_SMS_TEMPLATE", default="sms/otp_sms.txt")
+OTP_QUERYSET_ENABLED = env.bool("OTP_QUERYSET_ENABLED", default=False)
+
+OTP_SMS_LOGIN_CONTENT = env(
+    "OTP_SMS_LOGIN_CONTENT",
+    default="Care OTP for login is {otp}. Please do not share this with anyone.",
+)
+
+OTP_SMS_RESET_PASSWORD_CONTENT = env(
+    "OTP_SMS_RESET_PASSWORD_CONTENT",
+    default="Care OTP for password reset is {otp}. Please do not share this with anyone.",
+)
 
 USER_CREATE_PASSWORD_EMAIL_TEMPLATE_PATH = env(
     "USER_CREATE_PASSWORD_TEMPLATE_PATH", default="email/user_create_password.html"
@@ -749,3 +799,9 @@ TOTP_DISABLED_EMAIL_TEMPLATE_PATH = env(
 
 # Cleanup incomplete file uploads, set to 0 to disable
 FILE_UPLOAD_EXPIRY_HOURS = env.int("FILE_UPLOAD_EXPIRY_HOURS", default=24)
+
+# Prometheus Metrics
+
+ENABLE_PROMETHEUS_METRICS = env.bool("ENABLE_PROMETHEUS_METRICS", default=True)
+# Seconds to cache the collected metrics; set to 0 to collect on every scrape.
+PROMETHEUS_METRICS_CACHE_TTL = env.int("PROMETHEUS_METRICS_CACHE_TTL", default=600)

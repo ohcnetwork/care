@@ -1,18 +1,33 @@
+from django.db import transaction
 from django_filters import rest_framework as filters
+from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
+from rest_framework.response import Response
 
 from care.emr.api.viewsets.base import (
     EMRBaseViewSet,
     EMRCreateMixin,
+    EMRDestroyMixin,
     EMRListMixin,
     EMRRetrieveMixin,
     EMRUpdateMixin,
     EMRUpsertMixin,
 )
-from care.emr.models.resource_category import ResourceCategory
+from care.emr.models.activity_definition import ActivityDefinition
+from care.emr.models.charge_item_definition import ChargeItemDefinition
+from care.emr.models.product_knowledge import ProductKnowledge
+from care.emr.models.resource_category import (
+    ResourceCategory,
+    summarise_monetary_components,
+)
+from care.emr.resources.common.monetary_component import (
+    MonetaryComponentsWithoutBase,
+    MonetaryComponentType,
+)
 from care.emr.resources.resource_category.spec import (
     ResourceCategoryReadSpec,
+    ResourceCategoryResourceTypeOptions,
     ResourceCategoryUpdateSpec,
     ResourceCategoryWriteSpec,
 )
@@ -38,6 +53,7 @@ class ResourceCategoryViewSet(
     EMRListMixin,
     EMRUpsertMixin,
     EMRBaseViewSet,
+    EMRDestroyMixin,
 ):
     lookup_field = "slug"
     database_model = ResourceCategory
@@ -69,9 +85,7 @@ class ResourceCategoryViewSet(
         queryset = queryset.filter(slug__iexact=slug)
 
         if queryset.exists():
-            raise ValidationError(
-                "Charge Item Definition with this slug already exists."
-            )
+            raise ValidationError("Resource category with this slug already exists.")
 
         if not model_obj and instance.parent:
             parent = instance.parent
@@ -99,13 +113,53 @@ class ResourceCategoryViewSet(
         )
         super().perform_update(instance)
 
+    def validate_destroy(self, instance):
+        if instance.children.exists():
+            raise ValidationError("Cannot delete a resource category with children")
+        resource_type = instance.resource_type
+        if (
+            (
+                resource_type
+                == ResourceCategoryResourceTypeOptions.activity_definition.value
+                and ActivityDefinition.objects.filter(category=instance).exists()
+            )
+            or (
+                resource_type
+                == ResourceCategoryResourceTypeOptions.charge_item_definition.value
+                and ChargeItemDefinition.objects.filter(category=instance).exists()
+            )
+            or (
+                resource_type
+                == ResourceCategoryResourceTypeOptions.product_knowledge.value
+                and ProductKnowledge.objects.filter(category=instance).exists()
+            )
+        ):
+            raise ValidationError(
+                "Cannot delete a resource category associated with a resource"
+            )
+
+    def perform_destroy(self, instance):
+        parent = instance.parent
+        with transaction.atomic():
+            instance.deleted = True
+            instance.updated_by = self.request.user
+            instance.save(update_fields=["deleted", "updated_by", "modified_date"])
+            if (
+                parent
+                and not ResourceCategory.objects.filter(
+                    parent=parent, deleted=False
+                ).exists()
+            ):
+                parent.has_children = False
+                parent.save(update_fields=["has_children", "modified_date"])
+
     def authorize_create(self, instance):
         if not AuthorizationController.call(
             "can_write_facility_resource_category",
             self.request.user,
             self.get_facility_obj(),
         ):
-            raise PermissionDenied("Access Denied to Charge Item Definition Category")
+            raise PermissionDenied("Access denied to resource category")
 
     def authorize_update(self, request_obj, model_instance):
         if not AuthorizationController.call(
@@ -113,7 +167,10 @@ class ResourceCategoryViewSet(
             self.request.user,
             model_instance.facility,
         ):
-            raise PermissionDenied("Access Denied to Charge Item Definition Category")
+            raise PermissionDenied("Access denied to resource category")
+
+    def authorize_destroy(self, instance):
+        self.authorize_update({}, instance)
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -125,5 +182,29 @@ class ResourceCategoryViewSet(
             self.request.user,
             facility_obj,
         ):
-            raise PermissionDenied("Access Denied to Charge Item Definition Category")
+            raise PermissionDenied("Access denied to resource category")
         return queryset.filter(facility=facility_obj)
+
+    @action(detail=True, methods=["POST"])
+    def set_monetary_components(self, request, *args, **kwargs):
+        obj = self.get_object()
+        if (
+            obj.resource_type
+            != ResourceCategoryResourceTypeOptions.charge_item_definition.value
+        ):
+            raise ValidationError("Resource category is not a charge item definition")
+
+        self.authorize_update(None, obj)
+        monetary_components = MonetaryComponentsWithoutBase.model_validate(request.data)
+        for component in monetary_components:
+            if component.monetary_component_type == MonetaryComponentType.base.value:
+                raise ValidationError(
+                    "Base component is not allowed in configured monetary components"
+                )
+        obj.configured_monetary_components = monetary_components.model_dump(
+            mode="json", exclude_defaults=True
+        )
+        obj.save()
+        summarise_monetary_components(obj.id)
+        obj = self.get_object()  # Refresh object to get updated fields
+        return Response(self.get_retrieve_pydantic_model().serialize(obj).to_json())

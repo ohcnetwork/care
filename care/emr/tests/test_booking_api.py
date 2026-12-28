@@ -1,5 +1,8 @@
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+from uuid import uuid4
 
+from django.core.cache.backends.locmem import LocMemCache
 from django.test.utils import ignore_warnings, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -12,6 +15,9 @@ from care.emr.models import (
     TokenBooking,
     TokenSlot,
 )
+from care.emr.models.action import Action
+from care.emr.models.scheduling.token import Token, TokenCategory, TokenQueue
+from care.emr.resources.encounter.constants import ClassChoices, StatusChoices
 from care.emr.resources.scheduling.schedule.spec import (
     SchedulableResourceTypeOptions,
     SlotTypeOptions,
@@ -29,6 +35,11 @@ from config.patient_otp_authentication import PatientOtpObject
 class TestBookingViewSet(CareAPITestBase):
     def setUp(self):
         super().setUp()
+        action_cache = patch(
+            "care.emr.models.action.cache", LocMemCache(str(uuid4()), {})
+        )
+        action_cache.start()
+        self.addCleanup(action_cache.stop)
         self.user = self.create_user()
         self.facility = self.create_facility(user=self.user)
         self.organization = self.create_facility_organization(facility=self.facility)
@@ -96,6 +107,7 @@ class TestBookingViewSet(CareAPITestBase):
             "name": "Test Schedule",
             "valid_from": datetime.now(UTC) - timedelta(days=30),
             "valid_to": datetime.now(UTC) + timedelta(days=30),
+            "is_public": True,
         }
         data.update(kwargs)
         return Schedule.objects.create(**data)
@@ -122,6 +134,131 @@ class TestBookingViewSet(CareAPITestBase):
         data.update(kwargs)
         return Availability.objects.create(**data)
 
+    def create_action_configuration(self, message="Welcome", **kwargs):
+        return Action.objects.create(
+            **(
+                {
+                    "name": "Appointment notification",
+                    "action_context": "APPOINTMENT",
+                    "performable": True,
+                    "actions": [
+                        {
+                            "condition": "True",
+                            "instructions": [
+                                {
+                                    "slug": "show_message",
+                                    "context": "self",
+                                    "params": {"message": message},
+                                }
+                            ],
+                        }
+                    ],
+                }
+                | kwargs
+            )
+        )
+
+    def execute_action_url(self, booking):
+        return reverse(
+            "appointments-execute-action",
+            kwargs={
+                "facility_external_id": self.facility.external_id,
+                "external_id": booking.external_id,
+            },
+        )
+
+    def test_execute_action_resolves_booking_patient_fields(self):
+        role = self.create_role_with_permissions(
+            [SchedulePermissions.can_write_booking.name]
+        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        booking = self.create_booking()
+        action = self.create_action_configuration("{{'Hello ' + patient['name']}}")
+        response = self.client.post(
+            self.execute_action_url(booking),
+            {"action": str(action.external_id)},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            response.data,
+            [
+                {
+                    "slug": "show_message",
+                    "instruction_type": "NOTIFY",
+                    "results": {"message": f"Hello {self.patient.name}"},
+                }
+            ],
+        )
+
+    def test_execute_action_requires_booking_write_permission(self):
+        role = self.create_role_with_permissions(
+            [SchedulePermissions.can_list_booking.name]
+        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        booking = self.create_booking()
+        action = self.create_action_configuration()
+        response = self.client.post(
+            self.execute_action_url(booking),
+            {"action": str(action.external_id)},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertIn("update bookings", str(response.data))
+
+    def test_execute_action_rejects_nonperformable_wrong_context_and_unknown_actions(
+        self,
+    ):
+        self.client.force_authenticate(self.create_super_user())
+        booking = self.create_booking()
+        unavailable = self.create_action_configuration(performable=False)
+        patient_action = self.create_action_configuration(action_context="PATIENT")
+        for action_id in (unavailable.external_id, patient_action.external_id, uuid4()):
+            with self.subTest(action_id=action_id):
+                response = self.client.post(
+                    self.execute_action_url(booking),
+                    {"action": str(action_id)},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 404, response.data)
+
+    def test_appointment_creation_runs_only_instance_and_matching_facility_actions(
+        self,
+    ):
+        role = self.create_role_with_permissions(
+            [SchedulePermissions.can_write_booking.name]
+        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        self.create_action_configuration("Instance notification")
+        self.create_action_configuration(
+            "Facility notification", facility=self.facility
+        )
+        self.create_action_configuration(
+            "Other facility", facility=self.create_facility(user=self.user)
+        )
+        self.create_action_configuration("Other context", action_context="PATIENT")
+        response = self.client.post(
+            reverse(
+                "slot-create-appointment",
+                kwargs={
+                    "facility_external_id": self.facility.external_id,
+                    "external_id": self.slot.external_id,
+                },
+            ),
+            {"patient": str(self.patient.external_id), "note": "Action evaluation"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            [actions[0]["results"]["message"] for actions in response.data["_actions"]],
+            ["Instance notification", "Facility notification"],
+        )
+        booking = TokenBooking.objects.get(external_id=response.data["id"])
+        self.assertEqual(booking.patient, self.patient)
+        self.assertEqual(booking.token_slot, self.slot)
+        self.slot.refresh_from_db()
+        self.assertEqual(self.slot.allocated, 1)
+
     def test_list_booking_with_permissions(self):
         """Users with can_list_user_booking permission can list bookings."""
         permissions = [SchedulePermissions.can_list_booking.name]
@@ -136,6 +273,64 @@ class TestBookingViewSet(CareAPITestBase):
             },
         )
         self.assertEqual(response.status_code, 200)
+
+    def test_list_booking_with_multiple_organizations(self):
+        """Appointments from all selected organizations should be returned."""
+        permissions = [SchedulePermissions.can_write_schedule.name]
+        role = self.create_role_with_permissions(permissions)
+
+        # Give the requesting user access to the first organization.
+        self.attach_role_facility_organization_user(
+            self.organization, self.user, role
+        )
+
+        # Create a second organization in the same facility.
+        organization_2 = self.create_facility_organization(
+            facility=self.facility
+        )
+        self.attach_role_facility_organization_user(
+            organization_2, self.user, role
+        )
+
+        # Create a second practitioner and associate them with organization 2.
+        practitioner_2 = self.create_user()
+        self.attach_role_facility_organization_user(
+            organization_2, practitioner_2, role
+        )
+
+        resource_2 = self.create_resource(user=practitioner_2)
+
+        # Create a schedule and appointment for the second practitioner.
+        schedule_2 = self.create_schedule(resource=resource_2)
+        availability_2 = self.create_availability(schedule=schedule_2)
+        slot_2 = self.create_slot(
+            resource=resource_2,
+            availability=availability_2,
+        )
+
+        # Create one appointment for each organization.
+        booking_1 = self.create_booking()
+        booking_2 = self.create_booking(token_slot=slot_2)
+
+        response = self.client.get(
+            self.base_url,
+            {
+                "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+                "organization_ids": (
+                    f"{self.organization.external_id},"
+                    f"{organization_2.external_id}"
+                ),
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        returned_ids = {
+            str(booking["id"]) for booking in response.data["results"]
+        }
+
+        self.assertIn(str(booking_1.external_id), returned_ids)
+        self.assertIn(str(booking_2.external_id), returned_ids)
+        self.assertEqual(len(returned_ids), 2)
 
     def test_list_booking_without_permissions(self):
         """Users without can_list_user_booking permission cannot list bookings."""
@@ -175,6 +370,47 @@ class TestBookingViewSet(CareAPITestBase):
         booking = self.create_booking()
         response = self.client.get(self._get_booking_url(booking.external_id))
         self.assertEqual(response.status_code, 200)
+        self.assertIsNone(
+            response.data["token_slot"]["availability"]["schedule"]["encounter_type"]
+        )
+
+    def test_retrieve_booking_includes_current_schedule_metadata(self):
+        role = self.create_role_with_permissions(
+            [SchedulePermissions.can_list_booking.name]
+        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        care_team_role = {"code": "TREATING_DOCTOR", "system": "local"}
+        self.schedule.organizations = [self.organization.id]
+        self.schedule.care_team = [{"user_id": self.user.id, "role": care_team_role}]
+        self.schedule.save(update_fields=["organizations", "care_team"])
+        booking = self.create_booking()
+
+        for encounter_type, questionnaire_id in (
+            (ClassChoices.amb.value, str(uuid4())),
+            (ClassChoices.imp.value, "allergy_intolerance"),
+            (None, None),
+        ):
+            with self.subTest(
+                encounter_type=encounter_type, questionnaire_id=questionnaire_id
+            ):
+                self.schedule.encounter_type = encounter_type
+                self.schedule.questionnaire_id = questionnaire_id
+                self.schedule.save(update_fields=["encounter_type", "questionnaire_id"])
+                response = self.client.get(self._get_booking_url(booking.external_id))
+                self.assertEqual(response.status_code, 200, response.data)
+                schedule = response.data["token_slot"]["availability"]["schedule"]
+                self.assertEqual(schedule["encounter_type"], encounter_type)
+                self.assertEqual(schedule["questionnaire_id"], questionnaire_id)
+                self.assertEqual(
+                    [organization["id"] for organization in schedule["organizations"]],
+                    [str(self.organization.external_id)],
+                )
+                self.assertEqual(len(schedule["care_team"]), 1)
+                self.assertEqual(
+                    schedule["care_team"][0]["member"]["id"],
+                    str(self.user.external_id),
+                )
+                self.assertEqual(schedule["care_team"][0]["role"], care_team_role)
 
     def test_retrieve_booking_without_permissions(self):
         """Users without can_list_user_booking permission cannot retrieve bookings."""
@@ -603,6 +839,7 @@ class TestSlotViewSetAppointmentApi(CareAPITestBase):
             name="Test Schedule",
             valid_from=datetime.now(UTC) - timedelta(days=30),
             valid_to=datetime.now(UTC) + timedelta(days=30),
+            is_public=True,
         )
         self.availability = self.create_availability()
         self.slot = self.create_slot()
@@ -843,6 +1080,7 @@ class TestSlotViewSetSlotStatsApis(CareAPITestBase):
             name="Test Schedule",
             valid_from=datetime.now(UTC) - timedelta(days=30),
             valid_to=datetime.now(UTC) + timedelta(days=30),
+            is_public=True,
         )
         self.availability = self.create_availability()
         self.client.force_authenticate(user=self.user)
@@ -1062,6 +1300,20 @@ class TestSlotViewSetSlotStatsApis(CareAPITestBase):
         response = self.client.post(self._get_slot_for_day_url(), data, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["results"]), 4)
+
+    def test_get_slots_for_day_with_availabilities_having_same_availability_composition(
+        self,
+    ):
+        """Slots having the same start and end time across availabilities should also show up."""
+        self.create_availability()  # creates another availability for the resource that'd yield 8 more slots
+        data = {
+            "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+            "resource_id": self.user.external_id,
+            "day": (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%d"),
+        }
+        response = self.client.post(self._get_slot_for_day_url(), data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["results"]), 16)
 
     def test_availability_stats_with_permission(self):
         """Users can get availability statistics for a date range."""
@@ -1327,6 +1579,7 @@ class TestOtpSlotViewSet(CareAPITestBase):
             name="Test Schedule",
             valid_from=datetime.now(UTC) - timedelta(days=30),
             valid_to=datetime.now(UTC) + timedelta(days=30),
+            is_public=True,
         )
         self.availability = self.create_availability()
         self.slot = self.create_slot()
@@ -1346,6 +1599,16 @@ class TestOtpSlotViewSet(CareAPITestBase):
         }
         data.update(kwargs)
         return TokenBooking.objects.create(**data)
+
+    def create_appointment_with_encounter(self, status, *, encounter_patient=None):
+        encounter = self.create_encounter(
+            patient=encounter_patient or self.patient,
+            facility=self.facility,
+            organization=self.organization,
+            status=status,
+            external_identifier="internal-encounter-reference",
+        )
+        return self.create_appointment(associated_encounter=encounter)
 
     def create_slot(self, **kwargs):
         data = {
@@ -1444,6 +1707,7 @@ class TestOtpSlotViewSet(CareAPITestBase):
         )
         response = self.client.post(url, data, format="json")
         self.assertContains(response, BookingStatusChoices.booked.value)
+        self.assertEqual(response.data["associated_encounter"], {})
 
     def test_create_appointment_of_another_patient(self):
         """OTP authenticated users cannot create appointments for other patients."""
@@ -1484,6 +1748,23 @@ class TestOtpSlotViewSet(CareAPITestBase):
             status_code=400,
         )
 
+    @override_settings(OTP_QUERYSET_ENABLED=False)
+    def test_cancel_appointment_returns_linked_encounter(self):
+        booking = self.create_appointment_with_encounter(StatusChoices.in_progress)
+        response = self.client.post(
+            reverse("otp-slots-cancel-appointment"),
+            {
+                "patient": booking.patient.external_id,
+                "appointment": booking.external_id,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["associated_encounter"]["id"],
+            str(booking.associated_encounter.external_id),
+        )
+
     def test_cancel_appointment_of_another_patient(self):
         """OTP authenticated users cannot cancel appointments of other patients."""
         other_patient = self.create_patient(phone_number="+917777777778")
@@ -1513,3 +1794,273 @@ class TestOtpSlotViewSet(CareAPITestBase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["results"]), 0)
+
+    @override_settings(OTP_QUERYSET_ENABLED=False)
+    def test_get_appointments_returns_linked_encounters(self):
+        completed = self.create_appointment_with_encounter(StatusChoices.completed)
+        in_progress = self.create_appointment_with_encounter(StatusChoices.in_progress)
+        same_phone_patient = self.create_patient(phone_number=self.patient.phone_number)
+        inconsistent = self.create_appointment_with_encounter(
+            StatusChoices.completed, encounter_patient=same_phone_patient
+        )
+        deleted = self.create_appointment_with_encounter(StatusChoices.completed)
+        deleted.associated_encounter.delete()
+        response = self.client.get(reverse("otp-slots-get-appointments"))
+
+        self.assertEqual(response.status_code, 200)
+        results = {
+            booking["id"]: booking["associated_encounter"]
+            for booking in response.data["results"]
+        }
+        for booking in (completed, in_progress):
+            with self.subTest(booking=booking.external_id):
+                encounter = booking.associated_encounter
+                self.assertEqual(
+                    results[str(booking.external_id)],
+                    {
+                        "id": str(encounter.external_id),
+                        "status": encounter.status,
+                        "period": {},
+                        "priority": encounter.priority,
+                    },
+                )
+        self.assertEqual(results[str(inconsistent.external_id)], {})
+        self.assertEqual(results[str(deleted.external_id)], {})
+
+
+@ignore_warnings(category=RuntimeWarning, message=r".*received a naive datetime.*")
+class TestGenerateTokenApi(CareAPITestBase):
+    def setUp(self):
+        super().setUp()
+        self.user = self.create_user()
+        self.facility = self.create_facility(user=self.user)
+        self.organization = self.create_facility_organization(facility=self.facility)
+        self.patient = self.create_patient()
+        self.resource = SchedulableResource.objects.create(
+            resource_type=SchedulableResourceTypeOptions.practitioner.value,
+            user=self.user,
+            facility=self.facility,
+        )
+        self.schedule = Schedule.objects.create(
+            resource=self.resource,
+            name="Test Schedule",
+            valid_from=datetime.now(UTC) - timedelta(days=30),
+            valid_to=datetime.now(UTC) + timedelta(days=30),
+            is_public=True,
+        )
+        self.availability = self.create_availability()
+        self.slot = self.create_slot()
+        self.category = self.create_token_category()
+        self.client.force_authenticate(user=self.user)
+
+    def create_availability(self, **kwargs):
+        return Availability.objects.create(
+            schedule=self.schedule,
+            name=kwargs.get("name", "Test Availability"),
+            slot_type=kwargs.get("slot_type", SlotTypeOptions.appointment.value),
+            slot_size_in_minutes=kwargs.get("slot_size_in_minutes", 30),
+            tokens_per_slot=kwargs.get("tokens_per_slot", 1),
+            create_tokens=kwargs.get("create_tokens", False),
+            reason=kwargs.get("reason", "Regular schedule"),
+            availability=kwargs.get(
+                "availability",
+                [
+                    {"day_of_week": i, "start_time": "00:00:00", "end_time": "23:59:00"}
+                    for i in range(7)
+                ],
+            ),
+        )
+
+    def create_slot(self, **kwargs):
+        data = {
+            "resource": self.resource,
+            "availability": self.availability,
+            "start_datetime": datetime.now(UTC) + timedelta(minutes=30),
+            "end_datetime": datetime.now(UTC) + timedelta(minutes=60),
+            "allocated": 0,
+        }
+        data.update(kwargs)
+        return TokenSlot.objects.create(**data)
+
+    def create_booking(self, **kwargs):
+        data = {
+            "token_slot": self.slot,
+            "patient": self.patient,
+            "booked_by": self.user,
+            "status": BookingStatusChoices.booked.value,
+        }
+        data.update(kwargs)
+        slot = data["token_slot"]
+        slot.allocated += 1
+        slot.save()
+        return TokenBooking.objects.create(**data)
+
+    def create_token_category(self, **kwargs):
+        data = {
+            "facility": self.facility,
+            "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+            "name": "General",
+            "shorthand": "G",
+        }
+        data.update(kwargs)
+        return TokenCategory.objects.create(**data)
+
+    def _get_generate_token_url(self, booking_id):
+        return reverse(
+            "appointments-generate-token",
+            kwargs={
+                "facility_external_id": self.facility.external_id,
+                "external_id": booking_id,
+            },
+        )
+
+    def test_generate_token_with_permission(self):
+        """Users with can_write_booking permission can generate tokens."""
+        permissions = [
+            SchedulePermissions.can_write_booking.name,
+            SchedulePermissions.can_list_booking.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        booking = self.create_booking()
+        data = {"category": str(self.category.external_id)}
+        response = self.client.post(
+            self._get_generate_token_url(booking.external_id), data, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("number", response.data)
+
+    def test_generate_token_without_permission(self):
+        """Users without can_write_booking permission cannot generate tokens."""
+        permissions = [SchedulePermissions.can_list_booking.name]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        booking = self.create_booking()
+        data = {"category": str(self.category.external_id)}
+        response = self.client.post(
+            self._get_generate_token_url(booking.external_id), data, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_generate_token_without_any_permission(self):
+        """Users without any permission cannot generate tokens."""
+        booking = self.create_booking()
+        data = {"category": str(self.category.external_id)}
+        response = self.client.post(
+            self._get_generate_token_url(booking.external_id), data, format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+
+    @override_settings(USE_TZ=True, TIME_ZONE="Asia/Kolkata")
+    def test_generate_token_date_matches_slot_date_in_ist(self):
+        """
+        Token queue date should match the slot's date in IST timezone.
+
+        When a slot starts at 00:00 IST (which is 18:30 UTC previous day),
+        the token's queue date should be the IST date, not the UTC date.
+        """
+        import zoneinfo
+
+        permissions = [
+            SchedulePermissions.can_write_booking.name,
+            SchedulePermissions.can_list_booking.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        ist = zoneinfo.ZoneInfo("Asia/Kolkata")
+
+        # Create a slot that starts at 00:30 IST on a specific date
+        # This is 19:00 UTC the previous day
+        ist_date = datetime(2026, 1, 15, tzinfo=ist).date()
+        slot_start_ist = datetime(2026, 1, 15, 0, 30, tzinfo=ist)
+        slot_end_ist = datetime(2026, 1, 15, 23, 59, tzinfo=ist)
+
+        slot = self.create_slot(
+            start_datetime=slot_start_ist,
+            end_datetime=slot_end_ist,
+        )
+        booking = self.create_booking(token_slot=slot)
+
+        data = {"category": str(self.category.external_id)}
+        response = self.client.post(
+            self._get_generate_token_url(booking.external_id), data, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+
+        # Verify that the token queue was created with the correct IST date
+        queue = TokenQueue.objects.get(facility=self.facility, resource=self.resource)
+        self.assertEqual(queue.date, ist_date)
+
+    def test_generate_token_does_not_reuse_deleted_token_number(self):
+        """Numbers of deleted tokens are not given to newly generated tokens."""
+        permissions = [
+            SchedulePermissions.can_write_booking.name,
+            SchedulePermissions.can_list_booking.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        data = {"category": str(self.category.external_id)}
+
+        numbers = []
+        for _ in range(2):
+            booking = self.create_booking(patient=self.create_patient())
+            response = self.client.post(
+                self._get_generate_token_url(booking.external_id), data, format="json"
+            )
+            self.assertEqual(response.status_code, 200)
+            numbers.append(response.data["number"])
+        self.assertEqual(numbers, [1, 2])
+
+        Token.objects.get(number=1, category=self.category).delete()
+
+        booking = self.create_booking(patient=self.create_patient())
+        response = self.client.post(
+            self._get_generate_token_url(booking.external_id), data, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["number"], 3)
+
+    def test_generate_token_already_generated(self):
+        """Cannot generate token if already generated for booking."""
+        permissions = [
+            SchedulePermissions.can_write_booking.name,
+            SchedulePermissions.can_list_booking.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        booking = self.create_booking()
+        data = {"category": str(self.category.external_id)}
+
+        # Generate first token
+        response = self.client.post(
+            self._get_generate_token_url(booking.external_id), data, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+
+        # Try to generate second token - should fail
+        response = self.client.post(
+            self._get_generate_token_url(booking.external_id), data, format="json"
+        )
+        self.assertContains(response, "Token already generated", status_code=400)
+
+    def test_generate_token_invalid_category(self):
+        """Cannot generate token with invalid category."""
+        import uuid
+
+        permissions = [
+            SchedulePermissions.can_write_booking.name,
+            SchedulePermissions.can_list_booking.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        booking = self.create_booking()
+        data = {"category": str(uuid.uuid4())}
+        response = self.client.post(
+            self._get_generate_token_url(booking.external_id), data, format="json"
+        )
+        self.assertContains(response, "Category not found", status_code=400)

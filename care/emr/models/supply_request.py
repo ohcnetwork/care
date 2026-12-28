@@ -6,7 +6,9 @@ from care.emr.models import EMRBaseModel
 
 class SupplyRequest(EMRBaseModel):
     status = models.CharField(max_length=255)
-    quantity = models.FloatField(null=True, blank=True)
+    quantity = models.DecimalField(
+        null=True, blank=True, max_digits=20, decimal_places=6
+    )
     supplied_item_condition = models.CharField(max_length=255)
     item = models.ForeignKey("emr.ProductKnowledge", on_delete=models.CASCADE)
     order = models.ForeignKey(
@@ -22,6 +24,8 @@ class RequestOrder(EMRBaseModel):
     status = models.CharField(max_length=255)
     note = models.TextField(null=True, blank=True)
     tags = ArrayField(models.IntegerField(), default=list)
+    tags_data = models.JSONField(default=dict)
+
     supplier = models.ForeignKey(
         "emr.Organization",
         on_delete=models.CASCADE,

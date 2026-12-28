@@ -1,15 +1,15 @@
 from io import BytesIO
-from secrets import choice
 from unittest.mock import patch
 
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
 
 from care.emr.resources.patient.spec import GenderChoices
-from care.emr.resources.user.spec import UserTypeOptions, UserTypeRoleMapping
 from care.security.permissions.user import UserPermissions
+from care.users.models import User
 from care.utils.tests.base import CareAPITestBase
 
 
@@ -27,7 +27,6 @@ class UserviewTestCase(CareAPITestBase):
             first_name="Test",
             last_name="User",
             email="user@example.com",
-            user_type=UserTypeOptions.administrator,
             geo_organization=self.organization,
             gender=GenderChoices.non_binary,
             phone_number="1234432100",
@@ -39,12 +38,6 @@ class UserviewTestCase(CareAPITestBase):
                 UserPermissions.can_list_user.name,
             ],
         )
-        for user_type in UserTypeOptions:
-            role_name = UserTypeRoleMapping[user_type.value].value.name
-            self.create_role(
-                name=role_name,
-                is_system=True,
-            )
         self.url = reverse("users-list")
         self.user_data = {
             "username": "newuser",
@@ -52,10 +45,10 @@ class UserviewTestCase(CareAPITestBase):
             "last_name": "User",
             "email": "testuser@example.com",
             "password": "ComplexP@ssw0rd",
-            "user_type": choice(list(UserTypeOptions)).value,
             "gender": GenderChoices.non_binary,
             "geo_organization": self.organization.external_id,
             "phone_number": "1234567890",
+            "role_orgs": [],
         }
 
     def get_user_detail_url(self, username):
@@ -90,6 +83,12 @@ class UserviewTestCase(CareAPITestBase):
         get_response = self.client.get(self.get_user_detail_url("newuser"))
         self.assertEqual(get_response.status_code, 200)
         self.assertEqual(get_response.data["id"], response.data["id"])
+        self.assertEqual(
+            get_response.data["geo_organization"]["id"],
+            str(self.organization.external_id),
+        )
+        created_user = User.objects.get(username="newuser")
+        self.assertEqual(created_user.geo_organization_id, self.organization.id)
 
     def test_create_user_as_user_with_permission(self):
         self.attach_role_organization_user(
@@ -102,6 +101,12 @@ class UserviewTestCase(CareAPITestBase):
         get_response = self.client.get(self.get_user_detail_url("newuser"))
         self.assertEqual(get_response.status_code, 200)
         self.assertEqual(get_response.data["id"], response.data["id"])
+        self.assertEqual(
+            get_response.data["geo_organization"]["id"],
+            str(self.organization.external_id),
+        )
+        created_user = User.objects.get(username="newuser")
+        self.assertEqual(created_user.geo_organization_id, self.organization.id)
 
     def test_create_user_as_user_without_permission(self):
         self.client.force_authenticate(user=self.user)
@@ -168,9 +173,6 @@ class UserviewTestCase(CareAPITestBase):
         self.client.force_authenticate(user=self.super_user)
         response = self.client.post(self.url, {}, format="json")
         self.assertEqual(response.status_code, 400)
-
-    # Test cases for update user details
-    "Only super user and the user themselves can update user details"
 
     def test_update_user_as_super_user(self):
         self.client.force_authenticate(user=self.super_user)
@@ -334,18 +336,6 @@ class UserviewTestCase(CareAPITestBase):
         self.assertEqual(len(response.data["results"]), 1)
         self.assertEqual(response.data["results"][0]["phone_number"], "1234432100")
 
-    def test_filter_users_by_user_type(self):
-        self.client.force_authenticate(user=self.super_user)
-        response = self.client.get(
-            self.url, {"user_type": UserTypeOptions.administrator.value}
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 1)
-        self.assertEqual(
-            response.data["results"][0]["user_type"],
-            UserTypeOptions.administrator.value,
-        )
-
     # Test cases for checking username availability
 
     def test_check_username_availability_available(self):
@@ -426,6 +416,9 @@ class UserProfilePictureTestCase(CareAPITestBase):
 
     def setUp(self):
         super().setUp()
+        storage = patch("care.utils.file_uploads.cover_image.boto3.client")
+        self.addCleanup(storage.stop)
+        self.s3 = storage.start().return_value
         self.super_user = self.create_super_user(
             username="superuser", first_name="Super", last_name="User"
         )
@@ -437,7 +430,6 @@ class UserProfilePictureTestCase(CareAPITestBase):
             first_name="Test",
             last_name="User",
             email="user@example.com",
-            user_type=UserTypeOptions.administrator,
             geo_organization=self.organization,
             gender=GenderChoices.non_binary,
             phone_number="1234432100",
@@ -449,12 +441,6 @@ class UserProfilePictureTestCase(CareAPITestBase):
                 UserPermissions.can_list_user.name,
             ],
         )
-        for user_type in UserTypeOptions:
-            role_name = UserTypeRoleMapping[user_type.value].value.name
-            self.create_role(
-                name=role_name,
-                is_system=True,
-            )
         self.url = reverse(
             "users-profile-picture", kwargs={"username": self.user.username}
         )
@@ -481,6 +467,10 @@ class UserProfilePictureTestCase(CareAPITestBase):
         self.assertEqual(response.status_code, 200)
         self.user.refresh_from_db()
         self.assertIsNotNone(self.user.profile_picture_url)
+        self.s3.put_object.assert_called_once()
+        self.assertEqual(
+            self.s3.put_object.call_args.kwargs["Key"], self.user.profile_picture_url
+        )
 
     def test_upload_invalid_file_format(self):
         """Test uploading a file with an unsupported format"""
@@ -559,9 +549,14 @@ class UserProfilePictureTestCase(CareAPITestBase):
         image_file = self.generate_image(500, 500, "red", 95)
         self.client.force_authenticate(user=self.user)
         self.client.post(self.url, {"profile_picture": image_file}, format="multipart")
+        self.user.refresh_from_db()
+        file_path = self.user.profile_picture_url
         # Now delete the profile picture
         response = self.client.delete(self.url)
         self.assertEqual(response.status_code, 204)
+        self.s3.delete_object.assert_called_once()
+        self.assertEqual(self.s3.delete_object.call_args.kwargs["Key"], file_path)
+        self.user.refresh_from_db()
         self.assertIsNone(self.user.profile_picture_url)
 
     def test_delete_profile_picture_without_authentication(self):
@@ -634,3 +629,76 @@ class UserProfilePictureTestCase(CareAPITestBase):
 
             self.user.refresh_from_db()
             self.assertIsNone(self.user.profile_picture_url)
+
+
+class UserCreatePasswordEmailTestCase(CareAPITestBase):
+    """Test the password reset email that the API sends when it creates a user."""
+
+    def setUp(self):
+        super().setUp()
+        self.super_user = self.create_super_user(
+            username="superuser", first_name="Super", last_name="User"
+        )
+        self.organization = self.create_organization(
+            user=self.super_user, name="Parent Organization", org_type="govt"
+        )
+        self.url = reverse("users-list")
+
+    def build_user_data(self, **kwargs):
+        data = {
+            "username": "newuser",
+            "first_name": "New",
+            "last_name": "User",
+            "email": "newuser@example.com",
+            "gender": GenderChoices.non_binary,
+            "geo_organization": self.organization.external_id,
+            "phone_number": "1234567890",
+            "role_orgs": [],
+        }
+        data.update(kwargs)
+        return data
+
+    def test_create_user_without_password_delivers_email(self):
+        """The email goes to the address of the new user."""
+        self.client.force_authenticate(user=self.super_user)
+        response = self.client.post(self.url, self.build_user_data(), format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["newuser@example.com"])
+
+    def test_create_user_with_password_does_not_send_email(self):
+        """The API does not send the email if the usual user has a password."""
+        self.client.force_authenticate(user=self.super_user)
+        with patch(
+            "care.emr.api.viewsets.user.send_password_reset_email"
+        ) as mock_send_email:
+            response = self.client.post(
+                self.url,
+                self.build_user_data(password="ComplexP@ssw0rd"),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        mock_send_email.assert_not_called()
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertTrue(User.objects.get(username="newuser").has_usable_password())
+
+    def test_create_service_account_without_password_does_not_send_email(self):
+        """The API does not send the email to a service account that has no password."""
+        self.client.force_authenticate(user=self.super_user)
+        with patch(
+            "care.emr.api.viewsets.user.send_password_reset_email"
+        ) as mock_send_email:
+            response = self.client.post(
+                self.url,
+                self.build_user_data(is_service_account=True),
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        mock_send_email.assert_not_called()
+        self.assertEqual(len(mail.outbox), 0)
+        created_user = User.objects.get(username="newuser")
+        self.assertTrue(created_user.is_service_account)
+        self.assertFalse(created_user.has_usable_password())

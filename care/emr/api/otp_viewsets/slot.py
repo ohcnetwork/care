@@ -40,6 +40,11 @@ class OTPSlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
     database_model = TokenSlot
     pydantic_read_model = TokenSlotBaseSpec
 
+    def get_queryset(self):
+        return TokenSlot.objects.filter(
+            availability__schedule__is_public=True,
+        )
+
     @extend_schema(
         request=SlotsForDayRequestSpec,
     )
@@ -47,7 +52,7 @@ class OTPSlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
     def get_slots_for_day(self, request, *args, **kwargs):
         request_data = SlotsForDayRequestSpec(**request.data)
         return SlotViewSet.get_slots_for_day_handler(
-            request_data.facility, request.data
+            request_data.facility, request.data, is_public=True
         )
 
     @extend_schema(
@@ -87,8 +92,8 @@ class OTPSlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
     @action(detail=False, methods=["GET"])
     def get_appointments(self, request, *args, **kwargs):
         appointments = TokenBooking.objects.filter(
-            patient__phone_number=request.user.phone_number
-        )
+            patient__phone_number=request.user.phone_number, patient__deleted=False
+        ).select_related("associated_encounter", "token_slot__resource")
         return Response(
             {
                 "results": [

@@ -1,5 +1,11 @@
+from datetime import timedelta
+
+from django.conf import settings
+from django.http import Http404
 from django_filters import rest_framework as filters
-from pydantic import BaseModel
+from drf_spectacular.utils import extend_schema
+from pydantic import UUID4, BaseModel, Field
+from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
@@ -12,6 +18,7 @@ from care.emr.api.viewsets.base import (
     EMRRetrieveMixin,
     EMRUpdateMixin,
 )
+from care.emr.locks.billing import AccountLock
 from care.emr.models.account import Account
 from care.emr.models.invoice import Invoice
 from care.emr.models.location import FacilityLocation
@@ -26,7 +33,9 @@ from care.emr.resources.payment_reconciliation.spec import (
 )
 from care.facility.models.facility import Facility
 from care.security.authorization.base import AuthorizationController
+from care.utils.lock import ObjectLocked
 from care.utils.shortcuts import get_object_or_404
+from care.utils.time_util import care_now
 
 
 class PaymentReconciliationCancelRequest(BaseModel):
@@ -40,6 +49,14 @@ class PaymentReconciliationFilters(filters.FilterSet):
     account = filters.UUIDFilter(field_name="account__external_id")
     is_credit_note = filters.BooleanFilter(field_name="is_credit_note")
     location = filters.UUIDFilter(field_name="location__external_id")
+    method = filters.CharFilter(lookup_expr="iexact")
+    created_by = filters.UUIDFilter(field_name="created_by__external_id")
+    created_date = filters.DateTimeFromToRangeFilter(field_name="created_date")
+
+
+class PaymentReconciliationAccountChangeRequest(BaseModel):
+    payment_reconciliations: list[UUID4] = Field(min_length=1, max_length=100)
+    target_account: UUID4
 
 
 class PaymentReconciliationViewSet(
@@ -77,19 +94,37 @@ class PaymentReconciliationViewSet(
     def perform_create(self, instance):
         instance.facility = self.get_facility_obj()
         super().perform_create(instance)
-        rebalance_account_task.delay(instance.account.id)
+        rebalance_account_task(instance.account.id)
+
+    def handle_update(self, instance, request_data):
+        account_id = instance.account_id
+        with AccountLock(instance.account):
+            instance.refresh_from_db()
+            if instance.account_id != account_id:
+                raise ObjectLocked
+            return super().handle_update(instance, request_data)
+
+    def validate_data(self, instance, model_obj=None):
+        if model_obj and model_obj.status != instance.status:
+            if instance.status in [
+                PaymentReconciliationStatusOptions.cancelled.value,
+                PaymentReconciliationStatusOptions.entered_in_error.value,
+            ]:
+                raise ValidationError(
+                    "Cannot update payment reconciliation, use the cancel endpoint instead"
+                )
+            if model_obj.status in [
+                PaymentReconciliationStatusOptions.cancelled.value,
+                PaymentReconciliationStatusOptions.entered_in_error.value,
+            ]:
+                raise ValidationError(
+                    "Payment reconciliation is already cancelled or entered in error"
+                )
+        return super().validate_data(instance, model_obj)
 
     def perform_update(self, instance):
-        old_instance = self.get_object()
-        if old_instance.status != instance.status and instance.status in [
-            PaymentReconciliationStatusOptions.cancelled.value,
-            PaymentReconciliationStatusOptions.entered_in_error.value,
-        ]:
-            raise ValidationError(
-                "Cannot update payment reconciliation, use the cancel endpoint instead"
-            )
         super().perform_update(instance)
-        rebalance_account_task.delay(instance.account.id)
+        rebalance_account_task(instance.account.id)
 
     def authorize_create(self, instance):
         facility = self.get_facility_obj()
@@ -137,13 +172,85 @@ class PaymentReconciliationViewSet(
         ]:
             raise ValidationError("Invalid reason")
         instance = self.get_object()
+        account_id = instance.account_id
+        with AccountLock(instance.account):
+            instance.refresh_from_db()
+            if instance.account_id != account_id:
+                raise ObjectLocked
+            if instance.created_date >= care_now() - timedelta(
+                minutes=settings.PAYMENT_RECONCILIATION_FREE_CANCEL_PERIOD_MINUTES
+            ):
+                self.authorize_update({}, instance)
+            elif not AuthorizationController.call(
+                "can_destroy_payment_reconciliation_in_facility",
+                self.request.user,
+                instance.facility,
+            ):
+                raise PermissionDenied(
+                    "User does not have permission to cancel payment reconciliation"
+                )
+            instance.status = request_data.reason
+            instance.updated_by = self.request.user
+            instance.save(update_fields=["status", "updated_by", "modified_date"])
+            rebalance_account_task(instance.account.id)
+            return Response(PaymentReconciliationReadSpec.serialize(instance).to_json())
+
+    @extend_schema(
+        request=PaymentReconciliationAccountChangeRequest,
+    )
+    @action(methods=["POST"], detail=False)
+    def change_account(self, request, *args, **kwargs):
+        facility = self.get_facility_obj()
         if not AuthorizationController.call(
-            "can_destroy_payment_reconciliation_in_facility",
+            "can_write_payment_reconciliation_in_facility",
             self.request.user,
-            instance.facility,
+            facility,
         ):
-            raise PermissionDenied("Cannot write payment reconciliation")
-        instance.status = request_data.reason
-        instance.save()
-        rebalance_account_task.delay(instance.account.id)
-        return Response(PaymentReconciliationReadSpec.serialize(instance).to_json())
+            raise PermissionDenied("Access Denied to Charge Item")
+        request_params = PaymentReconciliationAccountChangeRequest(**request.data)
+        target_account = get_object_or_404(
+            Account, external_id=request_params.target_account, facility=facility
+        )
+        payment_ids = set(request_params.payment_reconciliations)
+        queryset = PaymentReconciliation.objects.filter(
+            external_id__in=payment_ids,
+            facility=facility,
+        )
+        payments = list(queryset)
+        if len(payments) != len(payment_ids):
+            raise Http404("No PaymentReconciliation matches the given query.")
+        original_accounts = {item.id: item.account_id for item in payments}
+        account_ids = {target_account.id, *original_accounts.values()}
+        accounts = list(Account.objects.filter(id__in=account_ids))
+        with AccountLock(accounts):
+            payments = list(queryset.all())
+            if len(payments) != len(payment_ids):
+                raise Http404("No PaymentReconciliation matches the given query.")
+            for payment_reconciliation in payments:
+                if (
+                    payment_reconciliation.account_id
+                    != original_accounts[payment_reconciliation.id]
+                ):
+                    raise ObjectLocked
+                if payment_reconciliation.status not in [
+                    PaymentReconciliationStatusOptions.active.value,
+                    PaymentReconciliationStatusOptions.draft.value,
+                ]:
+                    raise ValidationError(
+                        {"payment_reconciliation": "Not in Active Status"}
+                    )
+                if payment_reconciliation.target_invoice:
+                    raise ValidationError(
+                        {
+                            "payment_reconciliation": "Cannot change account for a payment reconciliation against an invoice"
+                        }
+                    )
+                payment_reconciliation.account = target_account
+                payment_reconciliation.updated_by = request.user
+                payment_reconciliation.save(
+                    update_fields=["account", "updated_by", "modified_date"]
+                )
+
+            for account_id in account_ids:
+                rebalance_account_task(account_id)
+        return Response({}, status=status.HTTP_201_CREATED)

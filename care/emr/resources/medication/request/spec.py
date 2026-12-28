@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from enum import Enum
 
 from pydantic import UUID4, BaseModel, Field, field_validator, model_validator
@@ -10,7 +11,7 @@ from care.emr.models.medication_request import (
     MedicationRequestPrescription,
 )
 from care.emr.models.product_knowledge import ProductKnowledge
-from care.emr.resources.base import EMRResource, model_from_cache
+from care.emr.resources.base import EMRResource, PeriodSpec, model_from_cache
 from care.emr.resources.common.coding import Coding
 from care.emr.resources.inventory.product_knowledge.spec import ProductKnowledgeReadSpec
 from care.emr.resources.medication.request_prescription.spec import (
@@ -110,13 +111,18 @@ class DoseType(str, Enum):
 
 
 class DosageQuantity(BaseModel):
-    value: float
+    value: Decimal = Field(max_digits=20, decimal_places=6)
     unit: Coding
 
 
 class TimingQuantity(BaseModel):
-    value: float
+    value: Decimal = Field(max_digits=20, decimal_places=0)
     unit: TimingUnit
+
+
+class TimingRange(BaseModel):
+    low: TimingQuantity
+    high: TimingQuantity
 
 
 class DoseRange(BaseModel):
@@ -132,14 +138,28 @@ class DoseAndRate(BaseModel):
 
 class TimingRepeat(BaseModel):
     frequency: int
-    period: float
+    period: Decimal = Field(max_digits=20, decimal_places=0)
     period_unit: TimingUnit
-    bounds_duration: TimingQuantity
+    bounds_duration: TimingQuantity | None = None
+    bounds_range: TimingRange | None = None
+    bounds_period: PeriodSpec | None = None
+
+    @model_validator(mode="after")
+    def validate_bounds(self):
+        if (
+            not self.bounds_duration
+            and not self.bounds_range
+            and not self.bounds_period
+        ):
+            raise ValueError(
+                "At least one of bounds_duration, bounds_range, or bounds_period is required"
+            )
+        return self
 
 
 class Timing(BaseModel):
     repeat: TimingRepeat
-    code: Coding
+    code: Coding | None = None
 
 
 class DosageInstruction(BaseModel):
@@ -172,9 +192,7 @@ class MedicationRequestResource(EMRResource):
     ]
 
 
-class BaseMedicationRequestSpec(MedicationRequestResource):
-    id: UUID4 = None
-
+class MedicationRequestAbstractSpec(BaseModel):
     status: MedicationRequestStatus
 
     status_reason: StatusReason | None = None
@@ -196,10 +214,16 @@ class BaseMedicationRequestSpec(MedicationRequestResource):
     dispense_status: MedicationRequestDispenseStatus | None = None
 
 
+class BaseMedicationRequestSpec(
+    MedicationRequestResource, MedicationRequestAbstractSpec
+):
+    id: UUID4 = None
+
+
 class CreatePrescription(BaseModel):
     name: str | None = None
     note: str | None = None
-    alternate_identifier: str | None = None
+    alternate_identifier: str
 
 
 class MedicationRequestSpec(BaseMedicationRequestSpec):
@@ -245,7 +269,9 @@ class MedicationRequestSpec(BaseMedicationRequestSpec):
                 obj.requested_product.facility
                 and obj.requested_product.facility != obj.encounter.facility
             ):
-                raise ValueError("Product not found in facility")
+                raise ValidationError(
+                    {"requested_product": "Product not found in facility"}
+                )
 
         if self.prescription:
             obj.prescription = get_object_or_404(

@@ -1,4 +1,5 @@
 from datetime import datetime
+from enum import Enum
 
 from pydantic import UUID4, UUID5, BaseModel
 
@@ -7,6 +8,11 @@ from care.emr.resources.base import EMRResource
 from care.emr.resources.common import Coding
 from care.emr.resources.questionnaire.spec import QuestionnaireReadSpec
 from care.emr.resources.user.spec import UserSpec
+
+
+class QuestionnaireResponseStatusChoices(str, Enum):
+    completed = "completed"
+    entered_in_error = "entered_in_error"
 
 
 class QuestionnaireSubmitResultValue(BaseModel):
@@ -27,21 +33,35 @@ class QuestionnaireSubmitResult(BaseModel):
     sub_results: list[list["QuestionnaireSubmitResult"]] = []
 
 
-class QuestionnaireSubmitRequest(BaseModel):
+class QuestionnaireResponseSubmission(BaseModel):
+    results: list[QuestionnaireSubmitResult]
+
+
+class QuestionnaireSubmitRequest(QuestionnaireResponseSubmission):
     resource_id: UUID4
     encounter: UUID4 | None = None
     patient: UUID4
-    results: list[QuestionnaireSubmitResult]
     form_submission: UUID4 | None = None
 
 
-class QuestionnaireResponseReadSpec(EMRResource):
+class EMRQuestionnaireResponseBase(EMRResource):
     __model__ = QuestionnaireResponse
 
+
+class QuestionnaireResponseUpdate(EMRQuestionnaireResponseBase):
+    status: QuestionnaireResponseStatusChoices = (
+        QuestionnaireResponseStatusChoices.completed.value
+    )
+
+
+class QuestionnaireResponseReadSpec(EMRQuestionnaireResponseBase):
     id: UUID4
+    status: str
     questionnaire: QuestionnaireReadSpec
+    questionnaire_latest_revision_id: UUID4 | None = None
     subject_id: str
     responses: list
+    cleaned_response: dict
     encounter: str | None = None
     structured_responses: dict
     structured_response_type: str
@@ -53,15 +73,12 @@ class QuestionnaireResponseReadSpec(EMRResource):
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
         mapping["id"] = obj.external_id
-        if obj.questionnaire:
-            mapping["questionnaire"] = QuestionnaireReadSpec.serialize(
-                obj.questionnaire
-            )
+        questionnaire = obj.resolved_questionnaire
+        if questionnaire:
+            mapping["questionnaire"] = QuestionnaireReadSpec.serialize(questionnaire)
+            mapping["questionnaire_latest_revision_id"] = obj.questionnaire.external_id
         if obj.encounter:
             mapping["encounter"] = obj.encounter.external_id
         else:
             mapping["encounter"] = None
-        if obj.created_by:
-            mapping["created_by"] = UserSpec.serialize(obj.created_by)
-        if obj.updated_by:
-            mapping["updated_by"] = UserSpec.serialize(obj.updated_by)
+        cls.serialize_audit_users(mapping, obj)

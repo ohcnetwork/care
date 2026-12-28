@@ -5,6 +5,8 @@ from django.test.client import RequestFactory
 from django.urls import Resolver404, resolve
 from rest_framework.exceptions import ParseError
 
+logger = logging.getLogger(__name__)
+
 HEADERS_TO_INCLUDE = ["HTTP_USER_AGENT", "HTTP_AUTHORIZATION"]
 DEFAULT_CONTENT_TYPE = "application/json"
 
@@ -18,6 +20,8 @@ def get_response(wsgi_request):
             data = resp.data
             headers = resp.headers.values()
             status_code = resp.status_code
+            if status_code >= 300:  # noqa PLR2004
+                transaction.set_rollback(True)
     except Resolver404:
         data = {"detail": "Route not found"}
         headers = {}
@@ -25,7 +29,7 @@ def get_response(wsgi_request):
     except Exception as exc:
         data = {"detail": "server_error"}
         headers = {}
-        logging.exception(exc)
+        logger.exception(exc)
         status_code = 500
     return {"status_code": status_code, "headers": headers, "data": data}
 
@@ -86,7 +90,8 @@ def get_wsgi_request_object(curr_request, method, url, headers, body):
 
 
 def execute_serially(requests, resp_generator):
-    return [resp_generator(request) for request in requests]
+    for request in requests:
+        yield resp_generator(request)
 
 
 def construct_wsgi_from_data(request, data):

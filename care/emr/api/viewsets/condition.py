@@ -15,6 +15,8 @@ from care.emr.resources.condition.spec import (
     ConditionReadSpec,
     ConditionSpec,
     ConditionUpdateSpec,
+    SymptomSpec,
+    SymptomUpdateSpec,
 )
 from care.emr.resources.questionnaire.spec import SubjectType
 from care.security.authorization import AuthorizationController
@@ -63,9 +65,9 @@ class SymptomViewSet(
     EMRModelViewSet,
 ):
     database_model = Condition
-    pydantic_model = ConditionSpec
+    pydantic_model = SymptomSpec
     pydantic_read_model = ConditionReadSpec
-    pydantic_update_model = ConditionUpdateSpec
+    pydantic_update_model = SymptomUpdateSpec
     # Filters
     filterset_class = ConditionFilters
     filter_backends = [
@@ -143,7 +145,9 @@ class DiagnosisViewSet(
                     "You do not have permission to update chronic condition"
                 )
         elif not AuthorizationController.call(
-            "can_update_encounter_obj", self.request.user, model_instance.encounter
+            "can_update_encounter_clinical_data",
+            self.request.user,
+            model_instance.encounter,
         ):
             raise PermissionDenied("You do not have permission to update encounter")
 

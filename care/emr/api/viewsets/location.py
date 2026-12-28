@@ -8,7 +8,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from care.emr.api.viewsets.base import EMRModelViewSet
+from care.emr.api.viewsets.base import EMRModelViewSet, EMRTagMixin
 from care.emr.models import (
     Encounter,
     FacilityLocation,
@@ -24,11 +24,15 @@ from care.emr.resources.location.spec import (
     FacilityLocationEncounterUpdateSpec,
     FacilityLocationListSpec,
     FacilityLocationModeChoices,
+    FacilityLocationOperationalStatusChoices,
     FacilityLocationRetrieveSpec,
     FacilityLocationUpdateSpec,
     FacilityLocationWriteSpec,
+    LocationAvailabilityStatusChoices,
     LocationEncounterAvailabilityStatusChoices,
 )
+from care.emr.resources.tag.config_spec import TagResource
+from care.emr.tagging.filters import SingleFacilityTagFilter
 from care.facility.models import Facility
 from care.security.authorization import AuthorizationController
 from care.utils.lock import Lock
@@ -55,9 +59,11 @@ class FacilityLocationFilter(filters.FilterSet):
     )
     status = filters.CharFilter(field_name="status", lookup_expr="iexact")
     available = AvailabilityFilter(field_name="available")
+    has_beds = filters.BooleanFilter(field_name="has_beds")
+    has_sub_locations = filters.BooleanFilter(field_name="has_sub_locations")
 
 
-class FacilityLocationViewSet(EMRModelViewSet):
+class FacilityLocationViewSet(EMRModelViewSet, EMRTagMixin):
     database_model = FacilityLocation
     pydantic_model = FacilityLocationWriteSpec
     pydantic_read_model = FacilityLocationListSpec
@@ -67,8 +73,10 @@ class FacilityLocationViewSet(EMRModelViewSet):
     filter_backends = [
         filters.DjangoFilterBackend,
         rest_framework_filters.OrderingFilter,
+        SingleFacilityTagFilter,
     ]
     ordering_fields = ["sort_index"]
+    resource_type = TagResource.location
 
     def get_facility_obj(self):
         return get_object_or_404(
@@ -79,17 +87,21 @@ class FacilityLocationViewSet(EMRModelViewSet):
         # Validate that there is no children if exists
         if FacilityLocation.objects.filter(parent=instance).exists():
             raise ValidationError("Location has active children")
-        # TODO Add validation to check if patient association exists
+        if FacilityLocationEncounter.objects.filter(
+            location=instance,
+            status__in=[
+                LocationEncounterAvailabilityStatusChoices.planned.value,
+                LocationEncounterAvailabilityStatusChoices.active.value,
+                LocationEncounterAvailabilityStatusChoices.reserved.value,
+            ],
+        ).exists():
+            raise ValidationError("Location has patients assigned to it")
 
     def perform_destroy(self, instance):
-        parent = instance.parent
         with transaction.atomic():
-            super().perform_destroy(instance)
-            if parent:
-                parent.has_children = FacilityLocation.objects.filter(
-                    parent=parent
-                ).exists()
-                parent.save(update_fields=["has_children"])
+            instance.deleted = True
+            instance.updated_by = self.request.user
+            instance.save(update_fields=["deleted", "updated_by", "modified_date"])
 
     def validate_data(self, instance, model_obj=None):
         facility = self.get_facility_obj()
@@ -291,15 +303,34 @@ class FacilityLocationEncounterViewSet(EMRModelViewSet):
         )
 
     def authorize_update(self, request_obj, model_instance):
-        return self.authorize_create(model_instance)
+        self.authorize_create(model_instance)
+        location = self.get_location_obj()
+        if location.id != model_instance.location_id:
+            raise ValidationError(
+                "Location encounter does not belong to the specified location"
+            )
 
     def authorize_destroy(self, instance):
-        return self.authorize_create(instance)
+        return self.authorize_update({}, instance)
+
+    def authorize_retrieve(self, model_instance):
+        location = self.get_location_obj()
+        facility = self.get_facility_obj()
+        if not AuthorizationController.call(
+            "can_list_facility_location_obj", self.request.user, facility, location
+        ):
+            raise PermissionDenied("You do not have permission to given location")
+        if location.id != model_instance.location.id:
+            raise ValidationError(
+                "Location encounter does not belong to the specified location"
+            )
 
     def reset_encounter_location_association(self, location):
         """
         Reset encounters to the right location.
         """
+        # TODO : Create a periodic task to reset the system availability
+        # This will ensure that all edge cases are handled ( Every 12 hours )
         active_location_encounter = FacilityLocationEncounter.objects.filter(
             location=location,
             status=LocationEncounterAvailabilityStatusChoices.active.value,
@@ -307,15 +338,32 @@ class FacilityLocationEncounterViewSet(EMRModelViewSet):
         all_encounters = Encounter.objects.filter(current_location=location)
         if active_location_encounter:
             active_location_encounter.encounter.current_location = location
-            active_location_encounter.encounter.save(update_fields=["current_location"])
+            active_location_encounter.encounter.updated_by = self.request.user
+            active_location_encounter.encounter.save(
+                update_fields=["current_location", "updated_by", "modified_date"]
+            )
             all_encounters = all_encounters.exclude(
                 id=active_location_encounter.encounter_id
             )
             location.current_encounter = active_location_encounter.encounter
+            location.system_availability_status = (
+                LocationAvailabilityStatusChoices.reserved.value
+            )
         else:
             location.current_encounter = None
-        all_encounters.update(current_location=None)
-        location.save(update_fields=["current_encounter"])
+            location.system_availability_status = (
+                LocationAvailabilityStatusChoices.available.value
+            )
+        all_encounters.update(current_location=None, updated_by=self.request.user)
+        location.updated_by = self.request.user
+        location.save(
+            update_fields=[
+                "current_encounter",
+                "system_availability_status",
+                "updated_by",
+                "modified_date",
+            ]
+        )
 
     def authorize_create(self, instance):
         facility = self.get_facility_obj()
@@ -336,23 +384,27 @@ class FacilityLocationEncounterViewSet(EMRModelViewSet):
 
     def perform_create(self, instance):
         location = self.get_location_obj()
-        with Lock(f"facility_location:{location.id}"):
+        with transaction.atomic(), Lock(f"facility_location:{location.id}"):
             instance.location = location
             self._validate_data(instance)
             super().perform_create(instance)
             self.reset_encounter_location_association(location)
 
     def perform_update(self, instance):
-        location = self.get_location_obj()
-        with Lock(f"facility_location:{location.id}"):
+        location = instance.location
+        with transaction.atomic(), Lock(f"facility_location:{location.id}"):
             # Keep in mind that instance here is an ORM instance and not pydantic
             self._validate_data(instance, self.get_object())
             super().perform_update(instance)
             self.reset_encounter_location_association(location)
 
     def perform_destroy(self, instance):
-        super().perform_destroy(instance)
-        self.reset_encounter_location_association(instance.location)
+        location = instance.location
+        with transaction.atomic(), Lock(f"facility_location:{location.id}"):
+            instance.deleted = True
+            instance.updated_by = self.request.user
+            instance.save(update_fields=["deleted", "updated_by", "modified_date"])
+            self.reset_encounter_location_association(instance.location)
 
     def _validate_data(self, instance, model_obj=None):  # noqa PLR0912
         """
@@ -390,12 +442,7 @@ class FacilityLocationEncounterViewSet(EMRModelViewSet):
             raise ValidationError("End Datetime should be greater than Start Datetime")
         # Completed, reserved or planned status should have end_datetime
         if (
-            status
-            in (
-                LocationEncounterAvailabilityStatusChoices.completed.value,
-                LocationEncounterAvailabilityStatusChoices.reserved.value,
-                LocationEncounterAvailabilityStatusChoices.planned.value,
-            )
+            status in (LocationEncounterAvailabilityStatusChoices.completed.value,)
             and not end_datetime
         ):
             raise ValidationError("End Datetime is required for completed status")
@@ -405,14 +452,25 @@ class FacilityLocationEncounterViewSet(EMRModelViewSet):
             if (
                 base_qs.filter(location=location)
                 .filter(
-                    start_datetime__lte=end_datetime, end_datetime__gte=start_datetime
+                    status__in=[
+                        LocationEncounterAvailabilityStatusChoices.active.value,
+                        LocationEncounterAvailabilityStatusChoices.planned.value,
+                    ],
+                    start_datetime__lte=end_datetime,
+                    end_datetime__gte=start_datetime,
                 )
                 .exists()
             ):
                 raise ValidationError("Conflict in schedule")
         elif (
             base_qs.filter(location=location)
-            .filter(start_datetime__gte=start_datetime)
+            .filter(
+                start_datetime__gte=start_datetime,
+                status__in=[
+                    LocationEncounterAvailabilityStatusChoices.active.value,
+                    LocationEncounterAvailabilityStatusChoices.planned.value,
+                ],
+            )
             .exists()
         ):
             raise ValidationError("Conflict in schedule")
@@ -452,18 +510,46 @@ class FacilityLocationEncounterViewSet(EMRModelViewSet):
     def get_queryset(self):
         location = self.get_location_obj()
         facility = self.get_facility_obj()
-        if not AuthorizationController.call(
-            "can_list_facility_location_obj", self.request.user, facility, location
-        ):
-            raise PermissionDenied("You do not have permission to given location")
-        return FacilityLocationEncounter.objects.filter(location=location)
+        queryset = (
+            super()
+            .get_queryset()
+            .select_related(
+                "location",
+                "encounter",
+                "encounter__patient",
+                "encounter__facility",
+                "encounter__current_location",
+                "encounter__appointment",
+            )
+            .order_by("-modified_date")
+        )
+        if self.action == "list":
+            if not AuthorizationController.call(
+                "can_list_facility_location_obj", self.request.user, facility, location
+            ):
+                raise PermissionDenied("You do not have permission to given location")
+            return queryset.filter(location=location).order_by("-created_date")
+        return queryset
 
 
 def close_related_location_from_encounter(instance):
     if instance.status in COMPLETED_CHOICES:
         with transaction.atomic():
             FacilityLocation.objects.filter(current_encounter=instance).update(
-                current_encounter=None
+                current_encounter=None,
+                system_availability_status=LocationAvailabilityStatusChoices.available.value,
+            )
+            location_ids = (
+                FacilityLocationEncounter.objects.filter(encounter=instance)
+                .exclude(status__in=COMPLETED_CHOICES)
+                .values_list("location_id", flat=True)
+            )
+            FacilityLocation.objects.filter(
+                id__in=location_ids,
+                current_encounter=None,
+                operational_status=FacilityLocationOperationalStatusChoices.O.value,
+            ).update(
+                operational_status=FacilityLocationOperationalStatusChoices.U.value,
             )
             FacilityLocationEncounter.objects.filter(encounter=instance).exclude(
                 status__in=COMPLETED_CHOICES

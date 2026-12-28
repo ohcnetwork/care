@@ -1,8 +1,8 @@
 from django_filters import rest_framework as filters
 from drf_spectacular.utils import extend_schema
-from pydantic import UUID4, BaseModel
+from pydantic import UUID4, BaseModel, RootModel
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
 
@@ -13,12 +13,13 @@ from care.emr.api.viewsets.base import (
     EMRRetrieveMixin,
     EMRUpdateMixin,
 )
+from care.emr.api.viewsets.encounter_authz_base import EncounterBasedAuthorizationBase
 from care.emr.models.diagnostic_report import DiagnosticReport
-from care.emr.models.encounter import Encounter
 from care.emr.models.observation import Observation
 from care.emr.models.observation_definition import ObservationDefinition
 from care.emr.models.patient import Patient
 from care.emr.models.service_request import ServiceRequest
+from care.emr.resources.common.coding import Coding
 from care.emr.resources.diagnostic_report.spec import (
     DiagnosticReportCreateSpec,
     DiagnosticReportListSpec,
@@ -48,11 +49,18 @@ class BatchUpdateObservationRequest(BaseModel):
     observations: list[UpsertObservationRequest]
 
 
+class UniqueDiagnosticReportCodesResponse(RootModel[list[Coding]]):
+    pass
+
+
 class DiagnosticReportFilters(filters.FilterSet):
     status = filters.CharFilter(lookup_expr="iexact")
+    encounter = filters.UUIDFilter(field_name="encounter__external_id")
+    service_request = filters.UUIDFilter(field_name="service_request__external_id")
 
 
 class DiagnosticReportViewSet(
+    EncounterBasedAuthorizationBase,
     EMRCreateMixin,
     EMRRetrieveMixin,
     EMRUpdateMixin,
@@ -87,7 +95,7 @@ class DiagnosticReportViewSet(
             self.request.user,
             get_object_or_404(ServiceRequest, external_id=instance.service_request),
         ):
-            raise ValidationError(
+            raise PermissionDenied(
                 "You do not have permission to write this diagnostic report"
             )
 
@@ -97,7 +105,7 @@ class DiagnosticReportViewSet(
             self.request.user,
             model_instance.service_request,
         ):
-            raise ValidationError(
+            raise PermissionDenied(
                 "You do not have permission to write this diagnostic report"
             )
 
@@ -108,37 +116,47 @@ class DiagnosticReportViewSet(
             model_instance.service_request,
         ):
             return
-        raise ValidationError(
-            "You do not have permission to write this diagnostic report"
+        raise PermissionDenied(
+            "You do not have permission to read this diagnostic report"
         )
 
     def get_queryset(self):
         queryset = super().get_queryset().filter(patient=self.get_patient_obj())
-        if self.action != "list":
-            return queryset  # Authz is handled separately
-        if self.request.user.is_superuser:
+        if (
+            self.action not in {"list", "get_unique_reports"}
+            or self.request.user.is_superuser
+        ):
             return queryset
-        if self.request.GET.get("encounter"):
-            encounter = get_object_or_404(
-                Encounter, external_id=self.request.GET.get("encounter")
+        if service_request := self.request.GET.get("service_request"):
+            service_request_obj = get_object_or_404(
+                ServiceRequest, external_id=service_request
             )
-            if AuthorizationController.call(
-                "can_read_diagnostic_report_in_encounter",
-                self.request.user,
-                encounter,
-            ):
-                return queryset.filter(encounter=encounter)
-        elif self.request.GET.get("service_request"):
-            service_request = get_object_or_404(
-                ServiceRequest, external_id=self.request.GET.get("service_request")
-            )
-            if AuthorizationController.call(
+            if not AuthorizationController.call(
                 "can_read_diagnostic_report",
                 self.request.user,
-                service_request,
+                service_request_obj,
             ):
-                return queryset.filter(service_request=service_request)
-        raise ValidationError("Service Request or encounter is required")
+                raise PermissionDenied(
+                    "You do not have permission to read this diagnostic report for this service request"
+                )
+        else:
+            self.authorize_read_encounter()
+        return queryset
+
+    @extend_schema(responses={200: UniqueDiagnosticReportCodesResponse}, filters=True)
+    @action(
+        detail=False, methods=["GET"], filter_backends=[filters.DjangoFilterBackend]
+    )
+    def get_unique_reports(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        coding_fields = ("code__system", "code__code")
+        codes = (
+            queryset.filter(code__code__isnull=False)
+            .order_by(*coding_fields, "-pk")
+            .distinct(*coding_fields)
+            .values_list("code", flat=True)
+        )
+        return Response(list(codes))
 
     @extend_schema(
         request=BatchUpdateObservationRequest,

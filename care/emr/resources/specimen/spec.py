@@ -1,7 +1,8 @@
 import datetime
+from decimal import Decimal
 from enum import Enum
 
-from pydantic import UUID4, BaseModel, field_validator, model_serializer
+from pydantic import UUID4, BaseModel, Field, field_validator, model_serializer
 
 from care.emr.models.specimen import Specimen
 from care.emr.resources.base import EMRResource, model_from_cache
@@ -33,7 +34,7 @@ class SpecimenStatusOptions(str, Enum):
 class QuantitySpec(BaseModel):
     """Represents a quantity with value and unit"""
 
-    value: float
+    value: Decimal = Field(max_digits=20, decimal_places=0)
     unit: Coding
 
 
@@ -52,7 +53,6 @@ class CollectionSpec(BaseModel):
     collected_date_time: datetime.datetime | None = None  # Check for TZ
     quantity: QuantitySpec | None = None
     method: ValueSetBoundCoding[COLLECTION_METHOD_VALUESET.slug] | None = None
-    procedure: UUID4 | None = None
     body_site: ValueSetBoundCoding[CARE_BODY_SITE_VALUESET.slug] | None = None
     fasting_status_codeable_concept: (
         ValueSetBoundCoding[FASTING_STATUS_VALUESET.slug] | None

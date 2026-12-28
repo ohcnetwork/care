@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from django.urls import reverse
 
-from care.emr.models import Device
+from care.emr.models import Device, FacilityLocation
 from care.emr.resources.device.spec import (
     DeviceAvailabilityStatusChoices,
     DeviceStatusChoices,
@@ -14,6 +14,7 @@ from care.emr.resources.encounter.constants import (
     EncounterPriorityChoices,
     StatusChoices,
 )
+from care.emr.resources.location.spec import FacilityLocationModeChoices
 from care.emr.tests.test_location_api import FacilityLocationMixin
 from care.security.permissions.device import DevicePermissions
 from care.security.permissions.encounter import EncounterPermissions
@@ -572,6 +573,62 @@ class TestDeviceViewSet(DeviceBaseTest):
             "You do not have permission to manage facility organization",
         )
 
+    def test_list_device_with_include_children_filter(self):
+        self.add_permissions(
+            [
+                DevicePermissions.can_list_devices.name,
+                DevicePermissions.can_manage_devices.name,
+                FacilityLocationPermissions.can_write_facility_locations.name,
+            ]
+        )
+
+        parent_location = self.create_facility_location(
+            name="Parent Location", mode=FacilityLocationModeChoices.kind.value
+        )
+
+        child_location = self.create_facility_location(
+            name="Child Location", parent=parent_location["id"]
+        )
+
+        device_at_parent = self.create_device(registered_name="Device at Parent")
+        device_at_child = self.create_device(registered_name="Device at Child")
+
+        parent_obj = FacilityLocation.objects.get(external_id=parent_location["id"])
+        child_obj = FacilityLocation.objects.get(external_id=child_location["id"])
+
+        Device.objects.filter(external_id=device_at_parent["id"]).update(
+            current_location=parent_obj
+        )
+        Device.objects.filter(external_id=device_at_child["id"]).update(
+            current_location=child_obj
+        )
+
+        response = self.client.get(self.base_url + f"?location={parent_location['id']}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 1)
+
+        response = self.client.get(
+            self.base_url + f"?location={parent_location['id']}&include_children=false"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 1)
+
+        response = self.client.get(
+            self.base_url + f"?location={parent_location['id']}&include_children=true"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 2)
+        results = response.json()["results"]
+        device_names = [d["registered_name"] for d in results]
+        self.assertIn("Device at Parent", device_names)
+        self.assertIn("Device at Child", device_names)
+
+        response = self.client.get(
+            self.base_url + f"?location={parent_location['id']}&include_children=TRUE"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 2)
+
 
 class TestDeviceLocationHistoryViewSet(DeviceBaseTest):
     def setUp(self):
@@ -652,6 +709,25 @@ class TestDeviceLocationHistoryViewSet(DeviceBaseTest):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["count"], 1)
 
+    def test_retrieve_device_location_history_with_mismatched_device(self):
+        history = self.associate_location_with_device(self.device, self.location)
+        other_device = self.create_device()
+        url = reverse(
+            "device_location_history-detail",
+            kwargs={
+                "facility_external_id": self.facility.external_id,
+                "device_external_id": other_device["id"],
+                "external_id": history["id"],
+            },
+        )
+        self.add_permissions([DevicePermissions.can_list_devices.name])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()["errors"][0]["msg"],
+            "device does not match with the device location history",
+        )
+
 
 class TestDeviceEncounterHistoryViewSet(DeviceBaseTest):
     def setUp(self):
@@ -711,6 +787,30 @@ class TestDeviceEncounterHistoryViewSet(DeviceBaseTest):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["id"], history["id"])
+
+    def test_retrieve_device_encounter_history_with_mismatched_device(self):
+        history = self.associate_encounter_with_device(self.device, self.encounter)
+        other_device = self.create_device()
+        url = reverse(
+            "device_encounter_history-detail",
+            kwargs={
+                "facility_external_id": self.facility.external_id,
+                "device_external_id": other_device["id"],
+                "external_id": history["id"],
+            },
+        )
+        self.add_permissions(
+            [
+                DevicePermissions.can_list_devices.name,
+                EncounterPermissions.can_list_encounter.name,
+            ]
+        )
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()["errors"][0]["msg"],
+            "device does not match with the device encounter history",
+        )
 
 
 class TestDeviceServiceHistoryViewSet(DeviceBaseTest):
@@ -818,6 +918,26 @@ class TestDeviceServiceHistoryViewSet(DeviceBaseTest):
             response_data["errors"][0]["msg"], "Cannot Edit instance anymore"
         )
 
+    def test_update_device_service_history_with_mismatched_device_without_permission(
+        self,
+    ):
+        history = self.create_device_service_history(self.device)
+        other_device = self.create_device()
+        url = reverse(
+            "device_service_history-detail",
+            kwargs={
+                "facility_external_id": self.facility.external_id,
+                "device_external_id": other_device["id"],
+                "external_id": history["id"],
+            },
+        )
+        data = self.generate_data_for_device_service_history()
+        response = self.client.put(url, data=data, format="json")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            response.json()["detail"], "You do not have permission to access the device"
+        )
+
     def test_delete_device_service_history(self):
         history = self.create_device_service_history(self.device)
         url = reverse(
@@ -830,3 +950,22 @@ class TestDeviceServiceHistoryViewSet(DeviceBaseTest):
         )
         response = self.client.delete(url)
         self.assertEqual(response.status_code, 405)  # delete doesn't exist
+
+    def test_retrieve_device_service_history_with_mismatched_device(self):
+        history = self.create_device_service_history(self.device)
+        other_device = self.create_device()
+        url = reverse(
+            "device_service_history-detail",
+            kwargs={
+                "facility_external_id": self.facility.external_id,
+                "device_external_id": other_device["id"],
+                "external_id": history["id"],
+            },
+        )
+        self.add_permissions([DevicePermissions.can_list_devices.name])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()["errors"][0]["msg"],
+            "device does not match with the device service history",
+        )

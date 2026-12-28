@@ -7,7 +7,7 @@ from care.emr.models import Encounter, FacilityLocationEncounter
 from care.emr.models.location import FacilityLocation
 from care.emr.resources.base import EMRResource
 from care.emr.resources.common import Coding
-from care.emr.resources.user.spec import UserSpec
+from care.emr.tagging.base import SingleFacilityTagManager
 
 
 class LocationEncounterAvailabilityStatusChoices(str, Enum):
@@ -23,6 +23,11 @@ class StatusChoices(str, Enum):
     unknown = "unknown"
 
 
+class LocationAvailabilityStatusChoices(str, Enum):
+    available = "available"
+    reserved = "reserved"
+
+
 class FacilityLocationOperationalStatusChoices(str, Enum):
     C = "C"
     H = "H"
@@ -35,6 +40,14 @@ class FacilityLocationOperationalStatusChoices(str, Enum):
 class FacilityLocationModeChoices(str, Enum):
     instance = "instance"
     kind = "kind"
+
+
+class InventoryUsage(str, Enum):
+    store = "store"
+    supplier = "supplier"
+    consumption = "consumption"
+    adjustment = "adjustment"
+    none = "none"
 
 
 class FacilityLocationFormChoices(str, Enum):
@@ -79,11 +92,17 @@ class FacilityLocationSpec(FacilityLocationBaseSpec):
     description: str
     location_type: Coding | None = None
     form: FacilityLocationFormChoices
+    inventory_usage: InventoryUsage = InventoryUsage.none
     sort_index: int | None = Field(
         default=0,
         ge=MIN_SORT_INDEX,
         le=MAX_SORT_INDEX,
     )
+
+    def perform_extra_deserialization(self, is_update, obj):
+        # The base deserializer skips defaults, including an explicit reset to none.
+        if "inventory_usage" in self.model_fields_set:
+            obj.inventory_usage = self.inventory_usage.value
 
 
 class FacilityLocationUpdateSpec(FacilityLocationSpec):
@@ -107,25 +126,38 @@ class FacilityLocationWriteSpec(FacilityLocationSpec):
         return self
 
     def perform_extra_deserialization(self, is_update, obj):
+        super().perform_extra_deserialization(is_update, obj)
         if self.parent:
             obj.parent = FacilityLocation.objects.get(external_id=self.parent)
         else:
             obj.parent = None
 
 
-class FacilityLocationListSpec(FacilityLocationSpec):
+class FacilityLocationMinimalListSpec(FacilityLocationSpec):
     parent: dict
     mode: str
     has_children: bool
-    availability_status: str
+    has_sub_locations: bool
+    has_beds: bool
+    system_availability_status: str
+
+    @classmethod
+    def perform_extra_serialization(cls, mapping, obj):
+        mapping["id"] = obj.external_id
+        mapping["parent"] = obj.get_parent_json()
+
+
+class FacilityLocationListSpec(FacilityLocationMinimalListSpec):
     current_encounter: dict | None = None
+    tags: list[dict] = []
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
         from care.emr.resources.encounter.spec import EncounterListSpec
 
-        mapping["id"] = obj.external_id
-        mapping["parent"] = obj.get_parent_json()
+        super().perform_extra_serialization(mapping, obj)
+        if obj.tags:
+            mapping["tags"] = SingleFacilityTagManager().render_tags(obj)
         if obj.current_encounter:
             mapping["current_encounter"] = EncounterListSpec.serialize(
                 obj.current_encounter
@@ -139,10 +171,7 @@ class FacilityLocationRetrieveSpec(FacilityLocationListSpec):
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
         super().perform_extra_serialization(mapping, obj)
-        if obj.created_by:
-            mapping["created_by"] = UserSpec.serialize(obj.created_by)
-        if obj.updated_by:
-            mapping["updated_by"] = UserSpec.serialize(obj.updated_by)
+        cls.serialize_audit_users(mapping, obj)
 
 
 class FacilityLocationEncounterBaseSpec(EMRResource):
@@ -197,7 +226,7 @@ class FacilityLocationEncounterListSpecWithLocation(FacilityLocationEncounterLis
 
 
 class FacilityLocationEncounterReadSpec(FacilityLocationEncounterBaseSpec):
-    encounter: UUID4
+    encounter: dict
     start_datetime: datetime.datetime
     end_datetime: datetime.datetime | None = None
     status: str
@@ -207,5 +236,8 @@ class FacilityLocationEncounterReadSpec(FacilityLocationEncounterBaseSpec):
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
+        from care.emr.resources.encounter.spec import EncounterRetrieveSpec
+
         mapping["id"] = obj.external_id
+        mapping["encounter"] = EncounterRetrieveSpec.serialize(obj.encounter).to_json()
         cls.serialize_audit_users(mapping, obj)

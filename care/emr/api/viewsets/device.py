@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django_filters import rest_framework as filters
 from pydantic import UUID4, BaseModel
@@ -42,6 +43,7 @@ from care.emr.resources.device.spec import (
 from care.emr.resources.encounter.constants import COMPLETED_CHOICES
 from care.facility.models import Facility
 from care.security.authorization import AuthorizationController
+from care.utils.filters.dummy_filter import DummyBooleanFilter
 from care.utils.shortcuts import get_object_or_404
 
 
@@ -49,6 +51,8 @@ class DeviceFilters(filters.FilterSet):
     current_encounter = filters.UUIDFilter(field_name="current_encounter__external_id")
     current_location = filters.UUIDFilter(field_name="current_location__external_id")
     care_type = filters.CharFilter(field_name="care_type")
+    include_children = DummyBooleanFilter()
+    identifier = filters.CharFilter(field_name="identifier", lookup_expr="iexact")
 
 
 class DeviceViewSet(EMRModelViewSet):
@@ -108,7 +112,9 @@ class DeviceViewSet(EMRModelViewSet):
                     instance.care_type
                 )
                 care_device_class().handle_delete(instance)
-            super().perform_destroy(instance)
+            instance.deleted = True
+            instance.updated_by = self.request.user
+            instance.save(update_fields=["deleted", "updated_by", "modified_date"])
 
     def get_queryset(self):
         """
@@ -133,10 +139,26 @@ class DeviceViewSet(EMRModelViewSet):
             location = get_object_or_404(
                 FacilityLocation, external_id=self.request.GET["location"]
             )
+            include_children = (
+                self.request.GET.get("include_children", "false").lower() == "true"
+            )
             if AuthorizationController.call(
                 "can_read_devices_on_location", self.request.user, location
             ):
-                queryset = queryset.filter(current_location=location)
+                if include_children:
+                    queryset = queryset.filter(
+                        Q(current_location=location)
+                        | Q(current_location__parent_cache__overlap=[location.id])
+                    )
+                else:
+                    queryset = queryset.filter(current_location=location)
+            elif include_children:
+                queryset = queryset.filter(
+                    facility_organization_cache__overlap=users_facility_organizations
+                ).filter(
+                    Q(current_location=location)
+                    | Q(current_location__parent_cache__overlap=[location.id])
+                )
             else:
                 queryset = queryset.filter(
                     facility_organization_cache__overlap=users_facility_organizations,
@@ -185,9 +207,13 @@ class DeviceViewSet(EMRModelViewSet):
                 ).first()
                 if old_obj:
                     old_obj.end = timezone.now()
-                    old_obj.save()
+                    old_obj.updated_by = request.user
+                    old_obj.save(update_fields=["end", "updated_by", "modified_date"])
             device.current_encounter = encounter
-            device.save(update_fields=["current_encounter"])
+            device.updated_by = request.user
+            device.save(
+                update_fields=["current_encounter", "updated_by", "modified_date"]
+            )
             if encounter:
                 obj = DeviceEncounterHistory.objects.create(
                     device=device,
@@ -232,9 +258,13 @@ class DeviceViewSet(EMRModelViewSet):
                 ).first()
                 if old_obj:
                     old_obj.end = timezone.now()
-                    old_obj.save()
+                    old_obj.updated_by = request.user
+                    old_obj.save(update_fields=["end", "updated_by", "modified_date"])
             device.current_location = location
-            device.save(update_fields=["current_location"])
+            device.updated_by = request.user
+            device.save(
+                update_fields=["current_location", "updated_by", "modified_date"]
+            )
             if location:
                 obj = DeviceLocationHistory.objects.create(
                     device=device,
@@ -271,8 +301,14 @@ class DeviceViewSet(EMRModelViewSet):
         ).exists():
             raise ValidationError("Organization is already associated with this device")
         device.managing_organization = organization
+        device.updated_by = request.user
         device.save(
-            update_fields=["managing_organization", "facility_organization_cache"]
+            update_fields=[
+                "managing_organization",
+                "facility_organization_cache",
+                "updated_by",
+                "modified_date",
+            ]
         )
         return Response({})
 
@@ -295,8 +331,14 @@ class DeviceViewSet(EMRModelViewSet):
             )
 
         device.managing_organization = None
+        device.updated_by = request.user
         device.save(
-            update_fields=["managing_organization", "facility_organization_cache"]
+            update_fields=[
+                "managing_organization",
+                "facility_organization_cache",
+                "updated_by",
+                "modified_date",
+            ]
         )
         return Response({})
 
@@ -308,18 +350,35 @@ class DeviceLocationHistoryViewSet(EMRModelReadOnlyViewSet):
     def get_device(self):
         return get_object_or_404(Device, external_id=self.kwargs["device_external_id"])
 
-    def get_queryset(self):
+    def authorize_retrieve(self, model_instance):
         device = self.get_device()
         if not AuthorizationController.call(
-            "can_read_device", self.request.user, device
+            "can_read_device",
+            self.request.user,
+            device,
         ):
             raise PermissionDenied("You do not have permission to access the device")
+        if device.id != model_instance.device_id:
+            raise ValidationError(
+                "device does not match with the device location history"
+            )
 
-        return (
-            DeviceLocationHistory.objects.filter(device=device)
-            .select_related("location")
-            .order_by("-end")
+    def get_queryset(self):
+        device = self.get_device()
+        queryset = (
+            super().get_queryset().select_related("location").order_by("-modified_date")
         )
+        if self.action == "list":
+            if not AuthorizationController.call(
+                "can_read_device",
+                self.request.user,
+                device,
+            ):
+                raise PermissionDenied(
+                    "You do not have permission to access the device"
+                )
+            return queryset.filter(device=device).order_by("-end")
+        return queryset
 
 
 class DeviceEncounterHistoryViewSet(EMRModelReadOnlyViewSet):
@@ -329,10 +388,7 @@ class DeviceEncounterHistoryViewSet(EMRModelReadOnlyViewSet):
     def get_device(self):
         return get_object_or_404(Device, external_id=self.kwargs["device_external_id"])
 
-    def get_queryset(self):
-        """
-        Encounter history access is limited to everyone within the location or associated with the managing org
-        """
+    def authorize_retrieve(self, model_instance):
         device = self.get_device()
         if not AuthorizationController.call(
             "can_read_device",
@@ -340,11 +396,38 @@ class DeviceEncounterHistoryViewSet(EMRModelReadOnlyViewSet):
             device,
         ):
             raise PermissionDenied("You do not have permission to access the device")
-        return (
-            DeviceEncounterHistory.objects.filter(device=device)
-            .select_related("encounter", "encounter__patient", "encounter__facility")
-            .order_by("-end")
+        if device.id != model_instance.device_id:
+            raise ValidationError(
+                "device does not match with the device encounter history"
+            )
+
+    def get_queryset(self):
+        """
+        Encounter history access is limited to everyone within the location or associated with the managing org
+        """
+        device = self.get_device()
+        queryset = (
+            super()
+            .get_queryset()
+            .select_related(
+                "encounter",
+                "encounter__patient",
+                "encounter__facility",
+                "encounter__current_location",
+            )
+            .order_by("-modified_date")
         )
+        if self.action == "list":
+            if not AuthorizationController.call(
+                "can_read_device",
+                self.request.user,
+                device,
+            ):
+                raise PermissionDenied(
+                    "You do not have permission to access the device"
+                )
+            return queryset.filter(device=device).order_by("-end")
+        return queryset
 
 
 class DeviceServiceHistoryViewSet(
@@ -378,6 +461,24 @@ class DeviceServiceHistoryViewSet(
 
     def authorize_update(self, request_obj, model_instance):
         self.authorize_create(model_instance)
+        device = self.get_device()
+        if device.id != model_instance.device_id:
+            raise ValidationError(
+                "device does not match with the device service history"
+            )
+
+    def authorize_retrieve(self, model_instance):
+        device = self.get_device()
+        if not AuthorizationController.call(
+            "can_read_device",
+            self.request.user,
+            device,
+        ):
+            raise PermissionDenied("You do not have permission to access the device")
+        if device.id != model_instance.device_id:
+            raise ValidationError(
+                "device does not match with the device service history"
+            )
 
     def perform_update(self, instance):
         if instance.edit_history and len(instance.edit_history) >= 50:  # noqa PLR2004
@@ -399,15 +500,18 @@ class DeviceServiceHistoryViewSet(
         Encounter history access is limited to everyone within the location or associated with the managing org
         """
         device = self.get_device()
-        if not AuthorizationController.call(
-            "can_read_device",
-            self.request.user,
-            device,
-        ):
-            raise PermissionDenied("You do not have permission to access the device")
-        return DeviceServiceHistory.objects.filter(device=device).order_by(
-            "-serviced_on"
-        )
+        queryset = super().get_queryset().order_by("-modified_date")
+        if self.action == "list":
+            if not AuthorizationController.call(
+                "can_read_device",
+                self.request.user,
+                device,
+            ):
+                raise PermissionDenied(
+                    "You do not have permission to access the device"
+                )
+            return queryset.filter(device=device).order_by("-serviced_on")
+        return queryset
 
 
 def disassociate_device_from_encounter(instance):

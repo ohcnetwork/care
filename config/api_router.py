@@ -3,10 +3,15 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter, SimpleRouter
 from rest_framework_nested.routers import NestedSimpleRouter
 
+from care.emr.api.otp_viewsets.diagnostic_report import OTPDiagnosticReportViewSet
 from care.emr.api.otp_viewsets.login import OTPLoginView
+from care.emr.api.otp_viewsets.medication_request_prescription import (
+    OTPMedicationRequestPrescriptionViewSet,
+)
 from care.emr.api.otp_viewsets.patient import PatientOTPView
 from care.emr.api.otp_viewsets.slot import OTPSlotViewSet
 from care.emr.api.viewsets.account import AccountViewSet
+from care.emr.api.viewsets.action import ActionConfigurationViewSet
 from care.emr.api.viewsets.activity_definition import ActivityDefinitionViewSet
 from care.emr.api.viewsets.allergy_intolerance import AllergyIntoleranceViewSet
 from care.emr.api.viewsets.batch_request import BatchRequestView
@@ -14,6 +19,11 @@ from care.emr.api.viewsets.charge_item import ChargeItemViewSet
 from care.emr.api.viewsets.charge_item_definition import ChargeItemDefinitionViewSet
 from care.emr.api.viewsets.condition import DiagnosisViewSet, SymptomViewSet
 from care.emr.api.viewsets.consent import ConsentViewSet
+from care.emr.api.viewsets.detected_issue import (
+    DetectedIssueMitigationViewSet,
+    DetectedIssueResourceViewSet,
+    DetectedIssueViewSet,
+)
 from care.emr.api.viewsets.device import (
     DeviceEncounterHistoryViewSet,
     DeviceLocationHistoryViewSet,
@@ -22,6 +32,7 @@ from care.emr.api.viewsets.device import (
 )
 from care.emr.api.viewsets.diagnostic_report import DiagnosticReportViewSet
 from care.emr.api.viewsets.encounter import EncounterViewSet
+from care.emr.api.viewsets.extensions import ExtensionsViewSet
 from care.emr.api.viewsets.facility import (
     AllFacilityViewSet,
     FacilitySchedulableUsersViewSet,
@@ -35,6 +46,11 @@ from care.emr.api.viewsets.facility_organization import (
 from care.emr.api.viewsets.file_upload import FileUploadViewSet
 from care.emr.api.viewsets.form_submission import FormSubmissionViewSet
 from care.emr.api.viewsets.healthcare_service import HealthcareServiceViewSet
+from care.emr.api.viewsets.immunization.immunization import ImmunizationRecordViewSet
+from care.emr.api.viewsets.immunization.policy import ImmunizationPolicyViewSet
+from care.emr.api.viewsets.immunization.recommendation import (
+    ImmunizationRecommendationViewSet,
+)
 from care.emr.api.viewsets.inventory.delivery_order import DeliveryOrderViewSet
 from care.emr.api.viewsets.inventory.dispense_order import DispenseOrderViewSet
 from care.emr.api.viewsets.inventory.inventory_item import InventoryItemViewSet
@@ -71,11 +87,31 @@ from care.emr.api.viewsets.organization import (
 from care.emr.api.viewsets.patient import PatientViewSet
 from care.emr.api.viewsets.patient_identifier import PatientIdentifierConfigViewSet
 from care.emr.api.viewsets.payment_reconciliation import PaymentReconciliationViewSet
-from care.emr.api.viewsets.questionnaire import (
-    QuestionnaireTagsViewSet,
+from care.emr.api.viewsets.procedure import ProcedureViewSet
+from care.emr.api.viewsets.questionnaire.questionnaire import (
     QuestionnaireViewSet,
 )
+from care.emr.api.viewsets.questionnaire.resource_observation import (
+    ResourceObservationViewSet,
+)
+from care.emr.api.viewsets.questionnaire.resource_questionnaire_response import (
+    ResourceQuestionnaireResponseViewSet,
+)
 from care.emr.api.viewsets.questionnaire_response import QuestionnaireResponseViewSet
+from care.emr.api.viewsets.questionnaire_response_template import (
+    QuestionnaireResponseTemplateViewSet,
+)
+from care.emr.api.viewsets.referral import (
+    AssignedReferralViewSet,
+    ReferralAvailabilityConfigViewSet,
+    ReferralAvailabilityViewSet,
+    ReferralNoteMessageViewSet,
+    ReferralQuestionnaireResponseViewSet,
+    ReferralResourceViewSet,
+    ReferralViewSet,
+)
+from care.emr.api.viewsets.report.report_upload import ReportUploadViewSet
+from care.emr.api.viewsets.report.template import TemplateViewSet
 from care.emr.api.viewsets.resource_category import ResourceCategoryViewSet
 from care.emr.api.viewsets.resource_request import (
     ResourceRequestCommentViewSet,
@@ -101,12 +137,17 @@ from care.emr.api.viewsets.tag_config import TagConfigViewSet
 from care.emr.api.viewsets.totp import TOTPViewSet
 from care.emr.api.viewsets.user import UserViewSet
 from care.emr.api.viewsets.valueset import ValueSetViewSet
+from care.emr.api.viewsets.workspace import WorkspaceViewSet
 from care.security.api.viewsets.permissions import PermissionViewSet
 from care.security.api.viewsets.roles import RoleViewSet
+from care.users.api.otp_viewset.reset_password import OTPResetPasswordView
+from care.users.api.viewsets.plug_config import PlugConfigViewset
 
 router = DefaultRouter() if settings.DEBUG else SimpleRouter()
 
 router.register("users", UserViewSet, basename="users")
+
+router.register("plug_config", PlugConfigViewset, basename="plug_configs")
 
 user_nested_router = NestedSimpleRouter(router, r"users", lookup="users")
 
@@ -114,11 +155,25 @@ router.register("files", FileUploadViewSet, basename="files")
 router.register("meta_artifacts", MetaArtifactViewSet, basename="meta_artifacts")
 
 router.register("otp", OTPLoginView, basename="otp-login")
+router.register(
+    "otp/password_reset", OTPResetPasswordView, basename="otp-password-reset"
+)
 
 router.register("otp/patient", PatientOTPView, basename="otp-patient")
 
 router.register("otp/slots", OTPSlotViewSet, basename="otp-slots")
 
+router.register(
+    "otp/diagnostic_report",
+    OTPDiagnosticReportViewSet,
+    basename="otp-diagnostic-report",
+)
+
+router.register(
+    "otp/medication_prescription",
+    OTPMedicationRequestPrescriptionViewSet,
+    basename="otp-medication-prescription",
+)
 
 router.register("batch_requests", BatchRequestView, basename="batch-requests")
 
@@ -127,22 +182,30 @@ router.register("valueset", ValueSetViewSet, basename="value-set")
 
 router.register("questionnaire", QuestionnaireViewSet, basename="questionnaire")
 
+router.register("workspace", WorkspaceViewSet, basename="workspace")
+
+router.register(
+    "immunization/policy", ImmunizationPolicyViewSet, basename="immunization-policy"
+)
+
+
 questionnaire_nested_router = NestedSimpleRouter(
     router, r"questionnaire", lookup="questionnaire"
 )
 
-questionnaire_nested_router.register(
-    "form_submission", FormSubmissionViewSet, basename="form_submission"
-)
-router.register(
-    "questionnaire_tag", QuestionnaireTagsViewSet, basename="questionnaire_tags"
-)
+router.register("form_submission", FormSubmissionViewSet, basename="form_submission")
+
 router.register("supply_delivery", SupplyDeliveryViewSet, basename="supply_delivery")
 
 router.register("supply_request", SupplyRequestViewSet, basename="supply_request")
 
 router.register("tag_config", TagConfigViewSet, basename="tag_config")
 
+router.register(
+    "questionnaire_response_template",
+    QuestionnaireResponseTemplateViewSet,
+    basename="questionnaire_response_template",
+)
 
 router.register(
     "observation_definition",
@@ -181,6 +244,33 @@ router.register("permission", PermissionViewSet, basename="permission")
 
 
 router.register("encounter", EncounterViewSet, basename="encounter")
+
+router.register(
+    "referral_availability",
+    ReferralAvailabilityViewSet,
+    basename="referral-availability",
+)
+router.register(
+    "referral_availability_config",
+    ReferralAvailabilityConfigViewSet,
+    basename="referral-availability-config",
+)
+router.register("referral", ReferralViewSet, basename="referral")
+router.register(
+    "referral_assigned", AssignedReferralViewSet, basename="referral-assigned"
+)
+referral_nested_router = NestedSimpleRouter(router, r"referral", lookup="referral")
+referral_nested_router.register(
+    r"resources", ReferralResourceViewSet, basename="referral-resource"
+)
+referral_nested_router.register(
+    r"notes", ReferralNoteMessageViewSet, basename="referral-note"
+)
+referral_nested_router.register(
+    r"questionnaire_responses",
+    ReferralQuestionnaireResponseViewSet,
+    basename="referral-questionnaire-response",
+)
 
 router.register("mfa/totp", TOTPViewSet, basename="mfa-totp")
 
@@ -425,6 +515,7 @@ patient_nested_router.register(
 
 patient_nested_router.register(r"symptom", SymptomViewSet, basename="symptom")
 patient_nested_router.register(r"diagnosis", DiagnosisViewSet, basename="diagnosis")
+patient_nested_router.register(r"procedure", ProcedureViewSet, basename="procedure")
 
 patient_nested_router.register(
     r"diagnostic_report",
@@ -433,6 +524,19 @@ patient_nested_router.register(
 )
 
 patient_nested_router.register(r"consent", ConsentViewSet, basename="consent")
+
+patient_nested_router.register(
+    r"detected_issue", DetectedIssueViewSet, basename="detected-issue"
+)
+detected_issue_nested_router = NestedSimpleRouter(
+    patient_nested_router, r"detected_issue", lookup="detected_issue"
+)
+detected_issue_nested_router.register(
+    r"resources", DetectedIssueResourceViewSet, basename="detected-issue-resource"
+)
+detected_issue_nested_router.register(
+    r"mitigations", DetectedIssueMitigationViewSet, basename="detected-issue-mitigation"
+)
 
 patient_nested_router.register(
     "observation", ObservationViewSet, basename="observation"
@@ -466,6 +570,19 @@ patient_nested_router.register(
     basename="medication-administration",
 )
 
+patient_nested_router.register(
+    r"immunization/recommendation",
+    ImmunizationRecommendationViewSet,
+    basename="immunization-recommendation",
+)
+
+
+patient_nested_router.register(
+    r"immunization/record",
+    ImmunizationRecordViewSet,
+    basename="immunization-record",
+)
+
 
 patient_nested_router.register(
     r"thread",
@@ -483,6 +600,24 @@ thread_nested_router.register(
     basename="note",
 )
 
+router.register(
+    "resource_responses",
+    ResourceQuestionnaireResponseViewSet,
+    basename="resource-responses",
+)
+router.register(
+    "resource_observation", ResourceObservationViewSet, basename="resource-observation"
+)
+
+router.register(
+    "action_configuration", ActionConfigurationViewSet, basename="action-configuration"
+)
+
+
+router.register("template", TemplateViewSet, basename="template")
+router.register("template_reports", ReportUploadViewSet, basename="template-reports")
+
+router.register("extensions", ExtensionsViewSet, basename="extensions")
 app_name = "api"
 urlpatterns = [
     path("", include(router.urls)),
@@ -491,7 +626,9 @@ urlpatterns = [
     path("", include(schedule_nested_router.urls)),
     path("", include(queue_nested_router.urls)),
     path("", include(patient_nested_router.urls)),
+    path("", include(detected_issue_nested_router.urls)),
     path("", include(thread_nested_router.urls)),
+    path("", include(referral_nested_router.urls)),
     path("", include(resource_nested_router.urls)),
     path("", include(organization_nested_router.urls)),
     path("", include(facility_organization_nested_router.urls)),

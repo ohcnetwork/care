@@ -6,7 +6,8 @@ Tag configs include what tags are available for a resource and their configurati
 from enum import Enum
 
 from django.db.models.signals import post_save
-from pydantic import UUID4, model_validator
+from pydantic import UUID4, BaseModel, field_validator, model_validator
+from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.exceptions import ValidationError
 
 from care.emr.models.organization import FacilityOrganization, Organization
@@ -35,16 +36,82 @@ class TagResource(str, Enum):
     activity_definition = "activity_definition"
     service_request = "service_request"
     charge_item = "charge_item"
+    charge_item_definition = "charge_item_definition"
     patient = "patient"
     token_booking = "token_booking"
     medication_request_prescription = "medication_request_prescription"
     supply_request_order = "supply_request_order"
     supply_delivery_order = "supply_delivery_order"
+    account = "account"
+    location = "location"
+    product_knowledge = "product_knowledge"
+
+
+def tag_resource_to_model(resource_type: TagResource):
+    from care.emr.models.account import Account
+    from care.emr.models.activity_definition import ActivityDefinition
+    from care.emr.models.charge_item import ChargeItem
+    from care.emr.models.charge_item_definition import ChargeItemDefinition
+    from care.emr.models.encounter import Encounter
+    from care.emr.models.location import FacilityLocation
+    from care.emr.models.medication_request import MedicationRequestPrescription
+    from care.emr.models.patient import Patient
+    from care.emr.models.product_knowledge import ProductKnowledge
+    from care.emr.models.scheduling.booking import TokenBooking
+    from care.emr.models.service_request import ServiceRequest
+    from care.emr.models.supply_delivery import DeliveryOrder
+    from care.emr.models.supply_request import RequestOrder
+
+    resource_models = {
+        TagResource.encounter: Encounter,
+        TagResource.activity_definition: ActivityDefinition,
+        TagResource.service_request: ServiceRequest,
+        TagResource.charge_item: ChargeItem,
+        TagResource.charge_item_definition: ChargeItemDefinition,
+        TagResource.patient: Patient,
+        TagResource.token_booking: TokenBooking,
+        TagResource.medication_request_prescription: MedicationRequestPrescription,
+        TagResource.supply_request_order: RequestOrder,
+        TagResource.supply_delivery_order: DeliveryOrder,
+        TagResource.account: Account,
+        TagResource.location: FacilityLocation,
+        TagResource.product_knowledge: ProductKnowledge,
+    }
+    return resource_models.get(resource_type)
 
 
 class TagStatus(str, Enum):
     active = "active"
     archived = "archived"
+
+
+class TagConfigMetadata(BaseModel):
+    color: str | None = None
+    icon: str | None = None
+
+
+class ExpiryOffset(BaseModel):
+    days: int | MISSING = MISSING
+    hours: int | MISSING = MISSING
+    minutes: int | MISSING = MISSING
+    seconds: int | MISSING = MISSING
+
+
+class TagSetRequest(BaseModel):
+    tag: UUID4
+    expiry_offset: ExpiryOffset | None = None
+
+
+class TagConfigExpiryMetadata(BaseModel):
+    modification_allowed: bool | MISSING = MISSING
+    expiry_offset: ExpiryOffset | MISSING = MISSING
+    autoset_expiry: bool | MISSING = MISSING
+
+    @model_validator(mode="after")
+    def validate_autoset_expiry(self):
+        if self.autoset_expiry is True and self.expiry_offset is MISSING:
+            raise ValueError("Expiry offset is required when autoset expiry is set")
+        return self
 
 
 class TagConfigBaseSpec(EMRResource):
@@ -53,9 +120,18 @@ class TagConfigBaseSpec(EMRResource):
     id: UUID4 | None = None
     display: str
     category: TagCategoryChoices
-    description: str = ""
+    description: str | None
     priority: int = 100
     status: TagStatus
+    metadata: TagConfigMetadata | None = None
+    expiry_metadata: TagConfigExpiryMetadata | MISSING = MISSING
+
+    @field_validator("display")
+    @classmethod
+    def validate_display(cls, value):
+        if not value.strip():
+            raise ValueError("Display cannot be empty")
+        return value.strip()
 
 
 class TagConfigUpdateSpec(TagConfigBaseSpec):
@@ -67,12 +143,16 @@ class TagConfigUpdateSpec(TagConfigBaseSpec):
             obj.organization = get_object_or_404(
                 Organization.objects.only("id"), external_id=self.organization
             )
+        else:
+            obj.organization = None
         if self.facility_organization:
             obj.facility_organization = get_object_or_404(
                 FacilityOrganization.objects.only("id"),
                 external_id=self.facility_organization,
                 facility=obj.facility,
             )
+        else:
+            obj.facility_organization = None
 
 
 class TagConfigWriteSpec(TagConfigBaseSpec):
@@ -151,13 +231,20 @@ class TagConfigReadSpec(TagConfigBaseSpec):
     has_children: bool
     parent: dict | None
     resource: str
+    facility: dict | None = None
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
+        from care.emr.resources.facility.spec import FacilityBareMinimumSpec
+
         mapping["id"] = obj.external_id
         parent = obj.get_parent_json()
         if parent:
             mapping["parent"] = parent
+        if obj.facility:
+            mapping["facility"] = FacilityBareMinimumSpec.serialize(
+                obj.facility
+            ).to_json()
 
 
 class TagConfigRetrieveSpec(TagConfigReadSpec):

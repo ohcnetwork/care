@@ -5,7 +5,7 @@ from pydantic import UUID4, Field, field_validator
 from care.emr.models import Encounter
 from care.emr.models.notes import NoteThread
 from care.emr.resources.base import EMRResource
-from care.emr.resources.user.spec import UserSpec
+from care.emr.resources.notes.constants import NoteThreadType
 
 
 class NoteThreadSpec(EMRResource):
@@ -36,16 +36,13 @@ class NoteThreadUpdateSpec(NoteThreadSpec):
 
 
 class NoteThreadReadSpec(NoteThreadSpec):
-    created_by: UserSpec = {}
-    updated_by: UserSpec = {}
+    thread_type: NoteThreadType
+    created_by: dict | None = None
+    updated_by: dict | None = None
     created_date: datetime.datetime
     modified_date: datetime.datetime
 
     @classmethod
     def perform_extra_serialization(cls, mapping, obj):
         mapping["id"] = obj.external_id
-
-        if obj.created_by:
-            mapping["created_by"] = UserSpec.serialize(obj.created_by).to_json()
-        if obj.updated_by:
-            mapping["updated_by"] = UserSpec.serialize(obj.updated_by).to_json()
+        cls.serialize_audit_users(mapping, obj)

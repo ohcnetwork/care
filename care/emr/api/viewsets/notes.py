@@ -11,6 +11,7 @@ from care.emr.api.viewsets.base import (
 from care.emr.models import Encounter
 from care.emr.models.notes import NoteMessage, NoteThread
 from care.emr.models.patient import Patient
+from care.emr.resources.notes.constants import NoteThreadType
 from care.emr.resources.notes.notes_spec import (
     NoteMessageCreateSpec,
     NoteMessageReadSpec,
@@ -55,7 +56,7 @@ class NoteThreadViewSet(
         if instance.encounter:
             encounter = get_object_or_404(Encounter, external_id=instance.encounter)
             allowed = AuthorizationController.call(
-                "can_update_encounter_obj", self.request.user, encounter
+                "can_update_encounter_clinical_data", self.request.user, encounter
             )
         else:
             allowed = AuthorizationController.call(
@@ -68,7 +69,9 @@ class NoteThreadViewSet(
         patient = model_instance.patient
         if model_instance.encounter:
             allowed = AuthorizationController.call(
-                "can_update_encounter_obj", self.request.user, model_instance.encounter
+                "can_update_encounter_clinical_data",
+                self.request.user,
+                model_instance.encounter,
             )
         else:
             allowed = AuthorizationController.call(
@@ -78,6 +81,7 @@ class NoteThreadViewSet(
             raise PermissionDenied("You do not have permission for this action")
 
     def perform_create(self, instance):
+        instance.thread_type = NoteThreadType.patient.value
         instance.patient = self.get_patient()
         if instance.encounter and instance.encounter.patient != instance.patient:
             raise ValidationError("Patient Mismatch")
@@ -95,13 +99,17 @@ class NoteThreadViewSet(
             if encounter := self.request.GET.get("encounter"):
                 encounter_obj = get_object_or_404(Encounter, external_id=encounter)
                 if not AuthorizationController.call(
-                    "can_view_encounter_obj", self.request.user, encounter_obj
+                    "can_view_encounter_clinical_data", self.request.user, encounter_obj
                 ):
                     raise PermissionDenied("Permission denied to user")
             else:
                 raise PermissionDenied("Permission denied to user")
 
-        queryset = super().get_queryset().filter(patient=patient)
+        queryset = (
+            super()
+            .get_queryset()
+            .filter(patient=patient, thread_type=NoteThreadType.patient.value)
+        )
         return queryset.order_by("-created_date")
 
 
@@ -118,10 +126,19 @@ class NoteMessageViewSet(
             Patient, external_id=self.kwargs["patient_external_id"]
         )
 
-    def perform_create(self, instance):
-        instance.thread = get_object_or_404(
-            NoteThread, external_id=self.kwargs["thread_external_id"]
+    def get_thread_obj(self):
+        patient = self.get_patient_obj()
+        thread = get_object_or_404(
+            NoteThread,
+            external_id=self.kwargs["thread_external_id"],
+            thread_type=NoteThreadType.patient.value,
         )
+        if thread.patient_id != patient.id:
+            raise ValidationError("Thread does not belong to the patient")
+        return thread
+
+    def perform_create(self, instance):
+        instance.thread = self.get_thread_obj()
         if encounter_id := self.request.data.get("encounter"):
             encounter = get_object_or_404(Encounter, external_id=encounter_id)
             if encounter.patient != instance.thread.patient:
@@ -130,18 +147,12 @@ class NoteMessageViewSet(
         instance.patient = instance.thread.patient
         super().perform_create(instance)
 
-    def authorize_update(self, request_obj, model_instance):
-        if self.request.user != model_instance.created_by:
-            raise PermissionDenied("Cannot Update Message Created by Other User")
-        self.authorize_create({})
-
-    def authorize_create(self, instance):
-        thread = get_object_or_404(
-            NoteThread, external_id=self.kwargs["thread_external_id"]
-        )
+    def authorize_thread_write(self, thread):
         if thread.encounter:
             allowed = AuthorizationController.call(
-                "can_update_encounter_obj", self.request.user, thread.encounter
+                "can_update_encounter_clinical_data",
+                self.request.user,
+                thread.encounter,
             )
         else:
             allowed = AuthorizationController.call(
@@ -150,6 +161,23 @@ class NoteMessageViewSet(
         if not allowed:
             raise PermissionDenied("You do not have permission for this action")
 
+    def authorize_update(self, request_obj, model_instance):
+        if self.request.user.id != model_instance.created_by_id:
+            raise PermissionDenied("Cannot Update Message Created by Other User")
+        thread = self.get_thread_obj()
+        self.authorize_thread_write(thread)
+        if model_instance.thread_id != thread.id:
+            raise ValidationError("Message does not belong to the thread")
+
+    def authorize_create(self, instance):
+        thread = self.get_thread_obj()
+        self.authorize_thread_write(thread)
+
+    def authorize_retrieve(self, model_instance):
+        thread = self.get_thread_obj()
+        if model_instance.thread != thread:
+            raise ValidationError("Message does not belong to the thread")
+
     def get_queryset(self):
         if not AuthorizationController.call(
             "can_view_clinical_data", self.request.user, self.get_patient_obj()
@@ -157,15 +185,18 @@ class NoteMessageViewSet(
             if encounter := self.request.GET.get("encounter"):
                 encounter_obj = get_object_or_404(Encounter, external_id=encounter)
                 if not AuthorizationController.call(
-                    "can_view_encounter_obj", self.request.user, encounter_obj
+                    "can_view_encounter_clinical_data", self.request.user, encounter_obj
                 ):
                     raise PermissionDenied("Permission denied to user")
             else:
                 raise PermissionDenied("Permission denied to user")
-
-        return (
+        queryset = (
             super()
             .get_queryset()
-            .filter(thread__external_id=self.kwargs["thread_external_id"])
-            .order_by("-created_date")
+            .select_related("thread")
+            .filter(thread__thread_type=NoteThreadType.patient.value)
         )
+        if self.action == "list":
+            thread = self.get_thread_obj()
+            return queryset.filter(thread=thread).order_by("-created_date")
+        return queryset.order_by("-modified_date")

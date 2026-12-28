@@ -54,11 +54,13 @@ put the required environment variables in a `.env` file and run:
 make up
 ```
 
-to load fixtures for testing run:
+Load the development fixtures, including the linked clinical, scheduling and billing cases.
 
 ```bash
 make load-fixtures
 ```
+
+See the [fixture guide](care/fixtures/fixtures.md) for sign-in details, a patient walkthrough and options for replaying the dataset.
 
 Stops and removes the containers without affecting the volumes:
 
@@ -77,7 +79,7 @@ make teardown
 Prebuilt docker images for server deployments are available
 on [ghcr](https://github.com/ohcnetwork/care/pkgs/container/care)
 
-For backup and restore use [this](/docs/databases/backup.rst) documentation.
+For backup and restore use [this](/docs/setup/database-backup.rst) documentation.
 
 ## Contributing
 

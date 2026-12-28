@@ -1,6 +1,8 @@
+from datetime import timedelta
 from typing import Literal
 
 from django.db import transaction
+from django.utils import timezone
 from django_filters import DateFromToRangeFilter, FilterSet, UUIDFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
@@ -10,6 +12,8 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
+from care.action_evaluator.context_engine.contexts.core import AppointmentContext
+from care.emr.api.viewsets.action_base import EMRActionBaseViewSet
 from care.emr.api.viewsets.base import (
     EMRBaseViewSet,
     EMRListMixin,
@@ -23,10 +27,10 @@ from care.emr.models import TokenSlot
 from care.emr.models.organization import (
     FacilityOrganization,
     FacilityOrganizationUser,
-    OrganizationUser,
 )
 from care.emr.models.scheduling import SchedulableResource, TokenBooking
 from care.emr.models.scheduling.token import Token, TokenCategory, TokenQueue
+from care.emr.resources.action.spec import ActionContextOptions
 from care.emr.resources.charge_item.handle_charge_item_cancel import (
     handle_charge_item_cancel,
 )
@@ -40,7 +44,7 @@ from care.emr.resources.scheduling.slot.spec import (
     TokenBookingWriteSpec,
 )
 from care.emr.resources.scheduling.token.spec import TokenReadSpec, TokenStatusOptions
-from care.emr.resources.tag.config_spec import TagResource
+from care.emr.resources.tag.config_spec import TagResource, TagSetRequest
 from care.emr.resources.user.spec import UserSpec
 from care.emr.tagging.base import SingleFacilityTagManager
 from care.emr.tagging.filters import SingleFacilityTagFilter
@@ -72,7 +76,7 @@ class RescheduleBookingSpec(BaseModel):
     new_booking_note: str
     previous_booking_note: str | None = None
 
-    tags: list[UUID4] = []
+    tags: list[TagSetRequest] = []
 
 
 class TokenBookingFilters(FilterSet):
@@ -90,7 +94,12 @@ class TokenBookingViewSet(
     EMRListMixin,
     EMRBaseViewSet,
     EMRTagMixin,
+    EMRActionBaseViewSet,
 ):
+    ACTION_CONTEXT = ActionContextOptions.APPOINTMENT.value
+    ACTION_CONTEXT_CLASS = AppointmentContext
+    PERFORM_INDEPENDENT_ACTIONS = True
+
     database_model = TokenBooking
     pydantic_model = TokenBookingWriteSpec
     pydantic_read_model = TokenBookingReadSpec
@@ -291,10 +300,15 @@ class TokenBookingViewSet(
         request_data = TokenGenerationSpec(**request.data)
         if booking.token:
             raise ValidationError("Token already generated")
+        # slot may start at 1:00 IST (19:30 UTC of previous date), hence
+        # making it tz naive and adding 1 second to ensure correct date extraction
+        token_date = timezone.make_naive(
+            booking.token_slot.start_datetime + timedelta(seconds=1)
+        ).date()
         filters = {
             "facility": booking.token_slot.resource.facility,
             "resource": booking.token_slot.resource,
-            "date": booking.token_slot.start_datetime.date(),
+            "date": token_date,
         }
         if request_data.queue:
             queue = TokenQueue.objects.filter(
@@ -320,7 +334,7 @@ class TokenBookingViewSet(
             raise ValidationError("Category not found")
         note = request_data.note
         with Lock(f"booking:token:{queue.id}"), transaction.atomic():
-            number = Token.objects.filter(queue=queue, category=category).count() + 1
+            number = Token.get_next_number(queue, category)
             token = Token.objects.create(
                 facility=booking.token_slot.resource.facility,
                 queue=queue,
@@ -332,7 +346,7 @@ class TokenBookingViewSet(
                 patient=booking.patient,
             )
             booking.token = token
-            booking.save(update_fields=["token"])
+            booking.save(update_fields=["token", "modified_date"])
         return Response(TokenReadSpec.serialize(token).to_json())
 
 
@@ -346,43 +360,60 @@ def authorize_booking_list(  # noqa PLR0912
             )
             if organizations.count() != len(organization_ids):
                 raise PermissionDenied("Invalid organization ids")
+
             for organization in organizations:
                 if not AuthorizationController.call(
                     "can_list_booking_organization",
                     organization,
                     user,
-                    facility,
                 ):
                     raise PermissionDenied(
                         "You do not have permission to list bookings"
                     )
-                users = OrganizationUser.objects.filter(
-                    organization=organization
-                ).values("user_id")
-                # TODO : Change to overlap to include children as well
-                base_query = base_query.filter(
-                    token_slot__resource__in=SchedulableResource.objects.filter(
-                        user__in=users, facility=facility
-                    )
-                )
+
+            # Get users belonging to all selected organizations.
+            users = FacilityOrganizationUser.objects.filter(
+                organization__in=organizations
+            ).values("user_id")
+
+            # TODO : Change to overlap to include children as well
+            organization_resources = SchedulableResource.objects.filter(
+                user__in=users,
+                facility=facility,
+            )
+
+            # Include bookings from any selected organization.
+            base_query = base_query.filter(
+                token_slot__resource__in=organization_resources
+            )
+
         if not resource_ids and not organization_ids and not user.is_superuser:
             raise PermissionDenied("You do not have permission to list bookings")
+
     elif resource_type in [
         SchedulableResourceTypeOptions.healthcare_service.value,
         SchedulableResourceTypeOptions.location.value,
     ]:
         if not resource_ids:
             raise PermissionDenied("You do not have permission to list bookings")
+
     else:
         raise ValidationError("Invalid resource type")
+
     if resource_ids:
         resource_pk_ids = []
+
         for resource_id in resource_ids:
             resource = get_schedulable_resource(resource_type, resource_id, facility)
+
             if not resource:
                 raise ValidationError("No schedules found for this resource")
+
             if not AuthorizationController.call("can_list_booking", resource, user):
                 raise PermissionDenied("You do not have permission to list bookings")
+
             resource_pk_ids.append(resource.id)
+
         base_query = base_query.filter(token_slot__resource_id__in=resource_pk_ids)
+
     return base_query
