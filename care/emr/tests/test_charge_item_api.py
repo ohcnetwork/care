@@ -667,6 +667,19 @@ class TestChargeItemViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("not associated with the facility", str(response.data))
 
+    def test_create_charge_item_with_wrong_patient_account(self):
+        """Creating with an account of another patient in the same facility is rejected."""
+        self.authenticate_with(*CREATE_PERMISSIONS)
+        other_patient = self.create_patient()
+        other_account = self.create_account(
+            patient=other_patient, facility=self.facility, name="Other Patient Account"
+        )
+
+        data = self.get_valid_charge_item_data(account=other_account.external_id)
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("not associated with the patient", str(response.data))
+
     def test_create_charge_item_with_performer_actor(self):
         """Creating with a facility user as performer stores the performer."""
         self.authenticate_with(*CREATE_PERMISSIONS)
