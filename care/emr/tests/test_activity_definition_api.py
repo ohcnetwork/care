@@ -373,6 +373,44 @@ class ActivityDefinitionAPITestBase(CareAPITestBase):
             status_code=400,
         )
 
+    def test_create_activity_definition_with_unknown_healthcare_service(self):
+        """Test creating an activity definition with an unknown healthcare service"""
+        self.client.force_authenticate(user=self.superuser)
+        data = self.generate_activity_definition_data(
+            slug_value="test-activity-definition",
+            specimen_requirements=[],
+            observation_result_requirements=[],
+            healthcare_service=uuid.uuid4(),
+            charge_item_definitions=[],
+            locations=[],
+        )
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertContains(
+            response,
+            "No HealthcareService matches the given query.",
+            status_code=404,
+        )
+
+    def test_upsert_activity_definition_with_unknown_healthcare_service(self):
+        """Test upserting an activity definition with an unknown healthcare service"""
+        self.client.force_authenticate(user=self.superuser)
+        data = self.generate_activity_definition_data(
+            slug_value="test-activity-definition",
+            specimen_requirements=[],
+            observation_result_requirements=[],
+            healthcare_service=uuid.uuid4(),
+            charge_item_definitions=[],
+            locations=[],
+        )
+        response = self.client.post(
+            f"{self.base_url}upsert/", {"datapoints": [data]}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data[0]["errors"][0]["msg"],
+            "No HealthcareService matches the given query.",
+        )
+
     def test_create_activity_definition_with_duplicate_slug(self):
         """Test creating an activity definition with a duplicate slug in the same facility"""
         self.client.force_authenticate(user=self.superuser)
@@ -888,6 +926,67 @@ class ActivityDefinitionAPITestBase(CareAPITestBase):
             response,
             "Healthcare Service must be from the same facility",
             status_code=400,
+        )
+
+    def test_update_activity_definition_with_unknown_healthcare_service(self):
+        """Test updating an activity definition with an unknown healthcare service"""
+        self.client.force_authenticate(user=self.superuser)
+        activity_definition = self.create_activity_definition(
+            facility=self.facility,
+            category=self.resource_category,
+            slug="Test-Activity-Definition",
+        )
+        data = self.generate_activity_definition_data(
+            slug_value="updated-definition",
+            specimen_requirements=[],
+            observation_result_requirements=[],
+            healthcare_service=uuid.uuid4(),
+            charge_item_definitions=[],
+            locations=[],
+        )
+        response = self.client.put(
+            self.get_details_url(
+                facility=self.facility.external_id,
+                slug=activity_definition.slug,
+            ),
+            data,
+            format="json",
+        )
+        self.assertContains(
+            response,
+            "No HealthcareService matches the given query.",
+            status_code=404,
+        )
+
+    def test_update_activity_definition_with_deleted_healthcare_service(self):
+        """Test updating an activity definition after its healthcare service was deleted"""
+        self.client.force_authenticate(user=self.superuser)
+        activity_definition = self.create_activity_definition(
+            facility=self.facility,
+            category=self.resource_category,
+            slug="Test-Activity-Definition",
+        )
+        activity_definition.healthcare_service.delete()
+        data = self.generate_activity_definition_data(
+            slug_value="updated-definition",
+            specimen_requirements=[],
+            observation_result_requirements=[],
+            healthcare_service=activity_definition.healthcare_service.external_id,
+            charge_item_definitions=[],
+            locations=[],
+        )
+        response = self.client.put(
+            self.get_details_url(
+                facility=self.facility.external_id,
+                slug=activity_definition.slug,
+            ),
+            data,
+            format="json",
+        )
+        self.assertContains(
+            response,
+            "No HealthcareService matches the given query.",
+            status_code=404,
         )
 
     def test_update_activity_definition_with_healthcare_service_in_same_facility(self):

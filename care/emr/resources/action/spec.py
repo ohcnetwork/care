@@ -12,6 +12,7 @@ from care.emr.resources.facility.spec import FacilityReadSpec
 class ActionContextOptions(str, Enum):
     APPOINTMENT = "APPOINTMENT"
     PATIENT = "PATIENT"
+    ENCOUNTER = "ENCOUNTER"
 
 
 class BaseActionConfigurationSpec(EMRResource):

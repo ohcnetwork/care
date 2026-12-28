@@ -78,7 +78,7 @@ class QuestionnaireResponseTemplateCreateSpec(QuestionnaireResponseTemplateBaseS
     def perform_extra_deserialization(self, is_update, obj):
         if self.questionnaire:
             obj.questionnaire = get_object_or_404(
-                Questionnaire, slug=self.questionnaire
+                Questionnaire, slug=self.questionnaire, latest_revision__isnull=True
             )
         if self.facility:
             obj.facility = get_object_or_404(Facility, external_id=self.facility)

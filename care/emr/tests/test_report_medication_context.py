@@ -1,4 +1,4 @@
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from care.emr.reports.context_builder.data_points.medication import (
     DosageInstructionContextBuilder,
@@ -55,3 +55,63 @@ class ReportDosageInstructionContextTests(SimpleTestCase):
         self.assertEqual(
             self.render(self.dosage_instruction("0.5", "5")), "0.5 tablet|5 d"
         )
+
+
+class ReportDosageInstructionDurationBoundsTests(SimpleTestCase):
+    @staticmethod
+    def duration(bounds):
+        instruction = DosageInstruction.model_validate(
+            {
+                "as_needed_boolean": False,
+                "timing": {
+                    "repeat": {"frequency": 1, "period": 1, "period_unit": "d"} | bounds
+                },
+            }
+        ).model_dump(mode="json")
+        return DosageInstructionContextBuilder(context=instruction).duration
+
+    def test_range_with_one_unit(self):
+        bounds = {
+            "bounds_range": {
+                "low": {"value": 5, "unit": "d"},
+                "high": {"value": 7, "unit": "d"},
+            }
+        }
+        self.assertEqual(self.duration(bounds), "5-7 d")
+
+    def test_range_with_two_units(self):
+        bounds = {
+            "bounds_range": {
+                "low": {"value": 5, "unit": "d"},
+                "high": {"value": 2, "unit": "wk"},
+            }
+        }
+        self.assertEqual(self.duration(bounds), "5 d - 2 wk")
+
+    @override_settings(TIME_ZONE="Asia/Kolkata")
+    def test_period_dates_render_in_local_time(self):
+        # 20:00 UTC is the next day in IST.
+        period = {"start": "2026-01-01T20:00:00Z", "end": "2026-01-07T20:00:00Z"}
+        self.assertEqual(
+            self.duration({"bounds_period": period}), "02/01/2026 to 08/01/2026"
+        )
+
+    def test_open_ended_periods(self):
+        self.assertEqual(
+            self.duration({"bounds_period": {"start": "2026-01-01T05:00:00Z"}}),
+            "From 01/01/2026",
+        )
+        self.assertEqual(
+            self.duration({"bounds_period": {"end": "2026-01-07T05:00:00Z"}}),
+            "Until 07/01/2026",
+        )
+
+    def test_bounds_duration_wins_over_other_bounds(self):
+        bounds = {
+            "bounds_duration": {"value": 3, "unit": "d"},
+            "bounds_range": {
+                "low": {"value": 5, "unit": "d"},
+                "high": {"value": 7, "unit": "d"},
+            },
+        }
+        self.assertEqual(self.duration(bounds), "3 d")
