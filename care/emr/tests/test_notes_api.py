@@ -219,6 +219,63 @@ class NoteThreadApiTestCase(CareAPITestBase):
         self.assertEqual(response.status_code, 403, response.data)
         self.assertContains(response, "Permission denied to user", status_code=403)
 
+    def test_retrieve_thread_with_encounter_permission_only(self):
+        role = self.create_role_with_permissions(
+            permissions=[EncounterPermissions.can_read_encounter_clinical_data.name]
+        )
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, role
+        )
+        thread = self._create_thread(encounter=self.encounter)
+        url = (
+            f"{self._get_thread_detail_url(thread.external_id)}"
+            f"?encounter={self.encounter.external_id}"
+        )
+        response = self.client.get(url, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertContains(response, thread.title, status_code=200)
+
+    def test_retrieve_thread_with_cross_patient_encounter_denied(self):
+        other_org = self.create_facility_organization(facility=self.facility)
+        other_encounter = self.create_encounter(
+            patient=self.create_patient(),
+            facility=self.facility,
+            organization=other_org,
+        )
+        role = self.create_role_with_permissions(
+            permissions=[EncounterPermissions.can_read_encounter_clinical_data.name]
+        )
+        self.attach_role_facility_organization_user(other_org, self.user, role)
+        thread = self._create_thread(encounter=self.encounter)
+        url = (
+            f"{self._get_thread_detail_url(thread.external_id)}"
+            f"?encounter={other_encounter.external_id}"
+        )
+        response = self.client.get(url, format="json")
+        self.assertEqual(response.status_code, 403, response.data)
+
+    def test_retrieve_other_encounter_or_patient_thread_denied(self):
+        other_org = self.create_facility_organization(facility=self.facility)
+        other_encounter = self.create_encounter(
+            patient=self.patient,
+            facility=self.facility,
+            organization=other_org,
+        )
+        role = self.create_role_with_permissions(
+            permissions=[EncounterPermissions.can_read_encounter_clinical_data.name]
+        )
+        self.attach_role_facility_organization_user(other_org, self.user, role)
+        other_encounter_thread = self._create_thread(encounter=self.encounter)
+        patient_level_thread = self._create_thread(encounter=None)
+        for thread in (other_encounter_thread, patient_level_thread):
+            with self.subTest(thread=thread.external_id):
+                url = (
+                    f"{self._get_thread_detail_url(thread.external_id)}"
+                    f"?encounter={other_encounter.external_id}"
+                )
+                response = self.client.get(url, format="json")
+                self.assertEqual(response.status_code, 404, response.data)
+
 
 class NoteMessageApiTestCase(CareAPITestBase):
     def setUp(self):
@@ -556,3 +613,76 @@ class NoteMessageApiTestCase(CareAPITestBase):
         data = {"message": "Late Note"}
         response = self.client.post(url, data, format="json")
         self.assertEqual(response.status_code, 403, response.data)
+
+    def test_list_and_retrieve_note_with_encounter_permission_only(self):
+        role = self.create_role_with_permissions(
+            permissions=[EncounterPermissions.can_read_encounter_clinical_data.name]
+        )
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, role
+        )
+        thread = self._create_thread(encounter=self.encounter)
+        note = self._create_note(thread)
+        for url in (
+            f"{self._get_note_list_url(thread.external_id)}"
+            f"?encounter={self.encounter.external_id}",
+            f"{self._get_note_detail_url(thread.external_id, note.external_id)}"
+            f"?encounter={self.encounter.external_id}",
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url, format="json")
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertContains(response, note.message, status_code=200)
+
+    def test_list_and_retrieve_note_with_cross_patient_encounter_denied(self):
+        other_org = self.create_facility_organization(facility=self.facility)
+        other_encounter = self.create_encounter(
+            patient=self.create_patient(),
+            facility=self.facility,
+            organization=other_org,
+        )
+        role = self.create_role_with_permissions(
+            permissions=[EncounterPermissions.can_read_encounter_clinical_data.name]
+        )
+        self.attach_role_facility_organization_user(other_org, self.user, role)
+        thread = self._create_thread(encounter=self.encounter)
+        note = self._create_note(thread)
+        for url in (
+            f"{self._get_note_list_url(thread.external_id)}"
+            f"?encounter={other_encounter.external_id}",
+            f"{self._get_note_detail_url(thread.external_id, note.external_id)}"
+            f"?encounter={other_encounter.external_id}",
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url, format="json")
+                self.assertEqual(response.status_code, 403, response.data)
+
+    def test_list_and_retrieve_other_encounter_or_patient_note_denied(self):
+        other_org = self.create_facility_organization(facility=self.facility)
+        other_encounter = self.create_encounter(
+            patient=self.patient,
+            facility=self.facility,
+            organization=other_org,
+        )
+        role = self.create_role_with_permissions(
+            permissions=[EncounterPermissions.can_read_encounter_clinical_data.name]
+        )
+        self.attach_role_facility_organization_user(other_org, self.user, role)
+        other_encounter_thread = self._create_thread(encounter=self.encounter)
+        patient_level_thread = self._create_thread(encounter=None)
+        for thread in (other_encounter_thread, patient_level_thread):
+            note = self._create_note(thread)
+            with self.subTest(action="list", thread=thread.external_id):
+                url = (
+                    f"{self._get_note_list_url(thread.external_id)}"
+                    f"?encounter={other_encounter.external_id}"
+                )
+                response = self.client.get(url, format="json")
+                self.assertEqual(response.status_code, 403, response.data)
+            with self.subTest(action="retrieve", thread=thread.external_id):
+                url = (
+                    f"{self._get_note_detail_url(thread.external_id, note.external_id)}"
+                    f"?encounter={other_encounter.external_id}"
+                )
+                response = self.client.get(url, format="json")
+                self.assertEqual(response.status_code, 404, response.data)
