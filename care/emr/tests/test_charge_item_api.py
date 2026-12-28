@@ -27,6 +27,9 @@ from care.emr.resources.account.spec import (
     AccountBillingStatusOptions,
     AccountStatusOptions,
 )
+from care.emr.resources.charge_item.apply_charge_item_definition import (
+    apply_charge_item_definition,
+)
 from care.emr.resources.charge_item.spec import (
     CHARGE_ITEM_CANCELLED_STATUS,
     ChargeItemReadSpec,
@@ -2048,3 +2051,75 @@ class TestChargeItemViewSet(CareAPITestBase):
             )
             sync_charge_item_costs(refund_item, reverse=True)
             self.assertEqual(refund_item.total_price, Decimal(expected_refund))
+
+    def test_apply_charge_item_definition_refund_matches_sale_with_discount_configuration(
+        self,
+    ):
+        """
+        Verify the production apply_charge_item_definition(..., reverse=True) path
+        produces a refund total equal to the negation of the sale total when
+        discount_configuration limits the number of applicable discounts.
+        """
+        cases = [
+            (
+                "total_desc",
+                [
+                    make_price_component("discount", amount=None, factor="10.00"),
+                    make_price_component("discount", amount=None, factor="30.00"),
+                ],
+                "70.00",
+            ),
+            (
+                "total_asc",
+                [
+                    make_price_component("discount", amount=None, factor="10.00"),
+                    make_price_component("discount", amount=None, factor="30.00"),
+                ],
+                "90.00",
+            ),
+            (
+                "total_desc",
+                [
+                    make_price_component("discount", amount="10.00"),
+                    make_price_component("discount", amount="30.00"),
+                ],
+                "70.00",
+            ),
+            (
+                "total_asc",
+                [
+                    make_price_component("discount", amount="10.00"),
+                    make_price_component("discount", amount="30.00"),
+                ],
+                "90.00",
+            ),
+        ]
+        for applicability_order, discounts, expected_sale in cases:
+            with self.subTest(
+                applicability_order=applicability_order, discounts=discounts
+            ):
+                definition = self.create_charge_item_definition(
+                    price_components=[make_price_component(), *discounts],
+                    discount_configuration={
+                        "max_applicable": 1,
+                        "applicability_order": applicability_order,
+                    },
+                )
+                sale_item = apply_charge_item_definition(
+                    definition,
+                    self.patient,
+                    self.facility,
+                    encounter=self.encounter,
+                    account=self.account,
+                )
+                definition.refresh_from_db()
+                refund_item = apply_charge_item_definition(
+                    definition,
+                    self.patient,
+                    self.facility,
+                    encounter=self.encounter,
+                    account=self.account,
+                    reverse=True,
+                )
+                self.assertEqual(sale_item.total_price, Decimal(expected_sale))
+                self.assertEqual(refund_item.total_price, -sale_item.total_price)
