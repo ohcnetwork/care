@@ -59,6 +59,33 @@ is_service_account = DefaultBooleanFilter(
 
 The same change was made in [87e8697](https://github.com/ohcnetwork/care/commit/87e8697dd): a method that read `kwargs["clinical_status"]` by hand became a `FilterSet` with two `CharFilter`s.
 
+An extra action can use the same filter class as the list, instead of parsing `status` and `date` again ([126db16](https://github.com/ohcnetwork/care/commit/126db168e)):
+
+```python
+queryset = TokenBookingFilters(self.request.GET, queryset=queryset).qs
+```
+
+Near-identical filter classes become the shared one. `CategoryFilter` and `ClinicalStatusFilter` both split on commas, so both went ([51db7a1](https://github.com/ohcnetwork/care/commit/51db7a1c3)):
+
+```python
+clinical_status = MultiSelectFilter(field_name="clinical_status")
+category = MultiSelectFilter(field_name="category")
+```
+
+## Fetch then compare becomes a scoped lookup
+
+[e8a3d70](https://github.com/ohcnetwork/care/commit/e8a3d70b9), in three viewsets.
+
+```python
+# before
+category = get_object_or_404(ResourceCategory, slug=instance.category)
+if category.facility != facility:
+    raise ValidationError("Category does not belong to facility")
+
+# after
+get_object_or_404(ResourceCategory, slug=instance.category, facility=facility)
+```
+
 ## A second queryset becomes the first one, narrowed
 
 [5a8e23b](https://github.com/ohcnetwork/care/commit/5a8e23b33). `created_by` and `updated_by` also leave `select_related`, since the spec reads users from the cache.
@@ -126,6 +153,49 @@ def authorize_update(self, request_obj, model_instance):
 # before, in the viewset
 elif model_obj.encounter_class != instance.encounter_class:
     raise ValidationError("Encounter class cannot be changed")
+```
+
+## A field that has to be cleared loses its default
+
+[4092aa8](https://github.com/ohcnetwork/care/commit/4092aa8ce), and the same fix in [532cec4](https://github.com/ohcnetwork/care/commit/532cec446) and [7ab35ab](https://github.com/ohcnetwork/care/commit/7ab35abd9). With `= None`, sending `null` did nothing.
+
+```python
+# before
+managing_organization: UUID4 | None = None
+
+# after
+managing_organization: UUID4 | None
+
+def perform_extra_deserialization(self, is_update, obj):
+    if self.managing_organization:
+        obj.managing_organization = get_object_or_404(...)
+    else:
+        obj.managing_organization = None
+```
+
+## A query per row becomes one query
+
+[2a9089a](https://github.com/ohcnetwork/care/commit/2a9089adc)
+
+```python
+# before
+for member in obj.care_team:
+    care_team.append(
+        {
+            "member": UserSpec.serialize(User.objects.get(id=member["user_id"])).to_json(),
+            "role": member["role"],
+        }
+    )
+
+# after
+user_mapping = {x["user_id"]: x for x in obj.care_team}
+for member in User.objects.filter(id__in=user_mapping.keys()):
+    care_team.append(
+        {
+            "member": UserSpec.serialize(member).to_json(),
+            "role": user_mapping[member.id]["role"],
+        }
+    )
 ```
 
 ## Smaller edits that come up often

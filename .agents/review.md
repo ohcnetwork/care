@@ -1,6 +1,6 @@
 # What maintainers ask for in review
 
-Quotes from maintainer reviews on this repository, November 2025 to December 2026, grouped by what they asked for. Use them to check a diff before you hand it over.
+Quotes from maintainer reviews on this repository, January 2025 to December 2026, grouped by what they asked for. Use them to check a diff before you hand it over.
 
 When you review, write one or two lines about the code. Point at the simpler option instead of describing the problem at length.
 
@@ -15,6 +15,10 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "No need to explicitly state the field name if its the same as the filter name" ([3694](https://github.com/ohcnetwork/care/pull/3694))
 - "Pydantic already performs the required validations" ([3562](https://github.com/ohcnetwork/care/pull/3562))
 - "Why?", on a line the change did not need ([3546](https://github.com/ohcnetwork/care/pull/3546), [3445](https://github.com/ohcnetwork/care/pull/3445))
+- "There is only one save operation, why the atomic request ?" ([2711](https://github.com/ohcnetwork/care/pull/2711))
+- "If the retrieve API already gives all the attachments why the separate API ?" ([2856](https://github.com/ohcnetwork/care/pull/2856))
+- "If retrieve is same as list, inherit instead of re-writing it." ([2856](https://github.com/ohcnetwork/care/pull/2856))
+- "We already have the object, why are we fetching it again ?" ([3209](https://github.com/ohcnetwork/care/pull/3209))
 
 ## Wrong place
 
@@ -26,6 +30,10 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "Change the valueset to include the codes you want, this is not how we solve this problem." ([3422](https://github.com/ohcnetwork/care/pull/3422))
 - "This needs to be a configuration on the charge item itself" ([3344](https://github.com/ohcnetwork/care/pull/3344))
 - "This project is supposed to be built as a plug, not directly inside Care." ([3601](https://github.com/ohcnetwork/care/pull/3601))
+- "Set the value on perform_create and remove it from the spec for create and update" ([2642](https://github.com/ohcnetwork/care/pull/2642))
+- "This function should return either true or false and let the implementer write the exception." ([2830](https://github.com/ohcnetwork/care/pull/2830))
+- "I dont think the backend should send any message, the message should be assumed based on the response, let the FE maintain the message." ([2830](https://github.com/ohcnetwork/care/pull/2830))
+- "Dont use any product name inside care core", on an enum value: "Use some abstract name like drawing" ([2880](https://github.com/ohcnetwork/care/pull/2880))
 
 ## Data safety and access
 
@@ -37,6 +45,10 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "In a patient scoped API why do you need the patient id in the get parameter as well ?" ([3537](https://github.com/ohcnetwork/care/pull/3537))
 - "No AuthZ present" ([3536](https://github.com/ohcnetwork/care/pull/3536))
 - "These are encounter tags, not patient tags, lets keep that distinction clear." ([3637](https://github.com/ohcnetwork/care/pull/3637))
+- "Lets not return errors unsanitised to the user. There is a possibility it might contain sensitive data. lets only send custom errors" ([3059](https://github.com/ohcnetwork/care/pull/3059))
+- "If i call update API and replace the facility in the URL with another one, this will ignore the validation." ([3191](https://github.com/ohcnetwork/care/pull/3191))
+- "Can you remove the default value, otherwise we wont be able to unset once set." ([3276](https://github.com/ohcnetwork/care/pull/3276))
+- "Lets not allow the requester to be updated, let them delete and recreate" ([2773](https://github.com/ohcnetwork/care/pull/2773))
 
 ## Queries, locks and cleanup
 
@@ -48,6 +60,9 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "Release the lock only after the transaction is comitted. move to on_commit hook" ([3783](https://github.com/ohcnetwork/care/pull/3783))
 - "Lets use locks in redis instead of select_for_update" ([3632](https://github.com/ohcnetwork/care/pull/3632)). Billing and order locks have since moved to database locks inside the classes in `care/emr/locks/`, so use those classes.
 - "Lets hard delete, no point in keeping these", on expired OTP rows ([3632](https://github.com/ohcnetwork/care/pull/3632))
+- "Locks are useless unless the booking logic also uses the same lock" ([2711](https://github.com/ohcnetwork/care/pull/2711))
+- "Lets not do searches in JSON fields" ([3162](https://github.com/ohcnetwork/care/pull/3162))
+- "lets not do permissions for any list API", because it gets expensive ([2838](https://github.com/ohcnetwork/care/pull/2838))
 
 ## Existing deployments
 
@@ -61,6 +76,10 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "BaseOTPType", on a base class named `OTPType` ([3630](https://github.com/ohcnetwork/care/pull/3630))
 - "We use uppercase throughout the codebase for enums" ([3720](https://github.com/ohcnetwork/care/pull/3720)). Most existing FHIR status enums are lowercase, so match the file.
 - `status: CreateDispenseOrderStatusOptions = CreateDispenseOrderStatusOptions.draft`, in place of `| None` ([3427](https://github.com/ohcnetwork/care/pull/3427))
+- "All values must be exactly the same as the name" ([2931](https://github.com/ohcnetwork/care/pull/2931))
+- "Lets use an Enum here, random strings are not a good idea." ([3059](https://github.com/ohcnetwork/care/pull/3059))
+- "Lets use singular form, we are slowly switching to that.", on a route ([3005](https://github.com/ohcnetwork/care/pull/3005))
+- "When you abstract something, the whole point is to abstract its features", on a general date check named `onset_check` ([3120](https://github.com/ohcnetwork/care/pull/3120))
 
 ## Process
 
@@ -68,4 +87,6 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "I also cant find any tests on this feature, all lines need to be tested with the OTP sending mechanism mocked." ([3630](https://github.com/ohcnetwork/care/pull/3630))
 - "Try to get the data of a different patient after logging in. Call the retrieve endpoint and the list endpoint." ([3720](https://github.com/ohcnetwork/care/pull/3720))
 - "Need JIRA ticket before merging" ([3750](https://github.com/ohcnetwork/care/pull/3750))
+- "Why was my comment removed?" ([3161](https://github.com/ohcnetwork/care/pull/3161))
+- "Why was :100 removed? that was a fail safe check" ([3313](https://github.com/ohcnetwork/care/pull/3313))
 - "please resolve them with valid reasoning", on open bot comments ([3677](https://github.com/ohcnetwork/care/pull/3677))

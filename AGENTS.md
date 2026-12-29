@@ -102,9 +102,10 @@ pre-commit run --all-files     # local full-file check; CI uses --from-ref/--to-
    | Is-null filter | `NullFilter` |
    | Boolean filter that applies when the param is missing | `DefaultBooleanFilter(default=...)` |
    | Query param handled in `get_queryset` | `DummyBooleanFilter`, `DummyUUIDFilter`, `DummyCharFilter` (keeps it in the API schema) |
-   | Locking | a named class in `care/emr/locks/`, not an inline `select_for_update` |
+   | Locking | a named class in `care/emr/locks/`, not an inline `select_for_update`. Every code path that writes the same data takes the same lock |
+   | Rounding money | `care_round`, not `round()` |
 
-3. Ask whether it needs code at all. Configuration, a valueset or a plug comes before core code.
+3. Ask whether it needs code at all. Configuration, a valueset or a plug comes before core code. Nothing specific to a product, a vendor or a region goes in core.
 4. If every viewset would need the change, put it in the base class once.
 
 ### Shape
@@ -126,19 +127,20 @@ pre-commit run --all-files     # local full-file check; CI uses --from-ref/--to-
 
 - **Let errors propagate.** `EMRBaseViewSet` already turns pydantic errors, 404s and `ValidationError` into the right response, so don't wrap a view in `try/except` to build an error `Response`. Catch only what you can name, usually `ObjectLocked` or an external service, and raise from it: `raise ValidationError("Dispense is being updated, try again") from e`.
 - **Prefer a loop and `append` over a clever expression.** A one-line comprehension is fine. If it needs two conditions or nesting, write the loop. Don't check `.exists()` before a loop that would do nothing anyway.
-- **Spell out status checks** with a list of enum values, inside a check that the status changed.
+- **Spell out status checks** with a list of enum values, inside a check that the status changed. Compare with `.value`. If the list is used more than once, name it next to the enum in the spec (`INVOICE_CANCELLED_STATUS`), and don't borrow another resource's list.
 - **Type the specs, not the functions.** Pydantic fields always have types. Leave method arguments and return values untyped unless the type tells the reader something, such as `def generate_return_invoice(delivery_order: DeliveryOrder):`.
-- **Leave out what nobody asked for:** progress logging, dataclasses, new constants modules, endpoints or methods with no caller, `getattr(obj, "x", None)` on fields that always exist, renames and reformatting of nearby code. When your change makes something unused, delete it in the same diff.
+- **Leave out what nobody asked for:** progress logging, dataclasses, new constants modules, endpoints or methods with no caller, `getattr(obj, "x", None)` on fields that always exist, renames and reformatting of nearby code. When your change makes something unused, delete it in the same diff. Otherwise leave existing comments, limits and safety checks where they are.
 
 ### Names and small choices
 
 | Choice | Default |
 | --- | --- |
-| Request body model for an action | `class CancelInvoiceRequest(BaseModel)`, at module level above the viewset |
+| Request body model for an action | `class CancelInvoiceRequest(BaseModel)`, at module level above the viewset, or nested right above the action |
 | Parsed request body | `request_data = CancelInvoiceRequest(**request.data)` |
 | Filter class | `InvoiceFilters`, with fields named after the thing: `patient`, not `patient_filter` |
 | Current user in a viewset | `self.request.user` |
-| Enum | `class InvoiceStatusOptions(str, Enum)`. FHIR-style status enums use lowercase members, new internal enums use uppercase |
+| Enum | `class InvoiceStatusOptions(str, Enum)`. FHIR-style status enums use lowercase members, new internal enums use uppercase. Members have the same name as their value |
+| Route | singular: `charge_item`, not `charge_items` |
 | Caught exception | `as e` |
 | Message built with an f-string | assigned to `err` first |
 | Transaction | `with transaction.atomic():`, not the decorator |
@@ -157,37 +159,45 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 
 - `PermissionDenied` for authorization, DRF `ValidationError` in viewsets, `ValueError` in pydantic validators.
 - Utilities raise plain exceptions, and the caller turns them into API errors.
+- Don't send the text of an unexpected exception to the client. It can hold sensitive data.
 
 ### Viewsets and authorization
 
 - Always act on the result of `AuthorizationController.call`: `if not AuthorizationController.call(...): raise PermissionDenied(...)`. A bare call checks nothing.
 - Authorize against the object (`model_instance.facility`), not an id from the URL. On update, never take the patient from the URL.
 - On nested routes, check permission first, then check that the object belongs to the parent in the URL. The other order tells someone without access that the object exists.
-- Compare ids (`model_instance.thread_id != thread.id`), which saves loading the related row.
+- Scope the lookup instead of checking afterwards: `get_object_or_404(ResourceCategory, slug=instance.category, facility=facility)`.
+- Compare ids (`model_instance.thread_id != thread.id`), which saves loading the related row. Don't fetch a row you already have.
+- In `perform_update`, `instance` already holds the new values. Read the saved row with `Invoice.objects.get(id=instance.id)`, not `self.get_object()`, which fails in an upsert.
 - `authorize_destroy` usually just calls `self.authorize_update(None, instance)`. End other overridden hooks with `return super().<hook>(...)`.
+- `get_queryset` runs for every action, so put checks that only apply to lists under `if self.action == "list":`.
 - In `get_queryset`, start from `super().get_queryset()` and narrow it. Don't build a second queryset for the list action, and don't `select_related` `created_by` or `updated_by`, because the spec reads users from the cache.
-- Put query-param logic in a filter class, not in `if "x" in self.request.query_params`. Use the `Dummy*` filters when the logic needs more than one param.
+- Put query-param logic in a filter class, not in `if "x" in self.request.query_params`. Use the `Dummy*` filters when the logic needs more than one param. An extra action can reuse a filter class: `TokenBookingFilters(self.request.GET, queryset=queryset).qs`.
 - Include only the mixins the API needs. No create mixin on something users never create.
 - Give an extra action `@extend_schema(request=...)`. Bound a list that drives a batch write: `list[UUID4] = Field(min_length=1, max_length=100)`.
-- Wrap multi-step writes in `transaction.atomic()`. Release a Redis lock with `transaction.on_commit`, not before the commit.
+- Wrap multi-step writes in `transaction.atomic()`. A single save or query doesn't need it. Release a Redis lock with `transaction.on_commit`, not before the commit.
 
 ### Specs
 
 - Validate in pydantic (`field_validator`, `model_validator`), not in the view. If it needs the user, pass it through the context.
-- If a field can't change after create, leave it out of the update spec instead of accepting it and raising.
-- `de_serialize` drops any value equal to the field's default. On an update, `active: bool = True` can't be switched back to `True`, and `note: str | None = None` can't be cleared. Make the field required, or use `| MISSING = MISSING`.
-- Don't write `if self.x is None: obj.x = None` in `perform_extra_deserialization`. `None` also means the client left the field out, so an unrelated edit wipes saved data.
-- Keep list specs small and put expensive fields in the retrieve spec, which extends the read spec. Expose only what the client needs. OTP (patient-facing) APIs get their own specs.
-- Every key you set in `mapping` must be a field on that spec, serialized from the right object.
+- If a field can't change after create, leave it out of the update spec instead of accepting it and raising. Do the same when an edit would need a lot of extra validation, because the user can delete and recreate.
+- `de_serialize` drops any value equal to the field's default. On an update, `active: bool = True` can't be switched back to `True`, and `note: str | None = None` can't be cleared. Two ways to fix it:
+  - Remove the default, so the client has to send the field: `managing_organization: UUID4 | None`. For an FK, add `else: obj.managing_organization = None` in `perform_extra_deserialization`.
+  - Use `| MISSING = MISSING` when leaving the field out should mean no change.
+- Never clear a value that way while the field still has `= None`. `None` then also means the client left it out, so an unrelated edit wipes saved data.
+- Keep list specs small, with no per-row permissions. Put expensive fields in the retrieve spec, which extends the read spec and calls `super().perform_extra_serialization(mapping, obj)`. Expose only what the client needs. OTP (patient-facing) APIs get their own specs.
+- Every key you set in `mapping` must be a field on that spec, serialized from the right object. A nested spec needs `.to_json()`: `mapping["patient"] = PatientListSpec.serialize(obj.patient).to_json()`.
+- Return codes and enum values, not display labels or messages. The frontend holds the text.
 - Hand data from spec to viewset on a private attribute: `obj._tags = self.tags  # noqa: SLF001`.
 
 ### Models, queries and settings
 
 - String FKs, with optional ones as `null=True, blank=True, default=None`. `CharField(max_length=255)` without Django `choices`, because the spec's enum does the validation.
 - For a list you filter on, store ids in an `ArrayField(models.IntegerField(), default=list)` and query it with `__overlap`. Avoid filtering inside a `JSONField`. Keep a cache like this in step from `save()` or a `sync_*_cache` method.
+- `.delete()` on an object is a soft delete, but on a queryset it removes the rows. To soft delete in bulk, use `.update(deleted=True)`.
 - When you save one field, use `save(update_fields=[...])`. Read a JSON dict with `.get(key, default)`, because old rows won't have the key.
 - Include the migration in the same change, and give a new column a default that keeps existing rows behaving as they do now.
-- Don't run two queries when one will do. Use `.exists()` instead of fetching ids to test them, and never `.exists()` followed by `.count()`. Paginate lists.
+- Don't run two queries when one will do. Use `.exists()` instead of fetching ids to test them, and never `.exists()` followed by `.count()`. Paginate lists. When a spec loops over ids, fetch the rows in one query and map them by id.
 - Leave out `field_name` on a filter when it equals the filter's name. Match identifiers with `iexact`, names with `icontains`.
 - A tunable goes in `config/settings/config.py` as `env.int("NAME", default=...)`. The default keeps existing deployments behaving as they do now, so a risky feature is off by default.
 
@@ -198,6 +208,7 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 - **Uniqueness on update.** `.exclude(id=model_instance.id)`, or saving the same data fails.
 - **`Decimal` against `float` or `str`.** Convert before you compare.
 - **`.first()` returning `None`** and then being serialized.
+- **Empty query params.** `"".split(",")` gives `[""]`, not an empty list.
 - **Stale caches.** If a model keeps a cache (`*_cache`, `cached_*`, patient users), check that your write path rebuilds it.
 
 ## Architecture
