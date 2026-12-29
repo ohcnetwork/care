@@ -143,7 +143,8 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 - Validate in pydantic (`field_validator`, `model_validator`), not in the view. If it needs the user, pass it through the context.
 - If a field can't change after create, leave it out of the update spec instead of accepting it and raising.
 - Keep list specs small and put expensive fields in the retrieve spec, which extends the read spec. Expose only what the client needs. OTP (patient-facing) APIs get their own specs.
-- In an update spec, an optional field that defaults to `None` can wipe saved data when the client leaves it out. Use `| MISSING = MISSING`.
+- `de_serialize` drops any value equal to the field's default. On an update, `active: bool = True` can't be switched back to `True`, and `note: str | None = None` can't be cleared. Make the field required, or use `| MISSING = MISSING`.
+- Don't write `if self.x is None: obj.x = None` in `perform_extra_deserialization`. `None` also means the client left the field out, so an unrelated edit wipes saved data.
 - Hand data from spec to viewset on a private attribute: `obj._tags = self.tags  # noqa: SLF001`.
 
 **Models**
@@ -186,7 +187,7 @@ His own commits before mid-October 2026 add few tests, so this section comes fro
 
 - Commit subject: about five words, starting with a plain verb: `Add multiple status filter`, `Fix edge case with appointment booking`. No `feat:` or `fix:` prefix, and no body explaining the diff.
 - PR title: `[ENG-1234] Add multiple status filter`. Branch: `ENG-1234`. No ticket, no merge.
-- PR description: the ticket and one line on what changed. He doesn't write summary, rationale or test-plan sections. Add a line only for something the reviewer has to know or decide: tests you couldn't run, a behaviour change for existing deployments, an open question.
+- PR description: the ticket and one line on what changed. He doesn't write summary, rationale or test-plan sections. Add a line only for something the reviewer has to know or decide: tests you couldn't run, a behaviour change for existing deployments, an open question. That is usually one or two lines. Leave out how the existing code already behaves.
 - One concern per PR. Leave unrelated cleanups out.
 - Run lint and tests before you push, and answer the review bots' comments with a fix or a reason.
 
