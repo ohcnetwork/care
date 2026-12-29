@@ -166,21 +166,21 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 
 ### Viewsets and authorization
 
-- Always use the result of `AuthorizationController.call`. A `can_*` method returns a boolean: `if not AuthorizationController.call(...): raise PermissionDenied(...)`. A `get_*` method returns a filtered queryset or a list, never a yes or no, so use what it returns. A bare call checks nothing.
+- Always use the result of `AuthorizationController.call`. A `can_*` method returns a boolean: `if not AuthorizationController.call(...): raise PermissionDenied(...)`. For a `get_*` method, use the returned queryset or collection directly. An empty result can be valid. A bare call checks nothing.
 - Authorize against the object (`model_instance.facility`), not an id from the URL. On update, never take the patient from the URL.
 - On nested routes, check permission first, then check that the object belongs to the parent in the URL. The other order tells someone without access that the object exists.
 - Scope the lookup instead of checking afterwards: `get_object_or_404(ResourceCategory, slug=instance.category, facility=facility)`.
 - Compare ids (`model_instance.thread_id != thread.id`), which saves loading the related row. Don't fetch a row you already have.
 - In `perform_update`, `instance` already holds the new values. Read the saved row with `Invoice.objects.get(id=instance.id)`, not `self.get_object()`, which fails in an upsert.
-- `upsert` finds the row by id without calling `get_queryset`, so a check that is only in `get_queryset` is skipped. `authorize_update` has to be complete on its own, or `handle_update` has to look the row up through `get_queryset` again, as `ProcedureViewSet` does.
+- `upsert` finds the row by id without calling `get_queryset`, so a check that is only in `get_queryset` is skipped. `authorize_update` has to be complete on its own, and the row must match the route scope. For example, `ProcedureViewSet.handle_update` retrieves the row again through its scoped queryset.
 - `authorize_destroy` usually just calls `self.authorize_update(None, instance)`, and the tag actions call `self.authorize_update({}, instance)`. If `authorize_update` reads a field of `request_obj`, allow for both. End other overridden hooks with `return super().<hook>(...)`.
-- `get_queryset` runs for every action, so put checks that only apply to lists under `if self.action == "list":`. An extra action that returns a collection needs the check too: add it to the condition (`{"list", "get_unique_reports"}`) or authorize inside the action.
+- Trace each action. Create, upsert and custom actions can skip `get_queryset()`. Put checks specific to list under `if self.action == "list":`. An extra action that returns a collection needs the check too: add it to the condition (`{"list", "get_unique_reports"}`) or authorize inside the action.
 - In `get_queryset`, start from `super().get_queryset()` and narrow it. Don't build a second queryset for the list action, and don't `select_related` `created_by` or `updated_by`, because the spec reads users from the cache.
 - Put query-param logic in a filter class, not in `if "x" in self.request.query_params`. Use the `Dummy*` filters when the logic needs more than one param. An extra action can reuse a filter class: `TokenBookingFilters(self.request.GET, queryset=queryset).qs`.
 - Include only the mixins the API needs. No create mixin on something users never create.
 - Give an extra action `@extend_schema(request=...)`. Bound a list that drives a batch write: `list[UUID4] = Field(min_length=1, max_length=100)`.
-- Wrap multi-step writes in `transaction.atomic()`. A `ValidationError` or a 404 does **not** roll back what the request already saved outside it. A single save or query doesn't need it.
-- Release a Redis lock with `transaction.on_commit`, not before the commit, and also in an `except`, because `on_commit` doesn't run after a rollback.
+- Wrap multi-step writes in `transaction.atomic()`. The EMR exception handler can turn validation errors and 404s into responses without rolling back earlier writes. Let the exception escape the atomic block.
+- Hold a Redis write lock through commit. Check who releases it on failure, including a later rollback of the outer transaction. See [lock lifetimes](.agents/data-integrity.md#locks).
 
 ### Specs
 
@@ -265,7 +265,7 @@ A typical resource touches these pieces:
    - `de_serialize()` uses `model_dump(exclude_defaults=True)`, so a value equal to its default is not written. FKs are resolved in `perform_extra_deserialization(is_update, obj)`.
 3. **Viewset**: `care/emr/api/viewsets/<x>.py`, composed from the `EMR*Mixin`s in `care/emr/api/viewsets/base.py`, with `database_model`, `pydantic_model`, `pydantic_read_model`, and optionally `pydantic_update_model` / `pydantic_retrieve_model`.
    - Create: `clean_create_data` → validate → `validate_data` → `authorize_create` → `de_serialize` → `perform_create`.
-   - Update: `clean_update_data` → `validate_data` → `authorize_update`.
+   - Update: `clean_update_data` → validate → `validate_data` → `authorize_update` → `de_serialize` → `perform_update`.
    - Retrieve uses `authorize_retrieve`. Destroy (a soft delete) uses `authorize_destroy`.
    - There is no list hook: do list authz in `get_queryset` and raise `PermissionDenied`.
 4. **Permissions**: `care/security/permissions/<x>.py`. An `Enum` of `Permission(name, description, PermissionContext.X, [roles])`. The member `.name` is the global slug. Register the enum in `PermissionController.internal_permission_handlers` (`care/security/permissions/base.py`). `manage.py sync_permissions_roles` writes them to the DB.

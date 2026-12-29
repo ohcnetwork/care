@@ -17,7 +17,7 @@ Read the later fixes too, not only the commit that added the line. The tax base 
 
 ## An error response does not undo your writes
 
-`ATOMIC_REQUESTS` is on, so each request is one transaction. It still commits when the view returns an error response, unless something marks it for rollback:
+`ATOMIC_REQUESTS` is on, so each request is one transaction. A response alone does not trigger rollback. The following table applies to views using `emr_exception_handler` in `care/emr/api/viewsets/base.py`, for writes outside a failed savepoint. Check the handler on other views.
 
 | Raised in the view | Writes made before it |
 | --- | --- |
@@ -32,7 +32,7 @@ So validate and look up everything before the first write, or put the writes and
 ### Several items in one request
 
 - **`upsert`** gives each datapoint its own savepoint. A failed one is rolled back, its error goes in the results at the same position, and the rest still run. If any failed, everything is rolled back and the response is a 400. An unexpected exception is raised as usual.
-- **Batch requests** work the same way for 4xx responses. A 5xx or an unhandled exception stops the batch, rolls it back, and returns 500 with only the status code for that request.
+- **Batch requests** work the same way for 4xx responses. A 5xx or an unhandled exception stops the batch, rolls it back, and returns 500 with the reference ID and status code for that request, omitting its error body.
 
 To catch an error inside a transaction and carry on, copy how `upsert` does it. The inner `atomic()` keeps later queries working after a database error, and `set_rollback(True)` drops that item's writes:
 
@@ -57,7 +57,7 @@ There are two kinds in `care/emr/locks/`, and they are released at different tim
 
 Prefer the database locks for billing, orders and stock. `ChargeItemLock`, `ChargeItemsLock` and `InventoryLock` have no callers left, so don't start using them again.
 
-A Redis lock that protects a write needs both releases. `on_commit` callbacks don't run after a rollback, so without the `except` the lock stays until it times out:
+After acquiring a Redis lock, `QuestionnaireViewSet.handle_update` defers release until commit and releases on a local exception. This covers failures that reach its `except` block.
 
 ```python
 try:
@@ -69,6 +69,8 @@ except Exception:
     lock.release()
     raise
 ```
+
+A later rollback can still leave the key until its timeout. For example, a successful first update returns, a second item fails, and the batch rolls back. Django discards the first callback and the local exception handler has already returned. For new code, prefer the resource’s database row lock where available. Otherwise arrange cleanup at the outer transaction boundary and test this sequence. Only release a lock you acquired.
 
 ### Read again after you have the lock
 
@@ -91,7 +93,7 @@ The `.all()` matters. `list(queryset)` a second time returns the cached rows wit
 
 - Pass every account to one `AccountLock([...])` call (it has to be a list), and every stock row to one `lock_inventory_items(...)`. They lock in primary key order.
 - When you need several kinds of lock, take them in the order the existing code does: dispense or delivery order, then stock, then account, then invoice.
-- These locks don't wait. A second request gets `ObjectLocked` (HTTP 423), so don't add retries or sleeps.
+- Contention raises `ObjectLocked`. The default HTTP status is 423. Supply delivery creation translates it to a validation error, and upsert returns 400 for handled errors. Preserve the endpoint’s response and test rollback.
 
 ## Derived fields and `update_fields`
 
@@ -142,12 +144,13 @@ Prefetch(
 - Totals are worked out in this order: base, surcharges, discounts on base plus surcharges, then tax on the price **after** discounts.
 - Each component is rounded with `care_round` as it is calculated, and the totals add up rounded values. Only the invoice's gross total uses the `INVOICE_FINAL_AMOUNT_*` settings. Moving a rounding step changes real bills.
 - Money is `Decimal` from input to storage. Convert values read from JSON with `convert_to_decimal`.
-- Under the account lock, check that each charge item is still billable and doesn't belong to another invoice (`validate_charge_item_ownership`).
-- Call `rebalance_account_task` after the lock block, for every account you changed.
+- Under the account lock, use `InvoiceViewSet.validate_items_for_attachment` to check requested IDs and status. New items must be billable. Items already billed to this invoice can stay. `validate_charge_item_ownership` checks the invoice pointer alone.
+- Before issuing or balancing, `validate_invoice_charge_items` checks completeness, account, owning invoice and billed status. Test keeping an existing item and rejecting one owned by another invoice.
+- When moving charge items, rebalance every affected account after the lock block. Keep the synchronous `rebalance_account_task(account_id)` call. Account gross comes from non-cancelled invoices.
 
 ## Constraints and data migrations
 
-- Rows are soft deleted, so a unique constraint needs `condition=models.Q(deleted=False)`. Without it, a deleted row blocks a new one with the same values.
+- Decide whether a soft-deleted key can be reused. `DetectedIssueResource` allows reuse with `condition=models.Q(deleted=False)`. `SchedulableResource` keeps its constraints across deleted rows. Test the intended behaviour after deletion.
 - Put the columns you look up by first. `DetectedIssueResource` was reordered to `resource_type, resource_id, detected_issue`, so that the constraint's index also serves the lookup by resource.
 - A check in `validate_data` gives the user a clear message, but two requests can pass it at the same time. Add the constraint too when a duplicate would do harm.
 - When existing rows may break a new constraint, fix them first in the same migration, as `0083_inventoryitem_unique_active_inventory_product_location` does. It merges the duplicates, moves the rows that pointed at them, calls `schema_editor.connection.check_constraints()`, and then adds the constraint.

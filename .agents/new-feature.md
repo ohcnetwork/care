@@ -136,9 +136,9 @@ class SupplyDeliveryRetrieveSpec(ExtensionRetrieveRenderer, SupplyDeliveryReadSp
 ```
 
 - The mixin comes first in the bases. After the base spec, its `perform_extra_serialization` may never run.
-- A spec that overrides `perform_extra_serialization` has to call `super()`, or the extensions are missing from the response.
+- Call `super()` when overriding `perform_extra_serialization`. The base serializer can copy raw JSON before the hook runs. Skipping the renderer can expose stored fields. Test the actual list and detail responses.
 - On a retrieve spec that extends the list spec, `ExtensionRetrieveRenderer` goes in front, so that it runs first and the list version is skipped.
-- `ExtensionValidator` goes on every spec that writes, including the update spec and the OTP one.
+- Use `ExtensionValidator` only on specs that accept extensions. Decide separately for create, update and OTP. For example, payment reconciliation accepts extensions on create only.
 
 ## Slugs: what the client sends is not what is stored
 
@@ -158,7 +158,11 @@ Valuesets, questionnaires and roles have a plain `slug` without the prefix.
 
 ## Tags
 
-Add `EMRTagMixin` and `resource_type = TagResource.<x>` to the viewset, `tags` and `tags_data` to the model, and `mapping["tags"] = SingleFacilityTagManager().render_tags(obj)` to the read spec. `set_tags` and `remove_tags` are then available, and both go through `authorize_update({}, instance)`.
+Follow product knowledge for a single-facility resource.
+
+1. Add `tags` and `tags_data` to the model and generate the migration. Register the enum member and model in `TagResource` and `tag_resource_to_model` in `care/emr/resources/tag/config_spec.py`. Expiry tasks use that mapping to reload the row.
+2. Add `EMRTagMixin` and `resource_type = TagResource.<x>` to the viewset. Both tag actions delegate to `authorize_update({}, instance)` by default. Verify that the concrete hook checks write access to this resource. The base update hook does nothing. Test denied writes even for a user who can apply the tag.
+3. Declare `tags: list[dict]` on the read spec and set `mapping["tags"] = SingleFacilityTagManager().render_tags(obj)`. If the list supports tag filtering, append `SingleFacilityTagFilter` to its existing filter backends. Test rendering and expiry.
 
 Change tags through the manager, never by editing the array. It locks the row, checks `can_apply_tag_config`, and handles expiry. Patients are the exception to `SingleFacilityTagManager`: they use `PatientInstanceTagManager` and `PatientFacilityTagManager`.
 

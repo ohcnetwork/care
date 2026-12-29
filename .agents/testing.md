@@ -24,7 +24,7 @@ A count passes when the wrong row comes back. Create a row that must not match, 
 self.assertEqual(self.get_result_ids(response), [str(patient.external_id)])
 ```
 
-Use a `set` on both sides only when the order isn't part of the behaviour.
+When order is irrelevant, use `self.assertCountEqual(actual_ids, expected_ids)` so an unexpected duplicate still fails. Compare lists directly when order matters.
 
 ## Query counts: one row against several
 
