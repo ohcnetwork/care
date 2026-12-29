@@ -1,147 +1,67 @@
 # Transactions, locks, caches and billing
 
-Read this before you change code that writes more than one row, takes a lock, keeps a cache, touches money, or migrates data. Some lines here look redundant and are not.
+Start with the failure you need to prevent. For a partial write, find the first save and the last operation that can fail. For a race, name the two writers, the shared row and the value each one reads.
 
-## Look at the history first
+## What rolls back?
 
-Before you remove a second query, a guard, a lock or a repeated permission check, find out why it is there:
+`ATOMIC_REQUESTS` wraps the view in a transaction. An error response by itself doesn't roll it back. Check the [EMR exception handler](../care/emr/api/viewsets/base.py) on the branch you're changing.
 
-```bash
-git log --oneline -15 -- care/emr/resources/charge_item/sync_charge_item_costs.py
-git log -G "taxable_price = " --oneline -- care/emr/resources/charge_item/
-```
-
-`-G` finds every commit that touched a matching line. `-S` only finds commits that changed how often the text appears.
-
-Read the later fixes too, not only the commit that added the line. The tax base moved from the discounted price to the price before discount ([2e789b7](https://github.com/ohcnetwork/care/commit/2e789b78e)) and back again ([2bbdb74](https://github.com/ohcnetwork/care/commit/2bbdb74b5)). The second one is what the code does today.
-
-## An error response does not undo your writes
-
-`ATOMIC_REQUESTS` is on, so each request is one transaction. A response alone does not trigger rollback. The following table applies to views using `emr_exception_handler` in `care/emr/api/viewsets/base.py`, for writes outside a failed savepoint. Check the handler on other views.
-
-| Raised in the view | Writes made before it |
+| Error handling | Effect on earlier writes in the view |
 | --- | --- |
-| DRF or Django `ValidationError`, pydantic `ValidationError`, `Http404` | **kept**, because `emr_exception_handler` returns the response itself |
-| `PermissionDenied`, `ObjectLocked` and other DRF exceptions | rolled back |
-| Anything unhandled | rolled back |
+| The EMR handler builds a response for a Pydantic, Django or DRF validation error or `Http404` | Earlier writes can commit |
+| DRF handles `PermissionDenied` or `ObjectLocked` | DRF marks the transaction for rollback |
+| An exception escapes the view | Django rolls back the transaction |
 
-So validate and look up everything before the first write, or put the writes and the checks between them in `with transaction.atomic():`. A loop that saves on each pass needs it too.
+Check that all IDs exist and belong to the right scope before saving when possible. The base `perform_create` and `perform_update` already wrap their own writes in `transaction.atomic()`. A check after `super().perform_update(instance)` runs outside that block. When dependent writes extend beyond it, put the whole operation inside one block and let errors escape it. A single save needs no extra savepoint.
 
-`transaction.atomic()` inside a request is a savepoint. Leaving it does not commit, and other connections can't see the rows yet.
+Inside a request, exiting a successful inner `atomic()` releases a savepoint. Other connections still can't see the changes. Tasks and shell scripts may have no outer transaction.
 
-### Several items in one request
+### Upsert and batch
 
-- **`upsert`** gives each datapoint its own savepoint. A failed one is rolled back, its error goes in the results at the same position, and the rest still run. If any failed, everything is rolled back and the response is a 400. An unexpected exception is raised as usual.
-- **Batch requests** work the same way for 4xx responses. A 5xx or an unhandled exception stops the batch, rolls it back, and returns 500 with the reference ID and status code for that request, omitting its error body.
+- [EMRUpsertMixin](../care/emr/api/viewsets/base.py) gives each datapoint a savepoint. A handled failure rolls back that item, keeps its position in the results and lets later items run. If any failed, the outer block rolls back all items and returns 400. Unexpected errors propagate.
+- [Batch requests](../care/emr/api/viewsets/batch_request.py) run each [subrequest](../care/emr/utils/batch_requests.py) in a savepoint. A status of 300 or above rolls back that subrequest. The batch continues below 500 and ultimately returns 400 if any failed. A 5xx stops the batch and returns 500, omitting the failing response body. Both failure paths roll back the whole batch.
 
-To catch an error inside a transaction and carry on, copy how `upsert` does it. The inner `atomic()` keeps later queries working after a database error, and `set_rollback(True)` drops that item's writes:
-
-```python
-with transaction.atomic():
-    try:
-        results.append(self.handle_create(datapoint))
-    except Exception as e:
-        errored = True
-        ...
-        transaction.set_rollback(True)
-```
+Test an error after a successful write. Check both the response and the saved rows. Database rollback won't undo a Redis write or an external call.
 
 ## Locks
 
-There are two kinds in `care/emr/locks/`, and they are released at different times.
+Use the named lock the other writers already take. Check its implementation in [billing.py](../care/emr/locks/billing.py) or [care/utils/lock.py](../care/utils/lock.py).
 
-| Kind | Examples | Released |
+| Lock | What it protects | When it releases |
 | --- | --- | --- |
-| Database row lock | `AccountLock`, `InvoiceCreateLock`, `DispenseOrderLock`, `DeliveryOrderLock`, `InventoryItemLock` | when the request's transaction ends, even though the `with` block ended earlier |
-| Redis lock (`Lock`) | `PatientCreateLock`, `FacilityEncounterCreateLock`, `QuestionnaireLock` | when you call `release()`, or the `with` block ends, which is **before** the commit |
+| `AccountLock`, `InvoiceCreateLock` | Account rows, facility row for invoice numbering | At transaction end, or on rollback to a savepoint before acquisition |
+| `DispenseOrderLock`, `DeliveryOrderLock`, `InventoryItemLock` | Order or stock rows | Same database lifetime |
+| `InvoiceLock`, `QuestionnaireLock`, `PatientCreateLock` | Redis keys | On `release()`, context exit or expiry |
 
-Prefer the database locks for billing, orders and stock. `ChargeItemLock`, `ChargeItemsLock` and `InventoryLock` have no callers left, so don't start using them again.
+[InvoiceViewSet](../care/emr/api/viewsets/invoice.py) uses both kinds. `handle_update` takes `AccountLock` and refreshes the invoice before deserialization. `perform_update` takes `InvoiceLock` and reads a separate `old_invoice`. Refreshing `instance` there would discard the user's edits.
 
-After acquiring a Redis lock, `QuestionnaireViewSet.handle_update` defers release until commit and releases on a local exception. This covers failures that reach its `except` block.
+- Use the current rows the lock provides. Order locks expose `lock.orders` and `InventoryItemLock` refreshes the item. Re-read other mutable state under the lock. An evaluated queryset caches its rows, so use `queryset.all()` for a fresh query.
+- Pass all affected accounts to `AccountLock(accounts)` or stock rows to `lock_inventory_items(items)`. They deduplicate and lock in primary key order. Follow the existing order across resources, from orders to stock to accounts to invoices.
+- When a child moves, check both parents. In [change_account](../care/emr/api/viewsets/charge_item.py) the first read identifies the accounts to lock. The second checks that each item still belongs to its original account. If that changed, the writer may hold the wrong locks.
+- `ObjectLocked` normally returns 423. Supply delivery creation translates it to a validation error. Upsert returns 400 for handled failures. Keep the endpoint's existing response.
+- A Redis context can exit before the database commits. When a lock must last through commit, check `transaction.on_commit(lock.release)` and the failure path. Only release locks you acquired. A later batch failure discards a successful item's callback. The key can remain until it expires.
 
-```python
-try:
-    with transaction.atomic():
-        instance.refresh_from_db()
-        transaction.on_commit(lock.release)
-        return super().handle_update(instance, request_data)
-except Exception:
-    lock.release()
-    raise
-```
+## Derived fields and caches
 
-A later rollback can still leave the key until its timeout. For example, a successful first update returns, a second item fails, and the batch rolls back. Django discards the first callback and the local exception handler has already returned. For new code, prefer the resource’s database row lock where available. Otherwise arrange cleanup at the outer transaction boundary and test this sequence. Only release a lock you acquired.
+Recompute derived fields on the write path. Avoid a database write each time the serializer reads a row. For a small set of links, recomputing the set is often simpler than tracking a diff.
 
-### Read again after you have the lock
+- `save(update_fields=["care_team"])` can leave `care_team_users` stale. [Referral.save](../care/emr/models/referral.py) derives `assignee_users` and adds it to `update_fields` when `assignees` changes.
+- `queryset.update()` skips `save()` and save signals. Update derived fields in the same call or rebuild them. A partial save only persists audit fields such as `modified_date` when included.
+- Check what a later operation in the same transaction sees. [invalidate_tag_config_cache](../care/emr/resources/tag/cache_invalidation.py) deletes both lookup keys immediately and again on commit because another request can refill them from old rows. This doesn't prevent a delayed reader from writing stale data after commit.
 
-Anything you read before the lock may be out of date. In `change_account` ([01052df](https://github.com/ohcnetwork/care/commit/01052df5f)) the first read finds out which accounts to lock, and the second is the one to trust:
+## Query cost
 
-```python
-charge_items = list(queryset)
-original_accounts = {item.id: item.account_id for item in charge_items}
-...
-with AccountLock(accounts):
-    charge_items = list(queryset.all())
-    for charge_item in charge_items:
-        if charge_item.account_id != original_accounts[charge_item.id]:
-            raise ObjectLocked
-```
-
-The `.all()` matters. `list(queryset)` a second time returns the cached rows without a query. For a single object, call `refresh_from_db()` first thing inside the lock.
-
-### More than one row
-
-- Keep single and batch callers on the same lock. `AccountLock(account)` accepts one instance and `AccountLock([...])` takes a list of instances, including repeats. Pass all stock rows to one `lock_inventory_items(...)`. Both lock in primary key order.
-- When you need several kinds of lock, take them in the order the existing code does: dispense or delivery order, then stock, then account, then invoice.
-- Contention raises `ObjectLocked`. The default HTTP status is 423. Supply delivery creation translates it to a validation error, and upsert returns 400 for handled errors. Preserve the endpoint’s response and test rollback.
-
-## Derived fields and `update_fields`
-
-`save(update_fields=[...])` writes only the fields you name. A field that `save()` works out from another one is changed in memory and never stored. `encounter.save(update_fields=["care_team"])` left `care_team_users` stale until [ba92e9c](https://github.com/ohcnetwork/care/commit/ba92e9cee):
-
-```python
-encounter.save(update_fields=["care_team", "care_team_users"])
-```
-
-For a new model, let `save()` add the field, so that no caller has to remember. This is `Referral.save()`:
-
-```python
-update_fields = kwargs.get("update_fields")
-if update_fields is None or "assignees" in update_fields:
-    self.assignee_users = list(
-        dict.fromkeys(member["user_id"] for member in self.assignees)
-    )
-    if update_fields is not None:
-        kwargs["update_fields"] = {*update_fields, "assignee_users"}
-super().save(*args, **kwargs)
-```
-
-- `dict.fromkeys` removes duplicates and keeps the order. A `set` loses the order, which had to be fixed for the care team in [86a5090](https://github.com/ohcnetwork/care/commit/86a509065).
-- `queryset.update()` skips `save()`, so it skips every cache too. Set the cached fields in the same call or rebuild them after it.
-- `save(update_fields=[...])` doesn't touch `modified_date` or `updated_by` unless you name them.
-
-## Queries that are few but slow
-
-Joining a parent that holds a large JSON column repeats that JSON for every child row. `charge_items_for_serialization` ([53e82ad](https://github.com/ohcnetwork/care/commit/53e82aded)) loads the invoice once and leaves its snapshot out:
-
-```python
-Prefetch(
-    "paid_invoice",
-    queryset=Invoice.objects.select_related("account").defer(
-        "charge_items", "charge_items_copy", "total_price_components", ...
-    ),
-)
-```
+Joining a parent that holds a large JSON column repeats that JSON for every child row. `charge_items_for_serialization` ([53e82ad](https://github.com/ohcnetwork/care/commit/53e82aded)) loads the invoice once and leaves its snapshot out.
 
 - Use `select_related` for small parents when each row can have its own copy. If reading a shared parent can refresh a cache, use `prefetch_related` to share the instance. In the same helper, `"charge_item_definition__category"` is prefetched separately so a missing parent cache refreshes once. [Measure both reads and writes](testing.md#query-counts-one-row-against-several).
 - Defer only what the spec never reads. A deferred field that is read costs one query per row.
 - When two places serialize the same rows, share the queryset helper, as this one is shared by the viewset, the invoice spec and `sync_invoice_items`.
-- Test an optional FK with `obj.performer_actor_id`. `obj.performer_actor` loads the row.
+- Check an optional FK with `obj.performer_actor_id`. `obj.performer_actor` loads the row.
 
 ## Billing
 
 - A draft invoice shows its charge items live. Once it leaves draft it shows `charge_items_copy`, so a later edit to a charge item must not change it.
-- Totals are worked out in this order: base, surcharges, discounts on base plus surcharges, then tax on the price **after** discounts.
+- Add surcharges to the base price, apply discounts to that sum and calculate tax on the discounted price.
 - Each component is rounded with `care_round` as it is calculated, and the totals add up rounded values. Only the invoice's gross total uses the `INVOICE_FINAL_AMOUNT_*` settings. Moving a rounding step changes real bills.
 - Money is `Decimal` from input to storage. Convert values read from JSON with `convert_to_decimal`.
 - Under the account lock, use `InvoiceViewSet.validate_items_for_attachment` to check requested IDs and status. New items must be billable. Items already billed to this invoice can stay. `validate_charge_item_ownership` checks the invoice pointer alone.
@@ -150,8 +70,11 @@ Prefetch(
 
 ## Constraints and data migrations
 
-- Decide whether a soft-deleted key can be reused. `DetectedIssueResource` allows reuse with `condition=models.Q(deleted=False)`. `SchedulableResource` keeps its constraints across deleted rows. Test the intended behaviour after deletion.
-- Put the columns you look up by first. `DetectedIssueResource` was reordered to `resource_type, resource_id, detected_issue`, so that the constraint's index also serves the lookup by resource.
-- A check in `validate_data` gives the user a clear message, but two requests can pass it at the same time. Add the constraint too when a duplicate would do harm.
-- When existing rows may break a new constraint, fix them first in the same migration, as `0083_inventoryitem_unique_active_inventory_product_location` does. It merges the duplicates, moves the rows that pointed at them, calls `schema_editor.connection.check_constraints()`, and then adds the constraint.
-- In `RunPython`, get models from `apps.get_model(...)`, give it a reverse function or `migrations.RunPython.noop`, and work through large tables in batches (`0056_monetary_components_float_to_decimal`).
+- Check which migrations have run on shared deployments before folding branch migrations together. For deployed migrations add a new one. Check what old rows will contain and backfill only what the new code needs.
+- Use `apps.get_model` in `RunPython`. Name the known relations explicitly. A small lookup table can use one update. Batch large tables as in `0056_monetary_components_float_to_decimal`. Supply a reverse function or `migrations.RunPython.noop` where appropriate.
+- A validation check can race with another request. Use a database constraint when duplicates would corrupt data. Decide whether a soft-deleted key can be reused. Put the fields you look up by first, as in `DetectedIssueResource`.
+- [Migration 0083](../care/emr/migrations/0083_inventoryitem_unique_active_inventory_product_location.py) merges duplicate stock rows, moves the two known references, checks deferred constraints and then adds the unique constraint.
+
+## Check the history
+
+Use `git log -G "taxable_price = " -- care/emr/resources/charge_item/` to find edits to the calculation. Read the later fixes too. The tax base moved to the price before discount in [2e789b7](https://github.com/ohcnetwork/care/commit/2e789b78e) and back to the discounted price in [2bbdb74](https://github.com/ohcnetwork/care/commit/2bbdb74b5).

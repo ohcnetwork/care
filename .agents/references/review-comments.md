@@ -55,7 +55,7 @@ These excerpts from Care reviews in 2025 and 2026 record decisions about individ
 - "Use the cached function instead." and "Use the audit serialize function instead." ([3437](https://github.com/ohcnetwork/care/pull/3437))
 - "Introduce Pagination" ([3617](https://github.com/ohcnetwork/care/pull/3617))
 - "Release the lock only after the transaction is comitted. move to on_commit hook" ([3783](https://github.com/ohcnetwork/care/pull/3783))
-- "Lets use locks in redis instead of select_for_update" ([3632](https://github.com/ohcnetwork/care/pull/3632)). Billing and order locks have since moved to database locks inside the classes in `care/emr/locks/`, so use those classes.
+- "Lets use locks in redis instead of select_for_update" ([3632](https://github.com/ohcnetwork/care/pull/3632)). `AccountLock` and `InvoiceCreateLock` use database rows and normally last through the transaction. `InvoiceLock` and `ChargeItemLock` use Redis and release on context exit. Check the [lock used by each writer](../data-integrity.md#locks).
 - "Lets hard delete, no point in keeping these", on expired OTP rows ([3632](https://github.com/ohcnetwork/care/pull/3632))
 - "Locks are useless unless the booking logic also uses the same lock" ([2711](https://github.com/ohcnetwork/care/pull/2711))
 - "Lets not do searches in JSON fields" ([3162](https://github.com/ohcnetwork/care/pull/3162))

@@ -1,6 +1,24 @@
 # Before and after
 
-These come from commits in this repository that reworked existing code, trimmed for length. Expect the same changes to be asked of your diff. The pattern across all of them: fewer branches, fewer names, and errors raised instead of returned.
+These examples illustrate patterns from CARE changes. Check what the current caller relies on before copying one. Some of the original changes also changed the API.
+
+## A field the base spec already handles
+
+[ScheduleWriteSpec](../care/emr/resources/scheduling/schedule/spec.py) lets a client omit or clear `encounter_type`. The field name matches the model, so the base class can write it.
+
+```python
+# unnecessary for this field
+encounter_type: ClassChoices | None = None
+
+def perform_extra_deserialization(self, is_update, obj):
+    if "encounter_type" in self.model_fields_set:
+        obj.encounter_type = self.encounter_type
+
+# current ScheduleWriteSpec
+encounter_type: ClassChoices | None | MISSING = MISSING
+```
+
+[Adding a questionnaire reference](https://github.com/ohcnetwork/care/commit/cdc603dd0) used the same pattern. Only the separate metadata response needed an explicit entry.
 
 ## Error responses built by hand become a raise
 
@@ -151,30 +169,27 @@ def authorize_update(self, request_obj, model_instance):
 
 ## A field that can't change leaves the update spec
 
-[3557527](https://github.com/ohcnetwork/care/commit/35575271b). The check and its test were deleted. `encounter_class` moved from the base spec to the create and list specs.
+[3557527](https://github.com/ohcnetwork/care/commit/35575271b) moved `encounter_class` from the base spec to the create and list specs. Updates can no longer change it. The view also stopped raising `"Encounter class cannot be changed"` when a client submitted a different value. Check whether clients depend on rejection before removing a guard.
+
+## Clearing a relation without changing unrelated edits
+
+[4092aa8](https://github.com/ohcnetwork/care/commit/4092aa8ce) made `managing_organization: UUID4 | None` required. This lets the client clear the relation with `null`, but an older client that omits the field now fails validation.
+
+When omission must still work, follow [ImmunizationWriteSpec](../care/emr/resources/immunisation/immunization.py). Unlike a plain field, an FK needs an explicit lookup.
 
 ```python
-# before, in the viewset
-elif model_obj.encounter_class != instance.encounter_class:
-    raise ValidationError("Encounter class cannot be changed")
-```
-
-## A field that has to be cleared loses its default
-
-[4092aa8](https://github.com/ohcnetwork/care/commit/4092aa8ce), and the same fix in [532cec4](https://github.com/ohcnetwork/care/commit/532cec446) and [7ab35ab](https://github.com/ohcnetwork/care/commit/7ab35abd9). With `= None`, sending `null` did nothing.
-
-```python
-# before
-managing_organization: UUID4 | None = None
-
-# after
-managing_organization: UUID4 | None
+location: UUID4 | None | MISSING = MISSING
 
 def perform_extra_deserialization(self, is_update, obj):
-    if self.managing_organization:
-        obj.managing_organization = get_object_or_404(...)
-    else:
-        obj.managing_organization = None
+    if self.location is not MISSING:
+        obj.location = (
+            get_object_or_404(
+                FacilityLocation, external_id=self.location, facility=obj.facility
+            )
+            if self.location is not None
+            else None
+        )
+    return super().perform_extra_deserialization(is_update, obj)
 ```
 
 ## A query per row becomes a cached read, in the same order
@@ -202,7 +217,7 @@ for user_id in user_mapping:
     )
 ```
 
-For a model without a cached spec, fetch the rows with one `filter(id__in=ids)`, put them in a dict by id, and loop over `ids`.
+The mapping keeps one entry per user. If duplicates are meaningful, iterate the original list. For a model without a cached spec, fetch the rows with one `filter(id__in=ids)`, put them in a dict by id, and loop over `ids`.
 
 ## Smaller edits that come up often
 

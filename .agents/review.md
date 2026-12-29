@@ -1,6 +1,8 @@
 # Review a Care change
 
-Read the whole diff, including deletions and tests. Identify the behaviour that should change and what must keep working. Follow the changed path from the caller through the spec, viewset, authorization handler and model as applicable. Compare it with the closest working path in the same resource.
+Review the scope requested. For staged changes use `git diff --cached`. For unstaged changes use `git diff`. For an MR compare the current branch with its actual base, usually `git diff origin/develop...HEAD`. Include deletions and tests. On a re-review read the current diff from scratch and verify previous findings against it.
+
+Identify the behaviour that should change and what must keep working. Trace the caller, spec, viewset, authorization handler, saved row and response. Compare with the base to distinguish a regression from a pre-existing issue. Respect intentional changes and issues the user has deferred.
 
 Check these in order. Skip checks the diff cannot affect.
 
@@ -13,13 +15,13 @@ Check these in order. Skip checks the diff cannot affect.
 ## 2. Can a failed or concurrent request leave the wrong state?
 
 - Find the first write and the last operation that can fail. Try an invalid second item. Can the EMR handler turn the exception into a response after the first write? Let the exception escape the `atomic()` block covering the dependent writes.
-- Trace both writers. They must lock the same resource and read mutable state under the lock. Use the resource's current lock class. For a Redis lock, check release after commit and cleanup on failure.
+- For a race, describe both writers and the sequence that breaks the operation. Check that they lock the same resource and read mutable state under the lock. Use the resource's current lock class. For a Redis lock, check release after commit and cleanup on failure.
 - Check what `save()` derives, what `update_fields` persists and which caches need refreshing. Verify whether a bulk update skips those hooks or a queryset delete hard-deletes rows meant to be retained. See [data integrity](data-integrity.md).
 
 ## 3. What happens to existing callers and rows?
 
 - Update one unrelated field. Trace an omitted field, explicit `null` and a valid false or empty value through validation and persistence. Can the user still clear the value? Can a default silently clear it for them?
-- Follow nullable relations and old JSON keys. Check changed response shapes, enum values, migrations and configuration against existing clients and deployments. For a removed guard or limit, find what it protected before calling it redundant.
+- Try the request the current frontend sends, including unchanged status values. Follow nullable relations and old JSON keys. Check changed response shapes, enum values, migrations and configuration against existing clients and deployments. For a removed guard or limit, find what it protected before calling it redundant.
 
 ## 4. How many queries does the caller need?
 
@@ -41,10 +43,10 @@ Read the existing tests first. Name the smallest missing case and the expected r
 
 ## Write the review
 
-Lead with the highest impact finding. Anchor each comment to a changed line. In one or two sentences give the trigger, consequence and smallest correction you can support from the code.
+For a review request, report findings and leave the code untouched unless asked to fix it. Lead with the highest impact finding. Anchor each comment to a changed line. In one or two sentences give the trigger, consequence and smallest correction you can support from the code.
 
 > Updating only the address also clears the recorded date of death because the omitted field defaults to `None`. Only assign it when the request includes the field.
 
-Separate optional simplifications from behaviour changes. Combine repeated instances of the same issue. Drop speculative findings and generic requests for tests. If nothing needs changing, say so.
+Keep findings within the requested severity and scope. Separate optional simplifications from behaviour changes. Combine repeated instances of the same issue. Drop speculative findings and generic requests for tests. If nothing needs changing, say so.
 
 [Historical comments](references/review-comments.md) are optional background for maintainers.
