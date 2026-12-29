@@ -8,7 +8,7 @@ Read the guide that fits the task:
 - [`.agents/new-feature.md`](.agents/new-feature.md): how to lay out a new resource or an extensible feature. Read it before you add a model with its own API.
 - [`.agents/data-integrity.md`](.agents/data-integrity.md): transactions, locks, caches, billing and data migrations. Read it before you change code that does any of these.
 - [`.agents/testing.md`](.agents/testing.md): tests for locks, rollbacks, query counts and valuesets.
-- [`.agents/review.md`](.agents/review.md): what maintainers ask for in review. Read it before you review a diff.
+- Read the [review checklist](.agents/review.md) before reviewing a diff or handing over a change.
 
 ## What is CARE?
 
