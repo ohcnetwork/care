@@ -119,6 +119,71 @@ class QuestionnaireEngineValidationTests(SimpleTestCase):
             with self.subTest(results=results), self.assertRaises(ValidationError):
                 validate_questionnaire_response(questionnaire, results)
 
+    def test_required_answers_must_hold_a_value(self):
+        unit = {"system": "http://unitsofmeasure.org", "code": "kg"}
+        blanks = [{}, {"value": None}, {"value": ""}, {"value": "  "}]
+        cases = [
+            (question_type, [blank])
+            for question_type in ("text", "integer", "decimal", "boolean", "date")
+            for blank in blanks
+        ]
+        cases += [
+            ("choice", [{"value": None}]),
+            ("quantity", [{"unit": unit}]),
+            ("quantity", [{"unit": unit, "coding": unit}]),
+            ("integer", [{"value": None}, {"value": None}]),
+        ]
+        for question_type, values in cases:
+            required = self.question("value", question_type, required=True)
+            child = self.question("value", question_type)
+            group = self.question("group", "group", required=True, questions=[child])
+            for question, answered in ((required, required), (group, child)):
+                with (
+                    self.subTest(type=question["type"], values=values),
+                    self.assertRaises(ValidationError) as error,
+                ):
+                    validate_questionnaire_response(
+                        self.questionnaire([question]),
+                        [self.answer(answered, values=values)],
+                    )
+                self.assertEqual(
+                    error.exception.detail["errors"],
+                    [
+                        {
+                            "question_id": answered["id"],
+                            "type": "values_missing",
+                            "msg": "No value provided for question",
+                        }
+                    ],
+                )
+
+    def test_required_answers_accept_codings_and_partly_blank_repeats(self):
+        coding = {"system": "http://snomed.info/sct", "code": "386661006"}
+        choice = self.question("symptom", "choice", required=True)
+        scores = self.question("scores", "integer", required=True, repeats=True)
+        falsy = self.question("urgent", "boolean", required=True)
+        zero = self.question("count", "integer", required=True)
+        result = validate_questionnaire_response(
+            self.questionnaire([choice, scores, falsy, zero]),
+            [
+                self.answer(choice, values=[{"coding": coding}]),
+                self.answer(scores, values=[{"value": None}, {"value": "3"}]),
+                self.answer(falsy, "false"),
+                self.answer(zero, "0"),
+            ],
+        )
+        self.assertEqual(
+            result.cleaned_response,
+            {"symptom": {"coding": coding}, "scores": [3], "urgent": False, "count": 0},
+        )
+
+    def test_optional_answers_can_be_blank(self):
+        optional = self.question("count", "integer")
+        result = validate_questionnaire_response(
+            self.questionnaire([optional]), [self.answer(optional, None)]
+        )
+        self.assertEqual(result.cleaned_response, {})
+
     def test_invalid_scalar_types_are_rejected(self):
         for question_type in ("integer", "decimal", "boolean", "date"):
             with self.subTest(question_type=question_type):

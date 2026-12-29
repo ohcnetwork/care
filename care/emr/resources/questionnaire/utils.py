@@ -79,6 +79,18 @@ def check_required(questionnaire, questionnaire_ref):
     return False
 
 
+def is_answered(value, value_type):
+    """
+    Check if a submitted value holds an answer.
+
+    A coding is an answer by itself, except for a quantity, where it only
+    describes the unit.
+    """
+    if value.value is not None and value.value.strip():
+        return True
+    return value_type != QuestionType.quantity.value and value.coding is not None
+
+
 def get_valid_choices(question):
     """
     Extracts valid choices from a choice question dictionary.
@@ -293,7 +305,8 @@ def validate_question_result(  # noqa: PLR0911, PLR0912
             return
         values = responses[questionnaire["id"]].values
         # Case when the question is answered but is empty
-        if not values and check_required(questionnaire, questionnaire_mapping):
+        has_answer = any(is_answered(value, questionnaire["type"]) for value in values)
+        if not has_answer and check_required(questionnaire, questionnaire_mapping):
             err = "No value provided for question"
             errors.append(
                 {
