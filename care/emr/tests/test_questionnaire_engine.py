@@ -13,6 +13,7 @@ from care.emr.models.facility_resource import (
 from care.emr.models.observation import Observation
 from care.emr.models.questionnaire import Questionnaire, QuestionnaireResponse
 from care.emr.resources.questionnaire.utils import (
+    create_observation_spec,
     handle_resource_response,
     handle_response,
     is_question_enabled,
@@ -311,6 +312,37 @@ class QuestionnaireEngineValidationTests(SimpleTestCase):
         ]
         self.assertTrue(self._is_enabled_for(controller, values, "greater", 10))
         self.assertFalse(self._is_enabled_for(controller, values, "less", 10))
+
+    def test_observation_uses_the_unit_of_the_answer(self):
+        kilogram = {
+            "system": "http://unitsofmeasure.org",
+            "code": "kg",
+            "display": "kilogram",
+        }
+        pound = {
+            "system": "http://unitsofmeasure.org",
+            "code": "[lb_av]",
+            "display": "pound",
+        }
+        cases = [
+            ("answer unit differs from default", {"unit": kilogram}, pound, pound),
+            ("no default unit", {}, pound, pound),
+            ("answer without a unit", {"unit": kilogram}, None, kilogram),
+        ]
+        for name, question_unit, answer_unit, expected in cases:
+            # The unit is sent with and without a coding
+            for coding in (pound, None):
+                with self.subTest(name, coding=coding):
+                    question = self.question("weight", "quantity", **question_unit)
+                    response = QuestionnaireSubmitResult(
+                        question_id=question["id"],
+                        values=[
+                            {"value": "150", "unit": answer_unit, "coding": coding}
+                        ],
+                    )
+                    [observation] = create_observation_spec(question, response)
+                    self.assertEqual(observation["value"]["value"], "150")
+                    self.assertEqual(observation["value"]["unit"], expected)
 
 
 class QuestionnaireEnginePersistenceTests(CareAPITestBase):
