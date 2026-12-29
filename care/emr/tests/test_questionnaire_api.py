@@ -4,6 +4,7 @@ from django.conf import settings
 from django.urls import reverse
 
 from care.emr.models.observation import Observation
+from care.emr.models.questionnaire import QuestionnaireResponse
 from care.emr.resources.questionnaire.spec import QuestionType
 from care.security.permissions.questionnaire import QuestionnairePermissions
 from care.utils.tests.base import CareAPITestBase
@@ -293,6 +294,69 @@ class QuestionnaireValidationTests(QuestionnaireTestBase):
                     )
                 else:
                     self.assertIn(f"Invalid {question_type}", error["msg"])
+
+    def test_invalid_numeric_answers_return_type_error(self):
+        """
+        An invalid quantity, or an invalid answer after the first one on a repeating
+        question, must give the usual 400 type error, not a server error.
+        """
+        unit = {"system": "http://unitsofmeasure.org", "code": "kg", "display": "kg"}
+        response = self.client.post(
+            self.base_url,
+            with_question_ids(
+                {
+                    "title": "Numeric answers",
+                    "slug": "ques-numeric-answers",
+                    "description": "Questionnaire with numeric answers",
+                    "status": "active",
+                    "subject_type": "patient",
+                    "auth_context": "instance",
+                    "organizations": [str(self.organization.external_id)],
+                    "questions": [
+                        {
+                            "link_id": "1",
+                            "type": "quantity",
+                            "text": "Weight",
+                            "answer_option": [{"value": "kg", "display": "kg"}],
+                        },
+                        {
+                            "link_id": "2",
+                            "type": "integer",
+                            "text": "Pain scores",
+                            "repeats": True,
+                        },
+                    ],
+                }
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.json())
+        self.questionnaire_data = response.json()
+        weight, scores = self.questionnaire_data["questions"]
+
+        for question, values in (
+            (weight, [{"value": "abc", "unit": unit}]),
+            (weight, [{"value": "NaN", "unit": unit}]),
+            (scores, [{"value": "3"}, {"value": "abc"}]),
+        ):
+            with self.subTest(question_type=question["type"], values=values):
+                payload = self._create_submission_payload(question["id"], None)
+                payload["results"][0]["values"] = values
+                status_code, response_data = self._submit_questionnaire(payload)
+                self.assertEqual(status_code, 400, response_data)
+                self.assertEqual(
+                    response_data["errors"],
+                    [
+                        {
+                            "type": "type_error",
+                            "question_id": question["id"],
+                            "msg": f"Invalid {question['type']}",
+                        }
+                    ],
+                )
+        self.assertFalse(
+            QuestionnaireResponse.objects.filter(patient=self.patient).exists()
+        )
 
     def test_submit_inactive_questionnaire(self):
         """

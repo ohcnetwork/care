@@ -129,6 +129,59 @@ class QuestionnaireEngineValidationTests(SimpleTestCase):
                         [self.answer(question, "invalid")],
                     )
 
+    def test_numbers_that_cannot_be_stored_are_rejected(self):
+        unit = {"system": "http://unitsofmeasure.org", "code": "kg"}
+        for question_type in ("decimal", "quantity"):
+            question = self.question("weight", question_type)
+            for value in ("invalid", "", "NaN", "Infinity", "1e400"):
+                with self.subTest(question_type=question_type, value=value):
+                    with self.assertRaises(ValidationError) as error:
+                        validate_questionnaire_response(
+                            self.questionnaire([question]),
+                            [
+                                self.answer(
+                                    question, values=[{"value": value, "unit": unit}]
+                                )
+                            ],
+                        )
+                    self.assertEqual(
+                        error.exception.detail["errors"],
+                        [
+                            {
+                                "type": "type_error",
+                                "question_id": question["id"],
+                                "msg": f"Invalid {question_type}",
+                            }
+                        ],
+                    )
+
+    def test_every_repeated_answer_is_validated(self):
+        unit = {"system": "http://unitsofmeasure.org", "code": "kg"}
+        for question_type, valid in (
+            ("integer", "1"),
+            ("decimal", "1.5"),
+            ("quantity", "70"),
+            ("date", "2026-01-01"),
+        ):
+            question = self.question("value", question_type, repeats=True)
+            questionnaire = self.questionnaire([question])
+            answers = [{"value": valid, "unit": unit}, {"value": valid, "unit": unit}]
+            with self.subTest(question_type=question_type):
+                result = validate_questionnaire_response(
+                    questionnaire, [self.answer(question, values=answers)]
+                )
+                self.assertEqual(len(result.cleaned_response["value"]), 2)
+
+                answers[1]["value"] = "invalid"
+                with self.assertRaises(ValidationError) as error:
+                    validate_questionnaire_response(
+                        questionnaire, [self.answer(question, values=answers)]
+                    )
+                self.assertEqual(
+                    error.exception.detail["errors"][0]["msg"],
+                    f"Invalid {question_type}",
+                )
+
     def test_inactive_and_empty_submissions_keep_the_engine_errors(self):
         question = self.question("reason")
         inactive = self.questionnaire([question])
