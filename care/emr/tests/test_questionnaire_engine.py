@@ -25,6 +25,7 @@ from care.emr.resources.questionnaire_response.spec import (
     QuestionnaireResponseSubmission,
     QuestionnaireSubmitRequest,
     QuestionnaireSubmitResult,
+    QuestionnaireSubmitResultValue,
 )
 from care.utils.tests.base import CareAPITestBase
 
@@ -121,7 +122,14 @@ class QuestionnaireEngineValidationTests(SimpleTestCase):
 
     def test_required_answers_must_hold_a_value(self):
         unit = {"system": "http://unitsofmeasure.org", "code": "kg"}
-        blanks = [{}, {"value": None}, {"value": ""}, {"value": "  "}]
+        blanks = [
+            {},
+            {"value": None},
+            {"value": ""},
+            {"value": "  "},
+            # Only a choice can be answered with a coding
+            {"coding": unit},
+        ]
         cases = [
             (question_type, [blank])
             for question_type in ("text", "integer", "decimal", "boolean", "date")
@@ -516,6 +524,42 @@ class QuestionnaireEnginePersistenceTests(CareAPITestBase):
         self.assertFalse(FacilityResourceQuestionnaireResponse.objects.exists())
         self.assertFalse(Observation.objects.exists())
         self.assertFalse(FacilityResourceObservation.objects.exists())
+
+    def test_blank_values_are_not_saved_over_repeated_answers(self):
+        for form in (self.encounter_form, self.facility_form):
+            form.questions[0].update(repeats=True, required=False)
+            form.save()
+        for temperatures, expected in (
+            (("37.5", None), {"value": "37.5"}),
+            ((None, "37.5"), {"value": "37.5"}),
+            # An optional question left blank still saves an empty observation
+            ((None,), {}),
+        ):
+            encounter_submission, facility_submission = self.submissions()
+            for submission in (encounter_submission, facility_submission):
+                submission.results[0].values = [
+                    QuestionnaireSubmitResultValue(value=temperature)
+                    for temperature in temperatures
+                ]
+            with self.subTest(temperatures=temperatures):
+                encounter_response = handle_response(
+                    self.encounter_form, encounter_submission, self.user
+                )
+                facility_response = handle_resource_response(
+                    self.facility_form, facility_submission, self.user, self.facility
+                )
+                self.assertEqual(
+                    Observation.objects.get(
+                        questionnaire_response=encounter_response
+                    ).value,
+                    expected,
+                )
+                self.assertEqual(
+                    FacilityResourceObservation.objects.get(
+                        questionnaire_response=facility_response
+                    ).value,
+                    expected,
+                )
 
     def test_ordinary_actions_exclude_disabled_answers_in_repeating_groups(self):
         controller = {

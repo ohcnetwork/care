@@ -83,12 +83,11 @@ def is_answered(value, value_type):
     """
     Check if a submitted value holds an answer.
 
-    A coding is an answer by itself, except for a quantity, where it only
-    describes the unit.
+    A coding is an answer by itself only for a choice. Other types need a value.
     """
     if value.value is not None and value.value.strip():
         return True
-    return value_type != QuestionType.quantity.value and value.coding is not None
+    return value_type == QuestionType.choice.value and value.coding is not None
 
 
 def get_valid_choices(question):
@@ -406,10 +405,17 @@ def create_observation_spec(questionnaire, response, parent_id=None):
         spec["effective_datetime"] = timezone.now()
         spec["value"] = {}
         return [spec]
+    has_answer = any(
+        is_answered(value, questionnaire["type"])
+        for value in getattr(response, "values", [])
+    )
     observations = []
     if getattr(response, "values", []):
         observation = {}
         for value in response.values:
+            # A blank value is only saved when the whole answer is blank
+            if has_answer and not is_answered(value, questionnaire["type"]):
+                continue
             observation = spec.copy()
             observation["id"] = str(uuid.uuid4())
             if questionnaire["type"] == QuestionType.choice.value and value.coding:
