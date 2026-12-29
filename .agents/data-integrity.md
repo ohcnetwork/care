@@ -91,7 +91,7 @@ The `.all()` matters. `list(queryset)` a second time returns the cached rows wit
 
 ### More than one row
 
-- Pass every account to one `AccountLock([...])` call (it has to be a list), and every stock row to one `lock_inventory_items(...)`. They lock in primary key order.
+- Keep single and batch callers on the same lock. `AccountLock(account)` accepts one instance and `AccountLock([...])` takes a list of instances, including repeats. Pass all stock rows to one `lock_inventory_items(...)`. Both lock in primary key order.
 - When you need several kinds of lock, take them in the order the existing code does: dispense or delivery order, then stock, then account, then invoice.
 - Contention raises `ObjectLocked`. The default HTTP status is 423. Supply delivery creation translates it to a validation error, and upsert returns 400 for handled errors. Preserve the endpoint’s response and test rollback.
 
@@ -133,7 +133,7 @@ Prefetch(
 )
 ```
 
-- Use `select_related` for small parents, and `Prefetch` with `defer` when the parent has a snapshot or history column.
+- Use `select_related` for small parents when each row can have its own copy. If reading a shared parent can refresh a cache, use `prefetch_related` to share the instance. In the same helper, `"charge_item_definition__category"` is prefetched separately so a missing parent cache refreshes once. [Measure both reads and writes](testing.md#query-counts-one-row-against-several).
 - Defer only what the spec never reads. A deferred field that is read costs one query per row.
 - When two places serialize the same rows, share the queryset helper, as this one is shared by the viewset, the invoice spec and `sync_invoice_items`.
 - Test an optional FK with `obj.performer_actor_id`. `obj.performer_actor` loads the row.

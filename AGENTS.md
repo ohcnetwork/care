@@ -92,13 +92,13 @@ pre-commit run --all-files     # local full-file check; CI uses --from-ref/--to-
 
 ### Before you write
 
-1. Open the closest existing resource and copy its shape. A new filter should look like the filter above it.
+1. Start with the closest working example in this checkout. Follow it from the caller to the saved row and back to the response. A new filter should look like the filter above it. For a field or a permission, find a neighbour with the same behaviour, even if another one has a closer name.
 2. Look for the helper before you write one. These are the ones people miss:
 
    | Need | Use |
    | --- | --- |
    | Fetch or 404 | `get_object_or_404` from `care.utils.shortcuts`, not from Django |
-   | Render a user | `model_from_cache(UserSpec, id=obj.user_id)` |
+   | Look up a cached user | `model_from_cache(UserSpec, id=obj.user_id)`. Check the response shape before replacing a serializer. |
    | `created_by` / `updated_by` in a spec | `cls.serialize_audit_users(mapping, obj)` |
    | Comma-separated filter | `MultiSelectFilter` |
    | Is-null filter | `NullFilter` |
@@ -166,6 +166,7 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 
 ### Viewsets and authorization
 
+- Read the existing early returns in order. Keep unconditional denials, role exceptions and state checks in that order unless the policy changes. In `QuestionnaireResponseViewSet.authorize_update`, an errored response blocks everyone, then superusers return before the time and submission checks. Moving a check over either return changes who can edit. Never infer a new bypass from another endpoint.
 - Always use the result of `AuthorizationController.call`. A `can_*` method returns a boolean: `if not AuthorizationController.call(...): raise PermissionDenied(...)`. For a `get_*` method, use the returned queryset or collection directly. An empty result can be valid. A bare call checks nothing.
 - Authorize against the object (`model_instance.facility`), not an id from the URL. On update, never take the patient from the URL.
 - On nested routes, check permission first, then check that the object belongs to the parent in the URL. The other order tells someone without access that the object exists.
@@ -184,6 +185,8 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 
 ### Specs
 
+- Match the model, migration and create, read and update specs together. Check what omission, `null` and `""` each do. For example, a detected issue's note can start as `None`. On update, `note: str | MISSING = MISSING` keeps an omitted note, accepts an empty string and rejects `null`. Test the saved value after reloading it.
+- Read the validators on a type before reusing it. `PeriodSpec` in `care/emr/resources/base.py` requires aware dates and rejects an end before the start. `Period` in `care/emr/resources/common/period.py` accepts those dates. Match the validation the caller expects and test an invalid value too.
 - Validate in pydantic (`field_validator`, `model_validator`), not in the view. If it needs the user, pass it through the context.
 - If a field can't change after create, leave it out of the update spec instead of accepting it and raising. Do the same when an edit would need a lot of extra validation, because the user can delete and recreate.
 - `de_serialize` drops any value equal to the field's default. On an update, `active: bool = True` can't be switched back to `True`, and `note: str | None = None` can't be cleared. Two ways to fix it:
@@ -191,7 +194,7 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
   - Use `| MISSING = MISSING` when leaving the field out should mean no change.
 - Never clear a value that way while the field still has `= None`. `None` then also means the client left it out, so an unrelated edit wipes saved data.
 - Keep list specs small, with no per-row permissions. Put expensive fields in the retrieve spec, which extends the read spec and calls `super().perform_extra_serialization(mapping, obj)`. Expose only what the client needs. OTP (patient-facing) APIs get their own specs.
-- Every key you set in `mapping` must be a field on that spec, serialized from the right object. A nested spec needs `.to_json()`: `mapping["patient"] = PatientListSpec.serialize(obj.patient).to_json()`.
+- Declare the fields you put in `mapping` on the read spec and check the final JSON for list and detail. A nested spec uses `PatientListSpec.serialize(obj.patient).to_json()`. That drops `meta` and converts values to JSON. `model_from_cache` returns a mapping or `None` and can retain `meta`. When overriding a hook, follow `super()` through any renderer mixins so stored fields go through the renderer.
 - Return codes and enum values, not display labels or messages. The frontend holds the text.
 - Hand data from spec to viewset on a private attribute: `obj._tags = self.tags  # noqa: SLF001`.
 
@@ -201,7 +204,8 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 - For a list you filter on, store ids in an `ArrayField(models.IntegerField(), default=list)` and query it with `__overlap`. Avoid filtering inside a `JSONField`. Keep a cache like this in step from `save()` or a `sync_*_cache` method.
 - `.delete()` on an object is a soft delete, but on a queryset it removes the rows. To soft delete in bulk, use `.update(deleted=True)`.
 - When you save one field, use `save(update_fields=[...])`, and name every field that `save()` derives from it: `["care_team", "care_team_users"]`. Read a JSON dict with `.get(key, default)`, because old rows won't have the key.
-- Include the migration in the same change, and give a new column a default that keeps existing rows behaving as they do now.
+- Include the migration in the same change. Check what existing rows will contain before choosing a nullable column, a default or a backfill.
+- When rows share a related object, [test with its cache empty](.agents/testing.md#query-counts-one-row-against-several). A join can create a separate Python object per row and repeat a cache refresh on every one.
 - Don't run two queries when one will do. Use `.exists()` instead of fetching ids to test them, and never `.exists()` followed by `.count()`. Paginate lists. When a spec loops over ids, fetch the rows in one query, map them by id, and loop over the ids so that the order stays the same.
 - Leave out `field_name` on a filter when it equals the filter's name. Match identifiers with `iexact`, names with `icontains`.
 - A tunable goes in `config/settings/config.py` as `env.int("NAME", default=...)`. The default keeps existing deployments behaving as they do now, so a risky feature is off by default.
@@ -285,7 +289,7 @@ A typical resource touches these pieces:
 - Cover every new branch. Add to the resource's existing test file, and reuse the URL and data helpers already in the class.
 - One test per behaviour, named for the case: `test_update_note_with_invalid_thread_without_write_permission`. No docstrings, no comments that narrate the steps.
 - Check the status code as a number, then the message or the few fields that matter: `self.assertContains(response, "Thread does not belong to the patient", status_code=400)`.
-- For anything with access control, test the denied case too, including another patient's or facility's data.
+- Test allowed and denied access, including another patient's or facility's data. If a role exception meets a state restriction, exercise the combination with the real handler.
 - After a rejected write, reload the object and check that nothing changed.
 - Mock external services such as SMS. When you remove behaviour, remove its tests.
 

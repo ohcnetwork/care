@@ -12,7 +12,7 @@ self.item.refresh_from_db()
 self.assertEqual(self.item.title, "Original consultation")
 ```
 
-When one item of several fails, test it in both positions, first and last. The bug is usually in what happened to the items before it.
+When one item of several fails, test it first and last. Check the saved state of every affected row. To prove rollback, make a later operation fail after a confirmed write. A batch that rejects all the input before writing only proves validation.
 
 `ATOMIC_REQUESTS` is off in the test settings. To test what a real request keeps or drops, use `TransactionTestCase` and turn it on in `setUpClass`, as `test_upsert_transactions.py` does.
 
@@ -42,7 +42,8 @@ with CaptureQueriesContext(connection) as several:
 self.assertEqual(len(several), len(single))
 ```
 
-- Warm the caches first, or the first run counts queries that the second one doesn't make.
+- Warm unrelated caches equally for both runs. For a cache the change affects, run both sizes again with that cache empty. Clear it before **each** size and fetch fresh objects.
+- Give several rows the same related object. Capture the queries while rendering them. Count reads and writes separately and verify the nested value on every row. See `test_shared_category_refreshes_its_missing_parent_cache_once` in `test_charge_item_serialization_queries.py`.
 - Check the returned values as well. A faster query that returns the wrong amount is worse.
 - A fixed number is fine for a small helper such as `charge_items_for_serialization`. If the point was to stop loading a column, also check that its name is missing from `query["sql"]`.
 
