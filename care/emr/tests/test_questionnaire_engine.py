@@ -369,13 +369,16 @@ class QuestionnaireEnginePersistenceTests(CareAPITestBase):
             questions=deepcopy(self.questions),
         )
 
-    def submissions(self, temperature="37.5"):
+    def submissions(self, *temperatures):
         submission = QuestionnaireResponseSubmission.model_validate(
             {
                 "results": [
                     {
                         "question_id": self.temperature_id,
-                        "values": [{"value": temperature}],
+                        "values": [
+                            {"value": temperature}
+                            for temperature in temperatures or ("37.5",)
+                        ],
                     },
                     {
                         "question_id": self.urgent_id,
@@ -438,6 +441,82 @@ class QuestionnaireEnginePersistenceTests(CareAPITestBase):
         self.assertEqual(facility_observation.facility, self.facility)
         self.assertEqual(self.encounter_form.questions, self.questions)
         self.assertEqual(self.facility_form.questions, self.questions)
+
+    def test_every_repeated_answer_is_saved_as_an_observation(self):
+        for form in (self.encounter_form, self.facility_form):
+            form.questions[0]["repeats"] = True
+            form.save()
+        encounter_submission, facility_submission = self.submissions("37.5", "38.1")
+        encounter_response = handle_response(
+            self.encounter_form, encounter_submission, self.user
+        )
+        facility_response = handle_resource_response(
+            self.facility_form, facility_submission, self.user, self.facility
+        )
+
+        for model, response in (
+            (Observation, encounter_response),
+            (FacilityResourceObservation, facility_response),
+        ):
+            with self.subTest(model=model.__name__):
+                observations = model.objects.filter(
+                    questionnaire_response=response
+                ).order_by("effective_datetime", "id")
+                self.assertEqual(
+                    [observation.value for observation in observations],
+                    [{"value": "37.5"}, {"value": "38.1"}],
+                )
+                for observation in observations:
+                    self.assertEqual(observation.main_code, self.code)
+
+    def test_repeated_answers_inside_groups_are_all_saved(self):
+        symptoms = {
+            "id": str(uuid4()),
+            "link_id": "symptoms",
+            "text": "Symptoms",
+            "type": "choice",
+            "repeats": True,
+            "code": {"system": "http://loinc.org", "code": "75325-1"},
+            "answer_option": [{"value": "Cough"}, {"value": "Fever"}],
+        }
+        group = {
+            "id": str(uuid4()),
+            "link_id": "assessment",
+            "text": "Assessment",
+            "type": "group",
+            "code": {"system": "http://loinc.org", "code": "51848-0"},
+            "questions": [symptoms],
+        }
+        submission, _ = self.submissions()
+        submission.results = [
+            QuestionnaireSubmitResult.model_validate(
+                {
+                    "question_id": symptoms["id"],
+                    "values": [{"value": "Cough"}, {"value": "Fever"}],
+                    "note": "Since Monday",
+                }
+            )
+        ]
+        expected = [{"value": "Cough"}, {"value": "Fever"}]
+
+        with self.subTest("as child observations"):
+            self.encounter_form.questions = [group]
+            response = handle_response(self.encounter_form, submission, self.user)
+            observations = Observation.objects.filter(questionnaire_response=response)
+            parent = observations.get(value_type="group")
+            children = observations.filter(value_type="choice").order_by("id")
+            self.assertEqual([child.value for child in children], expected)
+            for child in children:
+                self.assertEqual(child.parent, parent.external_id)
+                self.assertEqual(child.note, "Since Monday")
+
+        with self.subTest("as components"):
+            self.encounter_form.questions = [{**group, "is_component": True}]
+            response = handle_response(self.encounter_form, submission, self.user)
+            observation = Observation.objects.get(questionnaire_response=response)
+            self.assertEqual(
+                [component["value"] for component in observation.component], expected
+            )
 
     def test_existing_handlers_reject_invalid_answers_without_persisting_rows(self):
         encounter_submission, facility_submission = self.submissions("invalid")
