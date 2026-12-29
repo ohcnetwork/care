@@ -173,9 +173,9 @@ def perform_extra_deserialization(self, is_update, obj):
         obj.managing_organization = None
 ```
 
-## A query per row becomes one query
+## A query per row becomes a cached read, in the same order
 
-[2a9089a](https://github.com/ohcnetwork/care/commit/2a9089adc)
+It took two commits. [2a9089a](https://github.com/ohcnetwork/care/commit/2a9089adc) replaced the query per member with one `User.objects.filter(id__in=...)` and looped over the result, which returned the care team in whatever order the database chose. [cdfae36](https://github.com/ohcnetwork/care/commit/cdfae36c0) fixed that by looping over the ids.
 
 ```python
 # before
@@ -187,16 +187,18 @@ for member in obj.care_team:
         }
     )
 
-# after
+# after both
 user_mapping = {x["user_id"]: x for x in obj.care_team}
-for member in User.objects.filter(id__in=user_mapping.keys()):
+for user_id in user_mapping:
     care_team.append(
         {
-            "member": UserSpec.serialize(member).to_json(),
-            "role": user_mapping[member.id]["role"],
+            "member": model_from_cache(UserSpec, id=user_id),
+            "role": user_mapping[user_id]["role"],
         }
     )
 ```
+
+For a model without a cached spec, fetch the rows with one `filter(id__in=ids)`, put them in a dict by id, and loop over `ids`.
 
 ## Smaller edits that come up often
 

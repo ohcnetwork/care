@@ -6,6 +6,8 @@ Read the guide that fits the task:
 
 - [`.agents/rewrites.md`](.agents/rewrites.md): before and after examples. Read it before you clean up or refactor.
 - [`.agents/new-feature.md`](.agents/new-feature.md): how to lay out a new resource or an extensible feature. Read it before you add a model with its own API.
+- [`.agents/data-integrity.md`](.agents/data-integrity.md): transactions, locks, caches, billing and data migrations. Read it before you change code that does any of these.
+- [`.agents/testing.md`](.agents/testing.md): tests for locks, rollbacks, query counts and valuesets.
 - [`.agents/review.md`](.agents/review.md): what maintainers ask for in review. Read it before you review a diff.
 
 ## What is CARE?
@@ -102,15 +104,16 @@ pre-commit run --all-files     # local full-file check; CI uses --from-ref/--to-
    | Is-null filter | `NullFilter` |
    | Boolean filter that applies when the param is missing | `DefaultBooleanFilter(default=...)` |
    | Query param handled in `get_queryset` | `DummyBooleanFilter`, `DummyUUIDFilter`, `DummyCharFilter` (keeps it in the API schema) |
-   | Locking | a named class in `care/emr/locks/`, not an inline `select_for_update`. Every code path that writes the same data takes the same lock |
+   | Locking | a named class in `care/emr/locks/`, not an inline `select_for_update`. Every code path that writes the same data takes the same lock, and reads the rows again once it has it |
    | Rounding money | `care_round`, not `round()` |
 
 3. Ask whether it needs code at all. Configuration, a valueset or a plug comes before core code. Nothing specific to a product, a vendor or a region goes in core.
 4. If every viewset would need the change, put it in the base class once.
+5. Before a change to behaviour you don't know well, read the history of that file, including the later fixes: `git log -p -5 -- <file>`. A second read, a guard or a repeated permission check that looks redundant is often a fix for a real bug. Find the commit that added it before you remove it.
 
 ### Shape
 
-- **Keep it flat and inline.** Aim for functions of about 10 lines. Logic used once stays where it is used, as plain `if` blocks in the viewset hook. Pull out a function when a second caller needs it, and give it a plain name (`cancel_dispense_order`), not a `_private` one.
+- **Keep it flat and inline.** Most functions here are about 10 lines, but don't split one just to make it shorter. Logic used once stays where it is used, as plain `if` blocks in the viewset hook. Pull out a function when a second caller needs it, and give it a plain name (`cancel_dispense_order`), not a `_private` one.
 - **Use guard clauses, then the work:**
 
   ```python
@@ -163,19 +166,21 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 
 ### Viewsets and authorization
 
-- Always act on the result of `AuthorizationController.call`: `if not AuthorizationController.call(...): raise PermissionDenied(...)`. A bare call checks nothing.
+- Always use the result of `AuthorizationController.call`. A `can_*` method returns a boolean: `if not AuthorizationController.call(...): raise PermissionDenied(...)`. A `get_*` method returns a filtered queryset or a list, never a yes or no, so use what it returns. A bare call checks nothing.
 - Authorize against the object (`model_instance.facility`), not an id from the URL. On update, never take the patient from the URL.
 - On nested routes, check permission first, then check that the object belongs to the parent in the URL. The other order tells someone without access that the object exists.
 - Scope the lookup instead of checking afterwards: `get_object_or_404(ResourceCategory, slug=instance.category, facility=facility)`.
 - Compare ids (`model_instance.thread_id != thread.id`), which saves loading the related row. Don't fetch a row you already have.
 - In `perform_update`, `instance` already holds the new values. Read the saved row with `Invoice.objects.get(id=instance.id)`, not `self.get_object()`, which fails in an upsert.
-- `authorize_destroy` usually just calls `self.authorize_update(None, instance)`. End other overridden hooks with `return super().<hook>(...)`.
-- `get_queryset` runs for every action, so put checks that only apply to lists under `if self.action == "list":`.
+- `upsert` finds the row by id without calling `get_queryset`, so a check that is only in `get_queryset` is skipped. `authorize_update` has to be complete on its own, or `handle_update` has to look the row up through `get_queryset` again, as `ProcedureViewSet` does.
+- `authorize_destroy` usually just calls `self.authorize_update(None, instance)`, and the tag actions call `self.authorize_update({}, instance)`. If `authorize_update` reads a field of `request_obj`, allow for both. End other overridden hooks with `return super().<hook>(...)`.
+- `get_queryset` runs for every action, so put checks that only apply to lists under `if self.action == "list":`. An extra action that returns a collection needs the check too: add it to the condition (`{"list", "get_unique_reports"}`) or authorize inside the action.
 - In `get_queryset`, start from `super().get_queryset()` and narrow it. Don't build a second queryset for the list action, and don't `select_related` `created_by` or `updated_by`, because the spec reads users from the cache.
 - Put query-param logic in a filter class, not in `if "x" in self.request.query_params`. Use the `Dummy*` filters when the logic needs more than one param. An extra action can reuse a filter class: `TokenBookingFilters(self.request.GET, queryset=queryset).qs`.
 - Include only the mixins the API needs. No create mixin on something users never create.
 - Give an extra action `@extend_schema(request=...)`. Bound a list that drives a batch write: `list[UUID4] = Field(min_length=1, max_length=100)`.
-- Wrap multi-step writes in `transaction.atomic()`. A single save or query doesn't need it. Release a Redis lock with `transaction.on_commit`, not before the commit.
+- Wrap multi-step writes in `transaction.atomic()`. A `ValidationError` or a 404 does **not** roll back what the request already saved outside it. A single save or query doesn't need it.
+- Release a Redis lock with `transaction.on_commit`, not before the commit, and also in an `except`, because `on_commit` doesn't run after a rollback.
 
 ### Specs
 
@@ -195,9 +200,9 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 - String FKs, with optional ones as `null=True, blank=True, default=None`. `CharField(max_length=255)` without Django `choices`, because the spec's enum does the validation.
 - For a list you filter on, store ids in an `ArrayField(models.IntegerField(), default=list)` and query it with `__overlap`. Avoid filtering inside a `JSONField`. Keep a cache like this in step from `save()` or a `sync_*_cache` method.
 - `.delete()` on an object is a soft delete, but on a queryset it removes the rows. To soft delete in bulk, use `.update(deleted=True)`.
-- When you save one field, use `save(update_fields=[...])`. Read a JSON dict with `.get(key, default)`, because old rows won't have the key.
+- When you save one field, use `save(update_fields=[...])`, and name every field that `save()` derives from it: `["care_team", "care_team_users"]`. Read a JSON dict with `.get(key, default)`, because old rows won't have the key.
 - Include the migration in the same change, and give a new column a default that keeps existing rows behaving as they do now.
-- Don't run two queries when one will do. Use `.exists()` instead of fetching ids to test them, and never `.exists()` followed by `.count()`. Paginate lists. When a spec loops over ids, fetch the rows in one query and map them by id.
+- Don't run two queries when one will do. Use `.exists()` instead of fetching ids to test them, and never `.exists()` followed by `.count()`. Paginate lists. When a spec loops over ids, fetch the rows in one query, map them by id, and loop over the ids so that the order stays the same.
 - Leave out `field_name` on a filter when it equals the filter's name. Match identifiers with `iexact`, names with `icontains`.
 - A tunable goes in `config/settings/config.py` as `env.int("NAME", default=...)`. The default keeps existing deployments behaving as they do now, so a risky feature is off by default.
 
@@ -209,7 +214,8 @@ Short, sentence case, no full stop, no internal ids. State what is wrong: `"Faci
 - **`Decimal` against `float` or `str`.** Convert before you compare.
 - **`.first()` returning `None`** and then being serialized.
 - **Empty query params.** `"".split(",")` gives `[""]`, not an empty list.
-- **Stale caches.** If a model keeps a cache (`*_cache`, `cached_*`, patient users), check that your write path rebuilds it.
+- **Stale caches.** If a model keeps a cache (`*_cache`, `cached_*`, patient users), check that your write path rebuilds it and that `update_fields` includes it.
+- **Lost order.** `list(set(...))` shuffles the values. Use `list(dict.fromkeys(...))` when someone will see the order.
 
 ## Architecture
 
@@ -280,6 +286,7 @@ A typical resource touches these pieces:
 - One test per behaviour, named for the case: `test_update_note_with_invalid_thread_without_write_permission`. No docstrings, no comments that narrate the steps.
 - Check the status code as a number, then the message or the few fields that matter: `self.assertContains(response, "Thread does not belong to the patient", status_code=400)`.
 - For anything with access control, test the denied case too, including another patient's or facility's data.
+- After a rejected write, reload the object and check that nothing changed.
 - Mock external services such as SMS. When you remove behaviour, remove its tests.
 
 ### Migrations
@@ -305,7 +312,7 @@ Keep these stable when changing core models or APIs. Don't commit a local `plugi
 - PR titles **must** start with `[ENG-<number>]`; CI enforces this. Squashed commits read `[ENG-1314] Title (#3884)`.
 - Commit subject: about five words, starting with a plain verb, such as `Add multiple status filter`. No `feat:` or `fix:` prefix, and no body explaining the diff.
 - PR description: fill in the template briefly. One line on what changed and the ticket. Add a line or two only for something the reviewer has to know or decide: tests you couldn't run, a behaviour change for existing deployments, an open question. No rationale or test-plan sections.
-- One concern per PR. Leave unrelated cleanups out. If it is over about 150 lines without tests and migrations, look for the simpler version or split it. If neither works, say so in the PR.
+- One concern per PR. Leave unrelated cleanups out. At about 150 lines without tests and migrations, stop and look for a simpler version or a split. This is a prompt, not a limit: if the change needs the lines, say why in the PR.
 - Answer review bots with a fix or a reason.
 - Keep the attribution lines your tooling adds to commits and PRs, and say so if someone asks whether AI wrote a change. Don't commit or comment under a maintainer's name.
 

@@ -6,7 +6,7 @@ When you review, write one or two lines about the code. Point at the simpler opt
 
 ## Too much code
 
-- "Rewrite this whole MR only using existing models and existing code. No changes more than 150 lines allowed." ([3630](https://github.com/ohcnetwork/care/pull/3630))
+- "Rewrite this whole MR only using existing models and existing code. No changes more than 150 lines allowed." ([3630](https://github.com/ohcnetwork/care/pull/3630)). The limit was for that PR. The point is to reuse what exists.
 - "Remove all the comments and keep just the changes requested." ([3430](https://github.com/ohcnetwork/care/pull/3430))
 - "Please remove unnecessary comments" ([3924](https://github.com/ohcnetwork/care/pull/3924))
 - "This can be made much much more simple, closing this implementation" ([3536](https://github.com/ohcnetwork/care/pull/3536))
@@ -46,7 +46,6 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "No AuthZ present" ([3536](https://github.com/ohcnetwork/care/pull/3536))
 - "These are encounter tags, not patient tags, lets keep that distinction clear." ([3637](https://github.com/ohcnetwork/care/pull/3637))
 - "Lets not return errors unsanitised to the user. There is a possibility it might contain sensitive data. lets only send custom errors" ([3059](https://github.com/ohcnetwork/care/pull/3059))
-- "If i call update API and replace the facility in the URL with another one, this will ignore the validation." ([3191](https://github.com/ohcnetwork/care/pull/3191))
 - "Can you remove the default value, otherwise we wont be able to unset once set." ([3276](https://github.com/ohcnetwork/care/pull/3276))
 - "Lets not allow the requester to be updated, let them delete and recreate" ([2773](https://github.com/ohcnetwork/care/pull/2773))
 
@@ -63,6 +62,19 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "Locks are useless unless the booking logic also uses the same lock" ([2711](https://github.com/ohcnetwork/care/pull/2711))
 - "Lets not do searches in JSON fields" ([3162](https://github.com/ohcnetwork/care/pull/3162))
 - "lets not do permissions for any list API", because it gets expensive ([2838](https://github.com/ohcnetwork/care/pull/2838))
+
+## Easy to miss
+
+Not quotes. Each of these has been a bug in this repository, or is one that the base classes don't prevent. [`data-integrity.md`](data-integrity.md) has the details.
+
+- A write followed by a `ValidationError` or a 404, outside `transaction.atomic()`. The write stays.
+- A loop that saves, with a lookup later in the loop that can fail.
+- A check in `get_queryset` that `upsert` never reaches.
+- An extra action that returns a collection without the check that the list has.
+- A row read before the lock and written after it.
+- A Redis lock released before the commit, or not released after an error.
+- `update_fields` without the field that `save()` derives.
+- A removed line that looked redundant. Ask which commit added it.
 
 ## Existing deployments
 

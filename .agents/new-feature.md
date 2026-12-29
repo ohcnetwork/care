@@ -112,6 +112,56 @@ class ActionInstructionRegistry:
 
 Don't add a registry for one implementation. Add one when plugs need the hook, or when several implementations already exist.
 
+## Extensions: fields that a deployment or a plug adds
+
+Use this when sites need extra fields on a resource. Add the resource to `ExtensionResource` (`care/emr/extensions/base.py`), give the model `extensions = models.JSONField(default=dict)`, and put the mixins on the specs:
+
+```python
+class EncounterSpecBase(EMRResource):
+    __model__ = Encounter
+    ___extension_resource_type__ = ExtensionResource.encounter
+
+
+class EncounterCreateSpec(ExtensionValidator, EncounterSpecBase): ...
+
+
+class EncounterListSpec(ExtensionListRenderer, EncounterSpecBase):
+    @classmethod
+    def perform_extra_serialization(cls, mapping, obj):
+        super().perform_extra_serialization(mapping, obj)
+        ...
+
+
+class SupplyDeliveryRetrieveSpec(ExtensionRetrieveRenderer, SupplyDeliveryReadSpec): ...
+```
+
+- The mixin comes first in the bases. After the base spec, its `perform_extra_serialization` may never run.
+- A spec that overrides `perform_extra_serialization` has to call `super()`, or the extensions are missing from the response.
+- On a retrieve spec that extends the list spec, `ExtensionRetrieveRenderer` goes in front, so that it runs first and the list version is skipped.
+- `ExtensionValidator` goes on every spec that writes, including the update spec and the OTP one.
+
+## Slugs: what the client sends is not what is stored
+
+Definitions inherit `SlugBaseModel`. The client sends `slug_value`, and the row stores `f-<facility id>-<slug_value>`, or `i-<slug_value>` when it belongs to no facility.
+
+| Field | Type |
+| --- | --- |
+| The name a client gives to a new definition (`slug_value`) | `SlugType` |
+| A reference to an existing definition (`category`, `charge_item_definitions`) | `ExtendedSlugType` |
+
+- Build the stored slug with `calculate_slug_from_facility(facility.external_id, slug)` or `calculate_slug_from_instance(slug)`. Don't write the prefix by hand.
+- Do it in both `perform_create` and `perform_update`, because the update spec brings the short value back.
+- In `validate_data`, build the full slug first and then compare with `slug__iexact`, leaving out the row being edited. On an update, use `model_obj.facility`.
+- Look up a referenced slug with its facility: `get_object_or_404(ResourceCategory, slug=instance.category, facility=facility)`.
+
+Valuesets, questionnaires and roles have a plain `slug` without the prefix.
+
+## Tags
+
+Add `EMRTagMixin` and `resource_type = TagResource.<x>` to the viewset, `tags` and `tags_data` to the model, and `mapping["tags"] = SingleFacilityTagManager().render_tags(obj)` to the read spec. `set_tags` and `remove_tags` are then available, and both go through `authorize_update({}, instance)`.
+
+Change tags through the manager, never by editing the array. It locks the row, checks `can_apply_tag_config`, and handles expiry. Patients are the exception to `SingleFacilityTagManager`: they use `PatientInstanceTagManager` and `PatientFacilityTagManager`.
+
 ## Optional behaviour on viewsets: class attributes and empty hooks
 
 ```python
