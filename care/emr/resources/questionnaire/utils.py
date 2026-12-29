@@ -305,8 +305,6 @@ def validate_question_result(  # noqa: PLR0911, PLR0912
             return
         # Check for type errors
         value_type = questionnaire["type"]
-        if questionnaire.get("repeats", False):
-            values = responses[questionnaire["id"]].values[0:1]
         type_errors = validate_data(values, value_type, questionnaire)
         if type_errors:
             errors.extend(

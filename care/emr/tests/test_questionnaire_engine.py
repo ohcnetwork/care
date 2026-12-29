@@ -518,6 +518,43 @@ class QuestionnaireEnginePersistenceTests(CareAPITestBase):
                 [component["value"] for component in observation.component], expected
             )
 
+    def test_invalid_repeated_answer_is_not_saved_as_an_observation(self):
+        symptoms = {
+            "id": str(uuid4()),
+            "link_id": "symptoms",
+            "text": "Symptoms",
+            "type": "choice",
+            "repeats": True,
+            "code": {"system": "http://loinc.org", "code": "75325-1"},
+            "answer_option": [{"value": "Cough"}, {"value": "Fever"}],
+        }
+        self.encounter_form.questions = [symptoms]
+        submission, _ = self.submissions()
+        for answers in (("Cough", "Invalid", "Fever"), ("Cough", "Invalid")):
+            submission.results = [
+                QuestionnaireSubmitResult.model_validate(
+                    {
+                        "question_id": symptoms["id"],
+                        "values": [{"value": answer} for answer in answers],
+                    }
+                )
+            ]
+            with self.subTest(answers=answers):
+                with self.assertRaises(ValidationError) as error:
+                    handle_response(self.encounter_form, submission, self.user)
+                self.assertEqual(
+                    error.exception.detail["errors"],
+                    [
+                        {
+                            "type": "type_error",
+                            "question_id": symptoms["id"],
+                            "msg": "Invalid choice",
+                        }
+                    ],
+                )
+        self.assertFalse(QuestionnaireResponse.objects.exists())
+        self.assertFalse(Observation.objects.exists())
+
     def test_existing_handlers_reject_invalid_answers_without_persisting_rows(self):
         encounter_submission, facility_submission = self.submissions("invalid")
         with self.assertRaises(ValidationError):
