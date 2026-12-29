@@ -1,0 +1,142 @@
+# What he changes in other people's code
+
+These come from commits where Vignesh reworked code that someone else had written, trimmed for length. They are the closest thing to a list of what he would do to your diff. The pattern across all of them: fewer branches, fewer names, and errors raised instead of returned.
+
+## Error responses built by hand become a raise
+
+[56b5b9e](https://github.com/ohcnetwork/care/commit/56b5b9e44). The base viewset already formats these errors.
+
+```python
+# before
+try:
+    generate_request = GenerateReportRequest.model_validate(request.data)
+except ValidationError as e:
+    logger.exception("Validation error for report generation: %s", e)
+    return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+try:
+    template = Template.objects.get(external_id=template_id)
+except Template.DoesNotExist:
+    return Response(
+        {"error": f"Template with id '{template_id}' not found"},
+        status=status.HTTP_404_NOT_FOUND,
+    )
+if template.status != "active":
+    return Response(
+        {"error": f"Template is not active (current status: {template.status})"},
+        status=status.HTTP_400_BAD_REQUEST,
+    )
+
+# after
+request_data = GenerateReportRequest.model_validate(request.data)
+template = get_object_or_404(Template, external_id=template_id)
+if template.status != "active":
+    raise ValidationError("Template is not active")
+```
+
+When a caught error does need a message for the user, he raises from it ([71225ef](https://github.com/ohcnetwork/care/commit/71225ef6c)):
+
+```python
+except Exception as e:
+    raise ValidationError(
+        "Failed to send password reset email. Please try again."
+    ) from e
+```
+
+## Query-param checks become a filter
+
+[a0ea158](https://github.com/ohcnetwork/care/commit/a0ea158b8). The same `if` had been pasted into three viewsets.
+
+```python
+# before, in get_queryset
+if self.action == "list" and "is_service_account" not in self.request.query_params:
+    queryset = queryset.filter(user__is_service_account=False)
+
+# after, in the filterset
+is_service_account = DefaultBooleanFilter(
+    field_name="user__is_service_account", default=False
+)
+```
+
+He did the same to his own code in [87e8697](https://github.com/ohcnetwork/care/commit/87e8697dd): a method that read `kwargs["clinical_status"]` by hand became a `FilterSet` with two `CharFilter`s.
+
+## A second queryset becomes the first one, narrowed
+
+[5a8e23b](https://github.com/ohcnetwork/care/commit/5a8e23b33). He also drops `created_by` and `updated_by` from `select_related`, since the spec reads users from the cache.
+
+```python
+# before
+queryset = (
+    super()
+    .get_queryset()
+    .select_related("created_by", "updated_by", "location")
+    .order_by("-modified_date")
+)
+if self.action == "list":
+    ...
+    return (
+        DeviceLocationHistory.objects.filter(device=device)
+        .select_related("location")
+        .order_by("-end")
+    )
+return queryset
+
+# after
+queryset = super().get_queryset().select_related("location").order_by("-modified_date")
+if self.action == "list":
+    ...
+    return queryset.filter(device=device).order_by("-end")
+return queryset
+```
+
+## Permission first, then "does not belong to"
+
+[cab118c](https://github.com/ohcnetwork/care/commit/cab118cc5), and the same fix to the device and location viewsets in [ed8c9f9](https://github.com/ohcnetwork/care/commit/ed8c9f926). He adds a test that a user without permission gets a 403, not the 400 that reveals the mismatch.
+
+```python
+# before
+def authorize_update(self, request_obj, model_instance):
+    if self.request.user != model_instance.created_by:
+        raise PermissionDenied("Cannot Update Message Created by Other User")
+    thread = self.get_thread_obj()
+    if model_instance.thread != thread:
+        raise ValidationError("Message does not belong to the thread")
+    self.authorize_create({})
+
+# after
+def authorize_update(self, request_obj, model_instance):
+    if self.request.user.id != model_instance.created_by_id:
+        raise PermissionDenied("Cannot Update Message Created by Other User")
+    thread = self.get_thread_obj()
+    self.authorize_thread_write(thread)
+    if model_instance.thread_id != thread.id:
+        raise ValidationError("Message does not belong to the thread")
+```
+
+`authorize_thread_write` was pulled out because create and update both need it.
+
+## A single-use helper goes back inline
+
+[05b674c](https://github.com/ohcnetwork/care/commit/05b674ceb). `cancel_related_supply_deliveries` had one caller, so its loop moved into that caller. The early `return` for "no invoice" became an `if` block, so the steps after it still run. The `if not supply_deliveries.exists(): return` in front of the loop went in [9801e3d](https://github.com/ohcnetwork/care/commit/9801e3d09).
+
+## A field that can't change leaves the update spec
+
+[3557527](https://github.com/ohcnetwork/care/commit/35575271b). The check and its test were deleted. `encounter_class` moved from the base spec to the create and list specs.
+
+```python
+# before, in the viewset
+elif model_obj.encounter_class != instance.encounter_class:
+    raise ValidationError("Encounter class cannot be changed")
+```
+
+## Smaller edits he makes often
+
+- Removes `logger.info` and `logger.debug` lines that report progress, and keeps the ones on failure ([27d22e7](https://github.com/ohcnetwork/care/commit/27d22e705)).
+- Removes methods and endpoints with no caller, his own included: a `clear_questions_cache` ([b35a599](https://github.com/ohcnetwork/care/commit/b35a599bc)), a `download` action when the retrieve spec already returns the URL ([a477960](https://github.com/ohcnetwork/care/commit/a47796023)).
+- Deletes the old version once the new one works, about 1,500 lines of report builders in one commit ([e95e6b8](https://github.com/ohcnetwork/care/commit/e95e6b87e)).
+- Drops create and update mixins, with their specs, from a resource the server creates ([352ba1c](https://github.com/ohcnetwork/care/commit/352ba1c50)).
+- Replaces hand-written `created_by` / `updated_by` serialization with `cls.serialize_audit_users(mapping, obj)` ([352ba1c](https://github.com/ohcnetwork/care/commit/352ba1c50)).
+- Deletes arguments a class doesn't use: `medications_only = MedicationFilter()` ([14eb471](https://github.com/ohcnetwork/care/commit/14eb471c4)).
+- Renames `patient_filter` to `patient` ([f8c53a7](https://github.com/ohcnetwork/care/commit/f8c53a706)), and changes an identifier filter from `icontains` to `iexact` ([43ac574](https://github.com/ohcnetwork/care/commit/43ac574fc)).
+- Replaces `data[key]` on a JSON column with `data.get(key, [])` ([a6e64bc](https://github.com/ohcnetwork/care/commit/a6e64bcc6)).
+- Puts an experimental endpoint behind a setting that defaults to off ([044a4d6](https://github.com/ohcnetwork/care/commit/044a4d6bf)).
+- Turns `allowed = False` followed by `allowed = allowed or check()` into `allowed = check()` ([33b4101](https://github.com/ohcnetwork/care/commit/33b41014d)).
