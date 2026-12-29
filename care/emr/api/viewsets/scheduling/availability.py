@@ -232,8 +232,8 @@ class SlotViewSet(EMRRetrieveMixin, EMRBaseViewSet, EMRActionBaseViewSet):
         # Find all relevant schedules
         availabilities = Availability.objects.filter(
             slot_type=SlotTypeOptions.appointment.value,
-            schedule__valid_from__lte=request_data.day,
-            schedule__valid_to__gte=request_data.day,
+            schedule__valid_from__date__lte=request_data.day,
+            schedule__valid_to__date__gte=request_data.day,
             schedule__resource=resource,
         )
         if is_public is True:
@@ -382,8 +382,8 @@ class SlotViewSet(EMRRetrieveMixin, EMRBaseViewSet, EMRActionBaseViewSet):
         self.authorize_resource_read(resource)
 
         schedules = Schedule.objects.filter(
-            valid_from__lte=request_data.to_date,
-            valid_to__gte=request_data.from_date,
+            valid_from__date__lte=request_data.to_date,
+            valid_to__date__gte=request_data.from_date,
             resource=resource,
         ).values()
 

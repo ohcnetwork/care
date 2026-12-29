@@ -1173,6 +1173,23 @@ class TestSlotViewSetSlotStatsApis(CareAPITestBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["results"]), 8)
 
+    def test_get_slots_for_day_on_first_validity_day_with_non_midnight_start(self):
+        """Slots should be generated on the first validity day when valid_from has a non-midnight time."""
+        day = datetime.now(UTC) + timedelta(days=1)
+        self.schedule.valid_from = day.replace(hour=8, minute=0, second=0, microsecond=0)
+        self.schedule.valid_to = day + timedelta(days=7)
+        self.schedule.save()
+        self.availability.slot_size_in_minutes = 30
+        self.availability.save()
+        data = {
+            "resource_type": SchedulableResourceTypeOptions.practitioner.value,
+            "resource_id": self.user.external_id,
+            "day": day.strftime("%Y-%m-%d"),
+        }
+        response = self.client.post(self._get_slot_for_day_url(), data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["results"]), 8)
+
     def test_get_slots_for_day_on_past_day_does_not_create_objects(self):
         """If get_slots_for_day API is called on a past day, new TokenSlot objects should not be created."""
         data = {
