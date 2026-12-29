@@ -1,12 +1,15 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
+from django.db import connection
 from django.test import override_settings
 from django.urls import reverse
 from pyotp import TOTP
 from rest_framework import status
+from rest_framework.test import APITransactionTestCase
 from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -247,33 +250,52 @@ class PasswordTokenRevocationTests(CareAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         self._assert_session_active(response.data)
 
-    def test_password_reset_during_mfa_cannot_issue_usable_tokens(self):
-        self.user.totp_secret = "JBSWY3DPEHPK3PXP"
-        self.user.mfa_settings = {"totp": {"enabled": True}}
-        self.user.save(update_fields=["totp_secret", "mfa_settings"])
-        temp_token = self._login()["temp_token"]
 
-        def reset_password(request, user_id):
-            # Simulate a reset after the temporary token's password was checked.
-            User.objects.filter(external_id=user_id).update(
-                password=make_password(self.new_password)
-            )
+class ConcurrentPasswordResetTests(APITransactionTestCase):
+    def test_password_reset_during_mfa_cannot_issue_usable_tokens(self):
+        password = "OldSecret173!"
+        new_password = "NewSecret284!"
+        user = User.objects.create_user(
+            username="mfa_user",
+            password=password,
+            totp_secret="JBSWY3DPEHPK3PXP",
+            mfa_settings={"totp": {"enabled": True}},
+        )
+        login = self.client.post(
+            "/api/v1/auth/login/",
+            {"username": user.username, "password": password},
+            format="json",
+        )
+        self.assertEqual(login.status_code, status.HTTP_200_OK, login.data)
+
+        def reset_password(user_id):
+            try:
+                User.objects.filter(external_id=user_id).update(
+                    password=make_password(new_password)
+                )
+            finally:
+                connection.close()
+
+        def reset_after_validation(request, user_id):
+            # The reset must commit independently of the rejected MFA request.
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                executor.submit(reset_password, user_id).result(timeout=5)
 
         with patch(
             "care.emr.api.viewsets.mfa_login.check_mfa_user_rate_limit",
-            side_effect=reset_password,
+            side_effect=reset_after_validation,
         ):
-            response = self._post(
+            response = self.client.post(
                 reverse("mfa-login"),
                 {
                     "method": "totp",
-                    "code": TOTP(self.user.totp_secret).now(),
-                    "temp_token": temp_token,
+                    "code": TOTP(user.totp_secret).now(),
+                    "temp_token": login.data["temp_token"],
                 },
                 format="json",
             )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.data)
         self.assertNotIn("access", response.data)
-        self.user.refresh_from_db()
-        self.assertTrue(self.user.check_password(self.new_password))
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(new_password))

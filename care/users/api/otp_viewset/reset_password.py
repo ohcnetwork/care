@@ -19,6 +19,7 @@ from care.emr.api.otp_viewsets.login import (
 )
 from care.emr.api.viewsets.base import EMRBaseViewSet
 from care.emr.locks.otp import OTPVerifyLock
+from care.emr.utils.otp import otp_error_response
 from care.facility.models.patient import MobileOTP
 from care.users.locks import lock_user_auth
 from care.users.models import User
@@ -95,10 +96,10 @@ class OTPResetPasswordView(EMRBaseViewSet):
                         update_fields=["failed_attempts", "is_used", "modified_date"]
                     )
                 if expired:
-                    raise ValidationError(
-                        {"otp": "Too many wrong attempts. Please request a new OTP."}
+                    return otp_error_response(
+                        "Too many wrong attempts. Please request a new OTP."
                     )
-                raise ValidationError({"otp": "Invalid OTP"})
+                return otp_error_response("Invalid OTP")
 
         users = User.objects.filter(phone_number=data.phone_number)
         user_count = users.count()

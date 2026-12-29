@@ -38,15 +38,14 @@ class MetricsCacheTest(TestCase):
     def test_cached_snapshot_is_shared_without_database_queries(self):
         baker.make(Patient)
 
-        with patch.dict(connection.settings_dict, {"ATOMIC_REQUESTS": True}):
-            with CaptureQueriesContext(connection) as queries:
-                first = self.client.get(reverse("metrics"))
-            self.assertGreater(len(queries), 0)
-            self.assert_patient_count(first, 1)
+        with CaptureQueriesContext(connection) as queries:
+            first = self.client.get(reverse("metrics"))
+        self.assertGreater(len(queries), 0)
+        self.assert_patient_count(first, 1)
 
-            baker.make(Patient)
-            with self.assertNumQueries(0):
-                second = Client().get(reverse("metrics"))
+        baker.make(Patient)
+        with self.assertNumQueries(0):
+            second = Client().get(reverse("metrics"))
 
         self.assert_patient_count(second, 1)
         self.assertEqual(first.content, second.content)

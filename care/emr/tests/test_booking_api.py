@@ -2055,3 +2055,4 @@ class TestGenerateTokenApi(CareAPITestBase):
             self._get_generate_token_url(booking.external_id), data, format="json"
         )
         self.assertContains(response, "Category not found", status_code=400)
+        self.assertFalse(TokenQueue.objects.filter(resource=self.resource).exists())
