@@ -1,5 +1,5 @@
 from django.contrib.postgres.fields import ArrayField
-from django.db import models
+from django.db import models, transaction
 
 from care.emr.models import EMRBaseModel
 
@@ -50,6 +50,10 @@ class TagConfig(EMRBaseModel):
     expiry_metadata = models.JSONField(default=dict)
     resource = models.CharField(max_length=255)
     metadata = models.JSONField(default=None, null=True, blank=True)
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
 
     def get_parent_json(self):
         return self.cached_parent_json if self.parent_id else {}

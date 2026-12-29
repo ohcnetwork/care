@@ -1,4 +1,5 @@
 from io import StringIO
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.core.management import call_command
@@ -117,6 +118,43 @@ class TestTagConfigCache(TransactionTestCase):
         parent = self.leaf.get_parent_json()
         self.assertEqual(parent["display"], "Edited")
         self.assertEqual(parent["parent"]["display"], "Renamed")
+
+    def test_direct_save_rolls_back_when_hierarchy_refresh_fails(self):
+        self.root.display = "Renamed"
+        with (
+            patch(
+                "care.emr.signals.tag_config.build_parent_json",
+                side_effect=RuntimeError("Refresh failed"),
+            ),
+            self.assertRaisesMessage(RuntimeError, "Refresh failed"),
+        ):
+            self.root.save(update_fields=["display"])
+
+        self.root.refresh_from_db()
+        self.leaf.refresh_from_db()
+        self.assertEqual(self.root.display, "Root")
+        self.assertEqual(self.leaf.get_parent_json()["parent"]["display"], "Root")
+
+    def test_direct_create_rolls_back_after_hierarchy_write(self):
+        # Invalidation runs after the receiver has updated the parent's has_children.
+        with (
+            patch(
+                "care.emr.signals.tag_config.invalidate_tag_config_cache",
+                side_effect=RuntimeError("Invalidation failed"),
+            ),
+            self.assertRaisesMessage(RuntimeError, "Invalidation failed"),
+        ):
+            TagConfig.objects.create(
+                parent=self.leaf,
+                display="New child",
+                status="active",
+                category="clinical",
+                resource="encounter",
+            )
+
+        self.leaf.refresh_from_db()
+        self.assertFalse(self.leaf.has_children)
+        self.assertFalse(TagConfig.objects.filter(parent=self.leaf).exists())
 
     def test_rolling_back_an_update_restores_descendant_json(self):
         lookups = [{"pk": self.leaf.pk}, {"external_id": self.leaf.external_id}]
