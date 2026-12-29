@@ -19,6 +19,7 @@ from care.emr.tagging.base import SingleFacilityTagManager
 from care.emr.utils.slug_type import SlugType
 from care.emr.utils.valueset_coding_type import ValueSetBoundCoding
 from care.facility.models.facility import Facility
+from care.utils.shortcuts import get_object_or_404
 
 
 class ProductTypeOptions(str, Enum):
@@ -115,7 +116,7 @@ class ProductKnowledgeUpdateSpec(BaseProductKnowledgeSpec):
 
     def perform_extra_deserialization(self, is_update, obj):
         if self.category:
-            obj.category = ResourceCategory.objects.get(slug=self.category)
+            obj.category = get_object_or_404(ResourceCategory, slug=self.category)
         obj.slug = self.slug_value
 
 
