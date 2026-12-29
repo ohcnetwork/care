@@ -2022,6 +2022,42 @@ class TestPatientViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["facility_tags"], [])
 
+    def test_remove_unknown_tag(self):
+        """Removing a tag that does not exist fails without an internal error."""
+        patient = self.make_patient()
+        self.client.force_authenticate(user=self.superuser)
+        for action, data in (
+            ("remove-instance-tags", {}),
+            ("remove-facility-tags", {"facility": str(self.facility.external_id)}),
+        ):
+            with self.subTest(action=action):
+                response = self.client.post(
+                    self.get_action_url(action, patient),
+                    {"tags": [{"tag": str(uuid4())}], **data},
+                    format="json",
+                )
+                self.assertContains(
+                    response, "Tag not set", status_code=status.HTTP_400_BAD_REQUEST
+                )
+
+    def test_facility_tags_require_facility(self):
+        """Facility tags cannot be set or removed without a facility."""
+        patient = self.make_patient()
+        tag = self.create_tag_config(facility=self.facility)
+        self.client.force_authenticate(user=self.superuser)
+        for action in ("set-facility-tags", "remove-facility-tags"):
+            with self.subTest(action=action):
+                response = self.client.post(
+                    self.get_action_url(action, patient),
+                    {"tags": [{"tag": str(tag.external_id)}]},
+                    format="json",
+                )
+                self.assertContains(
+                    response,
+                    "Field required",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
     # Resurrect
 
     def test_resurrect_deceased_patient_as_superuser(self):

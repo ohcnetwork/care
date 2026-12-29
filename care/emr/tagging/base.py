@@ -143,6 +143,8 @@ class SingleFacilityTagManager(BaseTagManager):
         resource.refresh_from_db()
         tags = self.get_resource_tag(resource)
         tag_instance = self.get_tag_from_external_id(tag_request.tag)
+        if not tag_instance:
+            raise ValidationError("Tag not set")
 
         if not AuthorizationController.call("can_apply_tag_config", user, tag_instance):
             error_msg = (
