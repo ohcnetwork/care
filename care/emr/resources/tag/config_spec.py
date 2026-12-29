@@ -5,15 +5,13 @@ Tag configs include what tags are available for a resource and their configurati
 
 from enum import Enum
 
-from django.db.models.signals import post_save
 from pydantic import UUID4, BaseModel, field_validator, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.exceptions import ValidationError
 
 from care.emr.models.organization import FacilityOrganization, Organization
 from care.emr.models.tag_config import TagConfig
-from care.emr.resources.base import EMRResource, cacheable, model_string
-from care.emr.resources.tag.cache_invalidation import invalidate_tag_config_cache
+from care.emr.resources.base import EMRResource, cacheable
 from care.facility.models.facility import Facility
 from care.utils.shortcuts import get_object_or_404
 
@@ -209,7 +207,9 @@ class TagConfigWriteSpec(TagConfigBaseSpec):
 
     def perform_extra_deserialization(self, is_update, obj):
         if self.parent:
-            obj.parent = TagConfig.objects.only("id").get(external_id=self.parent)
+            obj.parent = TagConfig.objects.only("id", "parent_cache").get(
+                external_id=self.parent
+            )
         else:
             obj.parent = None
         if self.organization:
@@ -270,10 +270,3 @@ class TagConfigRetrieveSpec(TagConfigReadSpec):
             mapping["organization"] = OrganizationReadSpec.serialize(
                 obj.organization
             ).to_json()
-
-
-post_save.connect(
-    invalidate_tag_config_cache,
-    sender=TagConfig,
-    dispatch_uid=f"invalidate_tag_config_cache:{model_string(TagConfig)}",
-)
