@@ -1,6 +1,6 @@
-# What he changes in other people's code
+# Before and after
 
-These come from commits where Vignesh reworked code that someone else had written, trimmed for length. They are the closest thing to a list of what he would do to your diff. The pattern across all of them: fewer branches, fewer names, and errors raised instead of returned.
+These come from commits in this repository that reworked existing code, trimmed for length. Expect the same changes to be asked of your diff. The pattern across all of them: fewer branches, fewer names, and errors raised instead of returned.
 
 ## Error responses built by hand become a raise
 
@@ -33,7 +33,7 @@ if template.status != "active":
     raise ValidationError("Template is not active")
 ```
 
-When a caught error does need a message for the user, he raises from it ([71225ef](https://github.com/ohcnetwork/care/commit/71225ef6c)):
+When a caught error does need a message for the user, raise from it ([71225ef](https://github.com/ohcnetwork/care/commit/71225ef6c)):
 
 ```python
 except Exception as e:
@@ -57,11 +57,11 @@ is_service_account = DefaultBooleanFilter(
 )
 ```
 
-He did the same to his own code in [87e8697](https://github.com/ohcnetwork/care/commit/87e8697dd): a method that read `kwargs["clinical_status"]` by hand became a `FilterSet` with two `CharFilter`s.
+The same change was made in [87e8697](https://github.com/ohcnetwork/care/commit/87e8697dd): a method that read `kwargs["clinical_status"]` by hand became a `FilterSet` with two `CharFilter`s.
 
 ## A second queryset becomes the first one, narrowed
 
-[5a8e23b](https://github.com/ohcnetwork/care/commit/5a8e23b33). He also drops `created_by` and `updated_by` from `select_related`, since the spec reads users from the cache.
+[5a8e23b](https://github.com/ohcnetwork/care/commit/5a8e23b33). `created_by` and `updated_by` also leave `select_related`, since the spec reads users from the cache.
 
 ```python
 # before
@@ -90,7 +90,7 @@ return queryset
 
 ## Permission first, then "does not belong to"
 
-[cab118c](https://github.com/ohcnetwork/care/commit/cab118cc5), and the same fix to the device and location viewsets in [ed8c9f9](https://github.com/ohcnetwork/care/commit/ed8c9f926). He adds a test that a user without permission gets a 403, not the 400 that reveals the mismatch.
+[cab118c](https://github.com/ohcnetwork/care/commit/cab118cc5), and the same fix to the device and location viewsets in [ed8c9f9](https://github.com/ohcnetwork/care/commit/ed8c9f926). Add a test that a user without permission gets a 403, not the 400 that reveals the mismatch.
 
 ```python
 # before
@@ -128,15 +128,15 @@ elif model_obj.encounter_class != instance.encounter_class:
     raise ValidationError("Encounter class cannot be changed")
 ```
 
-## Smaller edits he makes often
+## Smaller edits that come up often
 
-- Removes `logger.info` and `logger.debug` lines that report progress, and keeps the ones on failure ([27d22e7](https://github.com/ohcnetwork/care/commit/27d22e705)).
-- Removes methods and endpoints with no caller, his own included: a `clear_questions_cache` ([b35a599](https://github.com/ohcnetwork/care/commit/b35a599bc)), a `download` action when the retrieve spec already returns the URL ([a477960](https://github.com/ohcnetwork/care/commit/a47796023)).
-- Deletes the old version once the new one works, about 1,500 lines of report builders in one commit ([e95e6b8](https://github.com/ohcnetwork/care/commit/e95e6b87e)).
-- Drops create and update mixins, with their specs, from a resource the server creates ([352ba1c](https://github.com/ohcnetwork/care/commit/352ba1c50)).
-- Replaces hand-written `created_by` / `updated_by` serialization with `cls.serialize_audit_users(mapping, obj)` ([352ba1c](https://github.com/ohcnetwork/care/commit/352ba1c50)).
-- Deletes arguments a class doesn't use: `medications_only = MedicationFilter()` ([14eb471](https://github.com/ohcnetwork/care/commit/14eb471c4)).
-- Renames `patient_filter` to `patient` ([f8c53a7](https://github.com/ohcnetwork/care/commit/f8c53a706)), and changes an identifier filter from `icontains` to `iexact` ([43ac574](https://github.com/ohcnetwork/care/commit/43ac574fc)).
-- Replaces `data[key]` on a JSON column with `data.get(key, [])` ([a6e64bc](https://github.com/ohcnetwork/care/commit/a6e64bcc6)).
-- Puts an experimental endpoint behind a setting that defaults to off ([044a4d6](https://github.com/ohcnetwork/care/commit/044a4d6bf)).
-- Turns `allowed = False` followed by `allowed = allowed or check()` into `allowed = check()` ([33b4101](https://github.com/ohcnetwork/care/commit/33b41014d)).
+- Remove `logger.info` and `logger.debug` lines that report progress, and keep the ones on failure ([27d22e7](https://github.com/ohcnetwork/care/commit/27d22e705)).
+- Remove methods and endpoints with no caller: a `clear_questions_cache` ([b35a599](https://github.com/ohcnetwork/care/commit/b35a599bc)), a `download` action when the retrieve spec already returns the URL ([a477960](https://github.com/ohcnetwork/care/commit/a47796023)).
+- Delete the old version once the new one works, about 1,500 lines of report builders in one commit ([e95e6b8](https://github.com/ohcnetwork/care/commit/e95e6b87e)).
+- Drop create and update mixins, with their specs, from a resource the server creates ([352ba1c](https://github.com/ohcnetwork/care/commit/352ba1c50)).
+- Replace hand-written `created_by` / `updated_by` serialization with `cls.serialize_audit_users(mapping, obj)` ([352ba1c](https://github.com/ohcnetwork/care/commit/352ba1c50)).
+- Delete arguments a class doesn't use: `medications_only = MedicationFilter()` ([14eb471](https://github.com/ohcnetwork/care/commit/14eb471c4)).
+- Rename `patient_filter` to `patient` ([f8c53a7](https://github.com/ohcnetwork/care/commit/f8c53a706)), and change an identifier filter from `icontains` to `iexact` ([43ac574](https://github.com/ohcnetwork/care/commit/43ac574fc)).
+- Replace `data[key]` on a JSON column with `data.get(key, [])` ([a6e64bc](https://github.com/ohcnetwork/care/commit/a6e64bcc6)).
+- Put an experimental endpoint behind a setting that defaults to off ([044a4d6](https://github.com/ohcnetwork/care/commit/044a4d6bf)).
+- Turn `allowed = False` followed by `allowed = allowed or check()` into `allowed = check()` ([33b4101](https://github.com/ohcnetwork/care/commit/33b41014d)).

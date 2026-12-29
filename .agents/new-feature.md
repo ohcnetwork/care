@@ -1,8 +1,8 @@
-# How he lays out something new
+# Laying out something new
 
-Taken from two features he wrote from scratch in 2026: workspaces (`care/emr/**/workspace*`) and the action engine (`care/action_evaluator/`). `CLAUDE.md` lists the files a resource needs. This is what goes in them.
+Based on two features in this repository: workspaces (`care/emr/**/workspace*`) and the action engine (`care/action_evaluator/`). `AGENTS.md` lists the files a resource needs. This is what goes in them.
 
-He builds in small commits: the model, spec and viewset first, then permissions, then caching, then more routes. Later parts are added when something needs them.
+Build in small commits: the model, spec and viewset first, then permissions, then caching, then more routes. Add the later parts when something needs them.
 
 ## Specs: one base, then layers
 
@@ -88,7 +88,7 @@ The key is a module constant next to the model. Reads do `cache.get`, return ear
 
 ## Extension points: a registry with classmethods
 
-When plugs or other modules need to add behaviour, he uses the same small class each time. See `care/emr/registries/`.
+When plugs or other modules need to add behaviour, use the same small class each time. See `care/emr/registries/`.
 
 ```python
 class ActionInstructionRegistry:
@@ -106,11 +106,11 @@ class ActionInstructionRegistry:
         return cls._instructions.get(slug)
 ```
 
-- The base class declares class attributes and raises `NotImplementedError("Subclasses must implement this method")`. He usually does this instead of using `abc`.
+- The base class declares class attributes and raises `NotImplementedError("Subclasses must implement this method")`. The action engine does this instead of using `abc`.
 - Each implementation is a small subclass, with `XRegistry.register(TheClass)` at the bottom of its module.
 - Import those modules in `EMRConfig.ready()` so that they register.
 
-Don't add a registry for one implementation. He adds one when plugs need the hook, or when several implementations already exist.
+Don't add a registry for one implementation. Add one when plugs need the hook, or when several implementations already exist.
 
 ## Optional behaviour on viewsets: class attributes and empty hooks
 

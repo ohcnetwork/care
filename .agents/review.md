@@ -1,8 +1,8 @@
-# What Vignesh says in review
+# What maintainers ask for in review
 
-Quotes from his public reviews on `ohcnetwork/care`, November 2025 to December 2026, grouped by what he was asking for. Use them to review a diff before he does.
+Quotes from maintainer reviews on this repository, November 2025 to December 2026, grouped by what they asked for. Use them to check a diff before you hand it over.
 
-When you review, keep his tone: one or two lines, about the code, often a question ("Why?", "We can just not accept it right?"). Point at the simpler option instead of describing the problem at length. When he is happy he says "Good catch!" and merges.
+When you review, write one or two lines about the code. Point at the simpler option instead of describing the problem at length.
 
 ## Too much code
 
