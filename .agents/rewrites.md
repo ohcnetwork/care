@@ -33,6 +33,8 @@ if template.status != "active":
     raise ValidationError("Template is not active")
 ```
 
+This changes the response body from `error` to the `errors` list that the handler builds, so check what the frontend reads before you do the same.
+
 When a caught error does need a message for the user, raise from it ([71225ef](https://github.com/ohcnetwork/care/commit/71225ef6c)):
 
 ```python
@@ -85,6 +87,8 @@ if category.facility != facility:
 # after
 get_object_or_404(ResourceCategory, slug=instance.category, facility=facility)
 ```
+
+A category from another facility now gives a 404 instead of a 400.
 
 ## A second queryset becomes the first one, narrowed
 

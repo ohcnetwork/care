@@ -61,7 +61,7 @@ When you review, write one or two lines about the code. Point at the simpler opt
 - "Lets hard delete, no point in keeping these", on expired OTP rows ([3632](https://github.com/ohcnetwork/care/pull/3632))
 - "Locks are useless unless the booking logic also uses the same lock" ([2711](https://github.com/ohcnetwork/care/pull/2711))
 - "Lets not do searches in JSON fields" ([3162](https://github.com/ohcnetwork/care/pull/3162))
-- "lets not do permissions for any list API", because it gets expensive ([2838](https://github.com/ohcnetwork/care/pull/2838))
+- "this API will also become extremely expensive , lets not do permissions for any list API", on adding a `permissions` field to every row of a list response ([2838](https://github.com/ohcnetwork/care/pull/2838)). The list itself still needs its access check.
 
 ## Easy to miss
 

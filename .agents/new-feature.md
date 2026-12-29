@@ -84,7 +84,9 @@ return Response({})
 WORKSPACE_USER_DEFAULT_CACHE_KEY = "workspace_user_default:{user_id}"
 ```
 
-The key is a module constant next to the model. Reads do `cache.get`, return early if it is there, and `cache.set` otherwise. Test with `is None` if an empty result is valid. The model invalidates its own key from `save()`.
+The key is a module constant next to the model. Reads do `cache.get`, return early if it is there, and `cache.set` otherwise. Test with `is None` if an empty result is valid.
+
+When the row changes, delete the key straight away and again with `transaction.on_commit`, as `invalidate_tag_config_cache` in `care/emr/resources/tag/cache_invalidation.py` does. Deleting it only in `save()` is not enough: until the commit, another request can read the old row and cache it again.
 
 ## Extension points: a registry with classmethods
 

@@ -88,7 +88,7 @@ pre-commit run --all-files     # local full-file check; CI uses --from-ref/--to-
 
 ## Writing Code
 
-**Make the smallest change that solves the problem, with what already exists, in code you can read top to bottom.** The file you are editing wins over the defaults below. Some newer modules (order and billing locks, tag caches, `care/emr/cdss/`, the admin login) use more types, private helpers and longer comments, so match them when you edit them.
+**Make the smallest change that solves the problem, with what already exists, in code you can read top to bottom.** The file you are editing wins over the defaults below. Some newer modules (order and billing locks, tag caches, the admin login) use more types, private helpers and longer comments, so match them when you edit them.
 
 ### Before you write
 

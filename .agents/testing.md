@@ -21,7 +21,8 @@ When one item of several fails, test it first and last. Check the saved state of
 A count passes when the wrong row comes back. Create a row that must not match, then compare ids:
 
 ```python
-self.assertEqual(self.get_result_ids(response), [str(patient.external_id)])
+result_ids = [result["id"] for result in response.data["results"]]
+self.assertEqual(result_ids, [str(patient.external_id)])
 ```
 
 When order is irrelevant, use `self.assertCountEqual(actual_ids, expected_ids)` so an unexpected duplicate still fails. Compare lists directly when order matters.
