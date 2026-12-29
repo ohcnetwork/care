@@ -411,7 +411,10 @@ class ValueSetViewSet(EMRModelViewSet):
             user=user, valueset=valueset, defaults={"favorite_codes": []}
         )
         favs = pref.favorite_codes
-        if not any(fav.get("code") == code_obj.code for fav in favs):
+        if not any(
+            fav.get("code") == code_obj.code and fav.get("system") == code_obj.system
+            for fav in favs
+        ):
             favs.append(code_obj.model_dump())
             pref.favorite_codes = favs
             pref.save(update_fields=["favorite_codes", "modified_date"])
@@ -433,7 +436,12 @@ class ValueSetViewSet(EMRModelViewSet):
         try:
             pref = UserValueSetPreference.objects.get(user=user, valueset=valueset)
             favs = pref.favorite_codes
-            new_favs = [fav for fav in favs if fav.get("code") != code_obj.code]
+            new_favs = [
+                fav
+                for fav in favs
+                if fav.get("code") != code_obj.code
+                or fav.get("system") != code_obj.system
+            ]
             pref.favorite_codes = new_favs
             pref.save(update_fields=["favorite_codes", "modified_date"])
             cache.set(cache_key, new_favs)

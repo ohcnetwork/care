@@ -724,3 +724,55 @@ class TestValueSetRecentViews(ValueSetTestBase):
         url = self.get_action_url("clear-recent-views", self.valueset.external_id)
         response = self.client.post(url, format="json")
         self.assertEqual(response.status_code, 200)
+
+
+# "F" is a real code in both systems, with different meanings.
+GENDER = {
+    "code": "F",
+    "display": "Female",
+    "system": "http://terminology.hl7.org/CodeSystem/v3-AdministrativeGender",
+}
+FINAL = {
+    "code": "F",
+    "display": "Final results",
+    "system": "http://terminology.hl7.org/CodeSystem/v2-0085",
+}
+
+
+@patch.object(ValueSet, "lookup", return_value=True)
+class TestSameCodeInDifferentSystems(ValueSetTestBase):
+    def post(self, action, code):
+        url = self.get_action_url(action, self.valueset.external_id)
+        response = self.client.post(url, code, format="json")
+        self.assertEqual(response.status_code, 200)
+
+    def systems(self, action):
+        url = self.get_action_url(action, self.valueset.external_id)
+        return {item["system"] for item in self.client.get(url).json()}
+
+    def test_add_favourite_keeps_both_systems(self, _lookup):
+        self.post("add-favourite", GENDER)
+        self.post("add-favourite", FINAL)
+        self.assertEqual(
+            self.systems("favourites"), {GENDER["system"], FINAL["system"]}
+        )
+
+    def test_remove_favourite_only_removes_matching_system(self, _lookup):
+        UserValueSetPreference.objects.create(
+            user=self.user, valueset=self.valueset, favorite_codes=[GENDER, FINAL]
+        )
+        self.post("remove-favourite", GENDER)
+        self.assertEqual(self.systems("favourites"), {FINAL["system"]})
+
+    def test_add_recent_view_keeps_both_systems(self, _lookup):
+        self.post("add-recent-view", GENDER)
+        self.post("add-recent-view", FINAL)
+        self.assertEqual(
+            self.systems("recent-views"), {GENDER["system"], FINAL["system"]}
+        )
+
+    def test_remove_recent_view_only_removes_matching_system(self, _lookup):
+        self.post("add-recent-view", GENDER)
+        self.post("add-recent-view", FINAL)
+        self.post("remove-recent-view", GENDER)
+        self.assertEqual(self.systems("recent-views"), {FINAL["system"]})
