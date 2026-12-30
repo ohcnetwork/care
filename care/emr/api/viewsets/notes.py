@@ -206,6 +206,6 @@ class NoteMessageViewSet(
         if self.action == "list":
             thread = self.get_thread_obj()
             if encounter_obj is not None and thread.encounter_id != encounter_obj.id:
-                raise NotFound()
+                raise NotFound
             return queryset.filter(thread=thread).order_by("-created_date")
         return queryset.order_by("-modified_date")
