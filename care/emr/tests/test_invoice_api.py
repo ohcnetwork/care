@@ -307,3 +307,58 @@ class TestCancelInvoice(CareAPITestBase):
         self.assertEqual(account.total_gross, Decimal("200.00"))
         self.assertEqual(account.total_paid, Decimal("40.00"))
         self.assertEqual(account.total_balance, Decimal("160.00"))
+
+
+class TestInvoicePaymentReconciliationFilter(CareAPITestBase):
+    def setUp(self):
+        super().setUp()
+        self.superuser = self.create_super_user()
+        self.facility = self.create_facility(user=self.superuser)
+        self.patient = self.create_patient()
+        self.account = baker.make(
+            "emr.Account", facility=self.facility, patient=self.patient
+        )
+        self.paid_invoice, self.unpaid_invoice = baker.make(
+            "emr.Invoice",
+            facility=self.facility,
+            account=self.account,
+            patient=self.patient,
+            status=InvoiceStatusOptions.issued.value,
+            _quantity=2,
+        )
+        self.create_payment(target_invoice=self.paid_invoice)
+        self.client.force_authenticate(user=self.superuser)
+
+    def create_payment(self, target_invoice=None):
+        return baker.make(
+            "emr.PaymentReconciliation",
+            facility=self.facility,
+            account=self.account,
+            target_invoice=target_invoice,
+        )
+
+    def list_invoices(self, payment_reconciliation_present):
+        response = self.client.get(
+            reverse(
+                "invoice-list",
+                kwargs={"facility_external_id": self.facility.external_id},
+            ),
+            {
+                "account": self.account.external_id,
+                "payment_reconciliation_present": payment_reconciliation_present,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        return [invoice["id"] for invoice in response.json()["results"]]
+
+    def test_filter_by_payment_reconciliation(self):
+        self.assertEqual(
+            self.list_invoices("true"), [str(self.paid_invoice.external_id)]
+        )
+        self.assertEqual(
+            self.list_invoices("false"), [str(self.unpaid_invoice.external_id)]
+        )
+
+    def test_payment_without_an_invoice_does_not_hide_unpaid_invoices(self):
+        self.create_payment(target_invoice=None)
+        self.test_filter_by_payment_reconciliation()
