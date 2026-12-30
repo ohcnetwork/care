@@ -152,6 +152,9 @@ class MedicationAdministrationSpec(BaseMedicationAdministrationSpec):
         if self.medication and self.administered_product:
             err = "Medication and administered product cannot be set at the same time"
             raise ValueError(err)
+        if not (self.request or self.medication or self.administered_product):
+            err = "A request, medication or administered product is required"
+            raise ValueError(err)
         return self
 
     def perform_extra_deserialization(self, is_update, obj):
