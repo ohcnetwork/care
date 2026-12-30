@@ -473,8 +473,7 @@ class NoteMessageApiTestCase(CareAPITestBase):
                     f"?encounter={self.encounter.external_id}"
                 )
                 response = self.client.get(url, format="json")
-                self.assertEqual(response.status_code, 200, response.data)
-                self.assertEqual(response.data["results"], [])
+                self.assertEqual(response.status_code, 404, response.data)
 
     def test_list_notes_with_encounter_from_another_patient(self):
         self._attach_encounter_reader()

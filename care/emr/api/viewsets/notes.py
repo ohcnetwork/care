@@ -1,5 +1,5 @@
 from django_filters import rest_framework as filters
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from care.emr.api.viewsets.base import (
     EMRBaseViewSet,
@@ -205,5 +205,7 @@ class NoteMessageViewSet(
             queryset = queryset.filter(thread__encounter=encounter_obj)
         if self.action == "list":
             thread = self.get_thread_obj()
+            if encounter_obj is not None and thread.encounter_id != encounter_obj.id:
+                raise NotFound()
             return queryset.filter(thread=thread).order_by("-created_date")
         return queryset.order_by("-modified_date")
