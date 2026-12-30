@@ -455,6 +455,9 @@ class PatientViewSet(EMRModelViewSet):
         tags: list[TagSetRequest]
         facility: UUID4 | None = None
 
+    class PatientFacilityTagRequest(PatientTagRequest):
+        facility: UUID4
+
     @extend_schema(request=PatientTagRequest)
     @action(detail=True, methods=["POST"])
     def set_instance_tags(self, request, *args, **kwargs):
@@ -485,12 +488,12 @@ class PatientViewSet(EMRModelViewSet):
         )
         return self.retrieve(request, *args, **kwargs)
 
-    @extend_schema(request=PatientTagRequest)
+    @extend_schema(request=PatientFacilityTagRequest)
     @action(detail=True, methods=["POST"])
     def set_facility_tags(self, request, *args, **kwargs):
         instance = self.get_object()
         self.authorize_update({}, instance)
-        tag_request = self.PatientTagRequest.model_validate(request.data)
+        tag_request = self.PatientFacilityTagRequest.model_validate(request.data)
         tag_manager = PatientFacilityTagManager(tag_request.facility)
         tag_manager.set_tags(
             TagResource.patient,
@@ -500,12 +503,12 @@ class PatientViewSet(EMRModelViewSet):
         )
         return self.retrieve(request, *args, **kwargs)
 
-    @extend_schema(request=PatientTagRequest)
+    @extend_schema(request=PatientFacilityTagRequest)
     @action(detail=True, methods=["POST"])
     def remove_facility_tags(self, request, *args, **kwargs):
         instance = self.get_object()
         self.authorize_update({}, instance)
-        tag_request = self.PatientTagRequest.model_validate(request.data)
+        tag_request = self.PatientFacilityTagRequest.model_validate(request.data)
         tag_manager = PatientFacilityTagManager(tag_request.facility)
         tag_manager.unset_tags(
             TagResource.patient,
