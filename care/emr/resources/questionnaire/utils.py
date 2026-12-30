@@ -25,6 +25,7 @@ from care.emr.resources.questionnaire.spec import QuestionnaireAuthContext, Ques
 from care.emr.resources.questionnaire_response.spec import QuestionnaireSubmitResult
 from care.emr.resources.valueset.spec import ValueSetAuthContext
 from care.utils.rounding.covert_type import convert_to_decimal
+from care.utils.time_util import care_now
 
 BOOLEAN_TRUE_STRINGS = ("true", "on", "ok", "y", "yes", "1")
 BOOLEAN_FALSE_STRINGS = ("false", "off", "no", "n", "0")
@@ -379,7 +380,9 @@ def validate_question_result(  # noqa: PLR0911, PLR0912
         # ( check if the code belongs to the valueset or options list)
 
 
-def create_observation_spec(questionnaire, response, parent_id=None):
+def create_observation_spec(
+    questionnaire, response, effective_datetime, parent_id=None
+):
     spec = {
         "status": ObservationStatus.final.value,
         "value_type": questionnaire["type"],
@@ -390,7 +393,7 @@ def create_observation_spec(questionnaire, response, parent_id=None):
         spec["main_code"] = questionnaire["code"]
     if questionnaire["type"] == QuestionType.group.value:
         spec["id"] = str(uuid.uuid4())
-        spec["effective_datetime"] = timezone.now()
+        spec["effective_datetime"] = effective_datetime
         spec["value"] = {}
         return [spec]
     observations = []
@@ -418,15 +421,15 @@ def create_observation_spec(questionnaire, response, parent_id=None):
                 observation["note"] = response.note
         if parent_id:
             observation["parent"] = parent_id
-        observation["effective_datetime"] = timezone.now()
+        observation["effective_datetime"] = effective_datetime
         observations.append(observation)
     return observations
 
 
-def create_components(questionnaire, responses):
+def create_components(questionnaire, responses, effective_datetime):
     components = []
     observations = convert_to_observation_spec(
-        questionnaire, responses, is_component=True
+        questionnaire, responses, effective_datetime, is_component=True
     )
     # Convert from observation spec into component spec
     # Need to handle how body site and method works in these cases
@@ -442,7 +445,7 @@ def create_components(questionnaire, responses):
 
 
 def convert_to_observation_spec(
-    questionnaire, responses, parent_id=None, is_component=False
+    questionnaire, responses, effective_datetime, parent_id=None, is_component=False
 ):
     constructed_observation_mapping = []
     for question in questionnaire.get("questions", []):
@@ -454,27 +457,39 @@ def convert_to_observation_spec(
                 ):
                     # create components for repeating groups
                     for sub_responses in response.sub_results:
-                        observation = create_observation_spec(question, None, parent_id)
+                        observation = create_observation_spec(
+                            question, None, effective_datetime, parent_id
+                        )
                         observation[0]["component"] = create_components(
-                            question, create_responses_mapping(sub_responses)
+                            question,
+                            create_responses_mapping(sub_responses),
+                            effective_datetime,
                         )
                         constructed_observation_mapping.extend(observation)
                 else:
                     # create components for non-repeating groups
-                    observation = create_observation_spec(question, None, parent_id)
-                    observation[0]["component"] = create_components(question, responses)
+                    observation = create_observation_spec(
+                        question, None, effective_datetime, parent_id
+                    )
+                    observation[0]["component"] = create_components(
+                        question, responses, effective_datetime
+                    )
                     constructed_observation_mapping.extend(observation)
             else:
-                observation = create_observation_spec(question, None, parent_id)
+                observation = create_observation_spec(
+                    question, None, effective_datetime, parent_id
+                )
                 sub_mapping = convert_to_observation_spec(
-                    question, responses, observation[0]["id"]
+                    question, responses, effective_datetime, observation[0]["id"]
                 )
                 if sub_mapping:
                     constructed_observation_mapping.extend(observation)
                     constructed_observation_mapping.extend(sub_mapping)
         elif question.get("code"):
             constructed_observation_mapping.extend(
-                create_observation_spec(question, response, parent_id)
+                create_observation_spec(
+                    question, response, effective_datetime, parent_id
+                )
             )
 
     return constructed_observation_mapping
@@ -726,7 +741,7 @@ def handle_response(questionnaire_obj: Questionnaire, results, user):
 
     # Validate and create observation objects
     observations = convert_to_observation_spec(
-        {"questions": validated.questions}, validated.responses
+        {"questions": validated.questions}, validated.responses, care_now()
     )
     # Bulk create observations
     observations_objects = [
@@ -777,7 +792,7 @@ def handle_resource_response(questionnaire_obj: Questionnaire, results, user, fa
     validated = validate_questionnaire_response(questionnaire_obj, results.results)
     # Validate and create observation objects
     observations = convert_to_observation_spec(
-        {"questions": validated.questions}, validated.responses
+        {"questions": validated.questions}, validated.responses, care_now()
     )
 
     # Create questionnaire response

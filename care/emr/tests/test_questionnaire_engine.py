@@ -439,6 +439,71 @@ class QuestionnaireEnginePersistenceTests(CareAPITestBase):
         self.assertEqual(self.encounter_form.questions, self.questions)
         self.assertEqual(self.facility_form.questions, self.questions)
 
+    def test_observations_from_one_submission_share_effective_datetime(self):
+        pulse, systolic, glucose = (
+            {
+                "id": str(uuid4()),
+                "link_id": link_id,
+                "text": link_id,
+                "type": "integer",
+                "code": self.code,
+            }
+            for link_id in ("pulse", "systolic", "glucose")
+        )
+        questions = [
+            {"id": str(uuid4()), "text": group["link_id"], "type": "group", **group}
+            for group in (
+                {"link_id": "vitals", "questions": [self.questions[0], pulse]},
+                {
+                    "link_id": "blood-pressure",
+                    "is_component": True,
+                    "questions": [systolic],
+                },
+                {
+                    "link_id": "glucose-readings",
+                    "is_component": True,
+                    "repeats": True,
+                    "questions": [glucose],
+                },
+            )
+        ]
+        for form in (self.encounter_form, self.facility_form):
+            form.questions = deepcopy([*questions, self.questions[1]])
+            form.save()
+        encounter_submission, facility_submission = self.submissions()
+        pulse_answer, systolic_answer, glucose_answer = (
+            QuestionnaireSubmitResult(
+                question_id=question["id"], values=[{"value": "72"}]
+            )
+            for question in (pulse, systolic, glucose)
+        )
+        glucose_readings = QuestionnaireSubmitResult(
+            question_id=questions[2]["id"],
+            sub_results=[[glucose_answer], [glucose_answer]],
+        )
+        for submission in (encounter_submission, facility_submission):
+            submission.results.extend([pulse_answer, systolic_answer, glucose_readings])
+
+        encounter_response = handle_response(
+            self.encounter_form, encounter_submission, self.user
+        )
+        facility_response = handle_resource_response(
+            self.facility_form, facility_submission, self.user, self.facility
+        )
+
+        for observations in (
+            Observation.objects.filter(questionnaire_response=encounter_response),
+            FacilityResourceObservation.objects.filter(
+                questionnaire_response=facility_response
+            ),
+        ):
+            with self.subTest(model=observations.model):
+                self.assertEqual(observations.count(), 6)
+                self.assertEqual(
+                    len(set(observations.values_list("effective_datetime", flat=True))),
+                    1,
+                )
+
     def test_existing_handlers_reject_invalid_answers_without_persisting_rows(self):
         encounter_submission, facility_submission = self.submissions("invalid")
         with self.assertRaises(ValidationError):
