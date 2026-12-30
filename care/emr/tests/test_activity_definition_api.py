@@ -572,6 +572,76 @@ class ActivityDefinitionAPITestBase(CareAPITestBase):
         )
         self.assertEqual(get_response_data["locations"], response.data["locations"])
 
+    def update_details(self, activity_definition, **kwargs):
+        data = {
+            "title": activity_definition.title,
+            "status": activity_definition.status,
+            "classification": activity_definition.classification,
+            "kind": activity_definition.kind,
+            "code": activity_definition.code,
+            "slug_value": "test-activity-definition",
+            "category": self.resource_category.slug,
+            "locations": [],
+            "specimen_requirements": [],
+            "observation_result_requirements": [],
+            "charge_item_definitions": [],
+            "healthcare_service": None,
+            **kwargs,
+        }
+        return self.client.put(
+            self.get_details_url(
+                facility=self.facility.external_id, slug=activity_definition.slug
+            ),
+            data,
+            format="json",
+        )
+
+    def create_activity_definition_with_optional_details(self):
+        return self.create_activity_definition(
+            facility=self.facility,
+            slug="test-activity-definition",
+            category=self.resource_category,
+            derived_from_uri="http://example.com/definition",
+            body_site={"system": "http://example.com", "code": "arm"},
+            diagnostic_report_codes=[{"system": "http://example.com", "code": "cbc"}],
+        )
+
+    def test_update_activity_definition_clears_optional_details(self):
+        self.client.force_authenticate(user=self.superuser)
+        activity_definition = self.create_activity_definition_with_optional_details()
+        response = self.update_details(
+            activity_definition,
+            description="",
+            usage="",
+            derived_from_uri=None,
+            body_site=None,
+            diagnostic_report_codes=[],
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["diagnostic_report_codes"], [])
+        activity_definition.refresh_from_db()
+        self.assertEqual(activity_definition.description, "")
+        self.assertEqual(activity_definition.usage, "")
+        self.assertIsNone(activity_definition.derived_from_uri)
+        self.assertIsNone(activity_definition.body_site)
+        self.assertEqual(activity_definition.diagnostic_report_codes, [])
+
+    def test_update_activity_definition_keeps_omitted_optional_details(self):
+        self.client.force_authenticate(user=self.superuser)
+        activity_definition = self.create_activity_definition_with_optional_details()
+        response = self.update_details(activity_definition)
+        self.assertEqual(response.status_code, 200)
+        activity_definition.refresh_from_db()
+        self.assertEqual(
+            activity_definition.description, "This is a test activity definition."
+        )
+        self.assertEqual(activity_definition.usage, "Test usage")
+        self.assertEqual(
+            activity_definition.derived_from_uri, "http://example.com/definition"
+        )
+        self.assertEqual(activity_definition.body_site["code"], "arm")
+        self.assertEqual(activity_definition.diagnostic_report_codes[0]["code"], "cbc")
+
     def test_update_activity_definition_as_user_with_permissions(self):
         """Test updating an activity definition as a user with permissions"""
         self.attach_role_facility_organization_user(
