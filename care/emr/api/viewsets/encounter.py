@@ -137,6 +137,7 @@ class EncounterViewSet(
     ]
     ordering_fields = ["created_date", "modified_date"]
     resource_type = TagResource.encounter
+    PERFORM_INDEPENDENT_ACTIONS = True
 
     def validate_data(self, instance, model_obj=None):
         if model_obj is None:
