@@ -316,16 +316,18 @@ class ValueSetViewSet(EMRModelViewSet):
     @extend_schema(request=ValueSetSpec, responses={200: None}, methods=["POST"])
     @action(detail=False, methods=["POST"])
     def preview_search(self, request, *args, **kwargs):
-        # Get search parameters from query params
-        search_text = request.query_params.get("search", "")
-        count = int(request.query_params.get("count", 10))
+        # Get search parameters from query params, with the same limits as expand
+        params = ExpandRequest(
+            search=request.query_params.get("search", ""),
+            count=request.query_params.get("count", 10),
+        )
 
         # Create temporary ValueSet object from request body
         valueset_data = ValueSetSpec(**request.data)
         temp_valueset = ValueSet(**valueset_data.model_dump())
 
         # Use the search parameters from query params
-        results = temp_valueset.search(search=search_text, count=count)
+        results = temp_valueset.search(search=params.search, count=params.count)
         return Response({"results": [result.model_dump() for result in results]})
 
     @extend_schema(request=Coding, responses={200: None}, methods=["POST"])
