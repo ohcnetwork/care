@@ -24,15 +24,17 @@ class PatientAgeMetric(EvaluationMetricBase):
             self.context_object.year_of_birth, 1, 1
         )
         end = (self.context_object.deceased_datetime or timezone.now()).date()
-        return relativedelta(end, start).normalized()
+        return start, end
 
     def convert_value_to_units(self, value, value_type):
-        if value_type == "years":
-            return value.years
-        if value_type == "months":
-            return value.years * 12 + value.months
+        start, end = value
         if value_type == "days":
-            return value.years * 365 + value.months * 30 + value.days
+            return (end - start).days
+        age = relativedelta(end, start)
+        if value_type == "years":
+            return age.years
+        if value_type == "months":
+            return age.years * 12 + age.months
         raise ValueError("Invalid value type")
 
     def evaluate_in_range(self, rule):
