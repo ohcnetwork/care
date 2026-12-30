@@ -33,7 +33,6 @@ class Event(NamedTuple):
 
 @receiver(pre_delete, weak=False)
 @receiver(pre_save, weak=False)
-@transaction.atomic
 def pre_save_signal(sender, instance, **kwargs) -> None:
     if not settings.AUDIT_LOG_ENABLED:
         return
@@ -47,6 +46,11 @@ def pre_save_signal(sender, instance, **kwargs) -> None:
         logger.debug("%s ignored as per settings", model_name)
         return
 
+    _prepare_audit_event(sender, instance, model_name)
+
+
+@transaction.atomic
+def _prepare_audit_event(sender, instance, model_name: str) -> None:
     get_or_create_meta(instance)
     instance._meta.dal.event = None
 
