@@ -4,6 +4,7 @@ from django.conf import settings
 from django.urls import reverse
 
 from care.emr.models.observation import Observation
+from care.emr.models.questionnaire import QuestionnaireResponse
 from care.emr.resources.questionnaire.spec import QuestionType
 from care.security.permissions.questionnaire import QuestionnairePermissions
 from care.utils.tests.base import CareAPITestBase
@@ -1818,6 +1819,31 @@ class RequiredFieldValidationTests(QuestionnaireTestBase):
         self.assertEqual(error["type"], "values_missing")
         self.assertEqual(error["question_id"], question["id"])
         self.assertIn("No value provided for question", error["msg"])
+
+    def test_null_required_field_submission(self):
+        """
+        Verifies that a null answer to a required field is rejected and saves nothing.
+        """
+        question = self.questions[0]
+        payload = self._create_submission_payload(question["id"], None)
+
+        status_code, response_data = self._submit_questionnaire(payload)
+
+        self.assertEqual(status_code, 400, response_data)
+        self.assertEqual(
+            response_data["errors"],
+            [
+                {
+                    "question_id": question["id"],
+                    "type": "values_missing",
+                    "msg": "No value provided for question",
+                }
+            ],
+        )
+        self.assertFalse(
+            QuestionnaireResponse.objects.filter(patient=self.patient).exists()
+        )
+        self.assertFalse(Observation.objects.filter(patient=self.patient).exists())
 
 
 class RepeatableGroupsValidationTests(QuestionnaireTestBase):

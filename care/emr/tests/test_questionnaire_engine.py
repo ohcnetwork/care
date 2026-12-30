@@ -25,6 +25,7 @@ from care.emr.resources.questionnaire_response.spec import (
     QuestionnaireResponseSubmission,
     QuestionnaireSubmitRequest,
     QuestionnaireSubmitResult,
+    QuestionnaireSubmitResultValue,
 )
 from care.utils.tests.base import CareAPITestBase
 
@@ -118,6 +119,78 @@ class QuestionnaireEngineValidationTests(SimpleTestCase):
         ):
             with self.subTest(results=results), self.assertRaises(ValidationError):
                 validate_questionnaire_response(questionnaire, results)
+
+    def test_required_answers_must_hold_a_value(self):
+        unit = {"system": "http://unitsofmeasure.org", "code": "kg"}
+        blanks = [
+            {},
+            {"value": None},
+            {"value": ""},
+            {"value": "  "},
+            # Only a choice can be answered with a coding
+            {"coding": unit},
+        ]
+        cases = [
+            (question_type, [blank])
+            for question_type in ("text", "integer", "decimal", "boolean", "date")
+            for blank in blanks
+        ]
+        cases += [
+            ("choice", [{"value": None}]),
+            ("quantity", [{"unit": unit}]),
+            ("quantity", [{"unit": unit, "coding": unit}]),
+            ("integer", [{"value": None}, {"value": None}]),
+        ]
+        for question_type, values in cases:
+            required = self.question("value", question_type, required=True)
+            child = self.question("value", question_type)
+            group = self.question("group", "group", required=True, questions=[child])
+            for question, answered in ((required, required), (group, child)):
+                with (
+                    self.subTest(type=question["type"], values=values),
+                    self.assertRaises(ValidationError) as error,
+                ):
+                    validate_questionnaire_response(
+                        self.questionnaire([question]),
+                        [self.answer(answered, values=values)],
+                    )
+                self.assertEqual(
+                    error.exception.detail["errors"],
+                    [
+                        {
+                            "question_id": answered["id"],
+                            "type": "values_missing",
+                            "msg": "No value provided for question",
+                        }
+                    ],
+                )
+
+    def test_required_answers_accept_codings_and_partly_blank_repeats(self):
+        coding = {"system": "http://snomed.info/sct", "code": "386661006"}
+        choice = self.question("symptom", "choice", required=True)
+        scores = self.question("scores", "integer", required=True, repeats=True)
+        falsy = self.question("urgent", "boolean", required=True)
+        zero = self.question("count", "integer", required=True)
+        result = validate_questionnaire_response(
+            self.questionnaire([choice, scores, falsy, zero]),
+            [
+                self.answer(choice, values=[{"coding": coding}]),
+                self.answer(scores, values=[{"value": None}, {"value": "3"}]),
+                self.answer(falsy, "false"),
+                self.answer(zero, "0"),
+            ],
+        )
+        self.assertEqual(
+            result.cleaned_response,
+            {"symptom": {"coding": coding}, "scores": [3], "urgent": False, "count": 0},
+        )
+
+    def test_optional_answers_can_be_blank(self):
+        optional = self.question("count", "integer")
+        result = validate_questionnaire_response(
+            self.questionnaire([optional]), [self.answer(optional, None)]
+        )
+        self.assertEqual(result.cleaned_response, {})
 
     def test_invalid_scalar_types_are_rejected(self):
         for question_type in ("integer", "decimal", "boolean", "date"):
@@ -451,6 +524,42 @@ class QuestionnaireEnginePersistenceTests(CareAPITestBase):
         self.assertFalse(FacilityResourceQuestionnaireResponse.objects.exists())
         self.assertFalse(Observation.objects.exists())
         self.assertFalse(FacilityResourceObservation.objects.exists())
+
+    def test_blank_values_are_not_saved_over_repeated_answers(self):
+        for form in (self.encounter_form, self.facility_form):
+            form.questions[0].update(repeats=True, required=False)
+            form.save()
+        for temperatures, expected in (
+            (("37.5", None), {"value": "37.5"}),
+            ((None, "37.5"), {"value": "37.5"}),
+            # An optional question left blank still saves an empty observation
+            ((None,), {}),
+        ):
+            encounter_submission, facility_submission = self.submissions()
+            for submission in (encounter_submission, facility_submission):
+                submission.results[0].values = [
+                    QuestionnaireSubmitResultValue(value=temperature)
+                    for temperature in temperatures
+                ]
+            with self.subTest(temperatures=temperatures):
+                encounter_response = handle_response(
+                    self.encounter_form, encounter_submission, self.user
+                )
+                facility_response = handle_resource_response(
+                    self.facility_form, facility_submission, self.user, self.facility
+                )
+                self.assertEqual(
+                    Observation.objects.get(
+                        questionnaire_response=encounter_response
+                    ).value,
+                    expected,
+                )
+                self.assertEqual(
+                    FacilityResourceObservation.objects.get(
+                        questionnaire_response=facility_response
+                    ).value,
+                    expected,
+                )
 
     def test_ordinary_actions_exclude_disabled_answers_in_repeating_groups(self):
         controller = {

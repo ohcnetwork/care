@@ -79,6 +79,17 @@ def check_required(questionnaire, questionnaire_ref):
     return False
 
 
+def is_answered(value, value_type):
+    """
+    Check if a submitted value holds an answer.
+
+    A coding is an answer by itself only for a choice. Other types need a value.
+    """
+    if value.value is not None and value.value.strip():
+        return True
+    return value_type == QuestionType.choice.value and value.coding is not None
+
+
 def get_valid_choices(question):
     """
     Extracts valid choices from a choice question dictionary.
@@ -293,7 +304,8 @@ def validate_question_result(  # noqa: PLR0911, PLR0912
             return
         values = responses[questionnaire["id"]].values
         # Case when the question is answered but is empty
-        if not values and check_required(questionnaire, questionnaire_mapping):
+        has_answer = any(is_answered(value, questionnaire["type"]) for value in values)
+        if not has_answer and check_required(questionnaire, questionnaire_mapping):
             err = "No value provided for question"
             errors.append(
                 {
@@ -393,10 +405,17 @@ def create_observation_spec(questionnaire, response, parent_id=None):
         spec["effective_datetime"] = timezone.now()
         spec["value"] = {}
         return [spec]
+    has_answer = any(
+        is_answered(value, questionnaire["type"])
+        for value in getattr(response, "values", [])
+    )
     observations = []
     if getattr(response, "values", []):
         observation = {}
         for value in response.values:
+            # A blank value is only saved when the whole answer is blank
+            if has_answer and not is_answered(value, questionnaire["type"]):
+                continue
             observation = spec.copy()
             observation["id"] = str(uuid.uuid4())
             if questionnaire["type"] == QuestionType.choice.value and value.coding:
