@@ -40,6 +40,7 @@ from care.security.models import RoleModel
 from care.users.models import User
 from care.utils.lock import ObjectLocked
 from care.utils.shortcuts import get_object_or_404
+from care.utils.time_util import care_now
 
 
 class PatientFilters(FilterSet):
@@ -92,12 +93,12 @@ class PatientViewSet(EMRModelViewSet):
             else (
                 model_obj
                 and model_obj.year_of_birth
-                and timezone.localdate().year - model_obj.year_of_birth
+                and timezone.localdate(care_now()).year - model_obj.year_of_birth
             )
         )
 
         if age is not None and deceased:
-            calculated_birth_year = timezone.localdate().year - age
+            calculated_birth_year = timezone.localdate(care_now()).year - age
             if calculated_birth_year > timezone.localdate(deceased).year:
                 raise ValidationError("Year of birth cannot be after the year of death")
 

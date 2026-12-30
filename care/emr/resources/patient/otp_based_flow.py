@@ -9,6 +9,7 @@ from care.emr.models import Organization
 from care.emr.models.patient import Patient
 from care.emr.resources.base import EMRResource
 from care.emr.resources.patient.spec import BloodGroupChoices, GenderChoices
+from care.utils.time_util import care_now
 
 
 class PatientOTPBaseSpec(EMRResource):
@@ -69,6 +70,6 @@ class PatientOTPWriteSpec(ExtensionValidator, PatientOTPBaseSpec):
                 external_id=self.geo_organization
             )
             if self.age:
-                obj.year_of_birth = timezone.localdate().year - self.age
+                obj.year_of_birth = timezone.localdate(care_now()).year - self.age
             else:
                 obj.year_of_birth = self.date_of_birth.year

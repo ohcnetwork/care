@@ -11,6 +11,7 @@ from care.emr.models import EMRBaseModel
 from care.emr.resources.base import model_from_cache
 from care.users.models import User
 from care.utils.models.validators import mobile_or_landline_number_validator
+from care.utils.time_util import care_now
 
 
 class Patient(EMRBaseModel):
@@ -54,7 +55,7 @@ class Patient(EMRBaseModel):
 
     def get_age(self) -> str:
         start = self.date_of_birth or date(self.year_of_birth, 1, 1)
-        end = timezone.localdate(self.deceased_datetime)
+        end = timezone.localdate(self.deceased_datetime or care_now())
 
         delta = relativedelta(end, start)
 
@@ -77,7 +78,7 @@ class Patient(EMRBaseModel):
     @property
     def age(self) -> int:
         start = self.date_of_birth or date(self.year_of_birth, 1, 1)
-        end = timezone.localdate(self.deceased_datetime)
+        end = timezone.localdate(self.deceased_datetime or care_now())
         delta = relativedelta(end, start)
         return delta.years
 

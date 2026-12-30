@@ -8,6 +8,7 @@ from care.utils.registries.evaluation_metric import (
     AllowedOperations,
     EvaluatorMetricsRegistry,
 )
+from care.utils.time_util import care_now
 
 
 class PatientAgeMetric(EvaluationMetricBase):
@@ -23,7 +24,7 @@ class PatientAgeMetric(EvaluationMetricBase):
         start = self.context_object.date_of_birth or date(
             self.context_object.year_of_birth, 1, 1
         )
-        end = timezone.localdate(self.context_object.deceased_datetime)
+        end = timezone.localdate(self.context_object.deceased_datetime or care_now())
         return relativedelta(end, start).normalized()
 
     def convert_value_to_units(self, value, value_type):
