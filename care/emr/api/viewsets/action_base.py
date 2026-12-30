@@ -1,3 +1,5 @@
+from django.db import transaction
+from django.db.models import Q
 from drf_spectacular.utils import extend_schema
 from pydantic import UUID4, BaseModel
 from rest_framework.decorators import action
@@ -51,18 +53,22 @@ class EMRActionBaseViewSet:
         if not self.PERFORM_INDEPENDENT_ACTIONS:
             raise ValidationError("This action is not performable independently")
         request_params = ExecuteAction(**request.data)
-        action = get_object_or_404(
-            Action.objects.filter(performable=True, action_context=self.ACTION_CONTEXT),
-            external_id=request_params.action,
-        )
         instance = self.get_object()
         self.authorize_update(request, instance)
-        # TODO: Authorize action permission
-        response = ActionEvaluator(
-            request,
-            request.user,
-            self.ACTION_CONTEXT_CLASS.context_type,
-            instance,
-            action.actions,
-        ).evaluate()
+        facility = self.get_facility_from_instance(instance)
+        action = get_object_or_404(
+            Action,
+            Q(facility__isnull=True) | Q(facility=facility),
+            performable=True,
+            action_context=self.ACTION_CONTEXT,
+            external_id=request_params.action,
+        )
+        with transaction.atomic():
+            response = ActionEvaluator(
+                request,
+                request.user,
+                self.ACTION_CONTEXT_CLASS.context_type,
+                instance,
+                action.actions,
+            ).evaluate()
         return Response(response)

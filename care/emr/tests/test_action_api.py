@@ -6,8 +6,10 @@ from django.urls import reverse
 
 from care.emr.locks.questionnaire import QuestionnaireLock
 from care.emr.models.action import Action
+from care.emr.models.charge_item_definition import ChargeItemDefinition
 from care.emr.models.questionnaire import Questionnaire
 from care.security.permissions.actions import ActionConfigurationPermissions
+from care.security.permissions.charge_item import ChargeItemPermissions
 from care.utils.tests.base import CareAPITestBase
 
 
@@ -86,11 +88,12 @@ class ActionConfigurationAPITests(CareAPITestBase):
         self.assertEqual(action.name, self.payload["name"])
         self.assertEqual(Action.objects.count(), 1)
 
-    def create_facility_action_permitted_user(self):
+    def create_facility_action_permitted_user(self, *extra_permissions):
         user = self.create_user()
         role = self.create_role_with_permissions(
             [
-                ActionConfigurationPermissions.can_write_facility_action_configuration.name
+                ActionConfigurationPermissions.can_write_facility_action_configuration.name,
+                *extra_permissions,
             ]
         )
         self.attach_role_facility_organization_user(
@@ -109,6 +112,70 @@ class ActionConfigurationAPITests(CareAPITestBase):
         return self.client.put(
             self.detail_url(action), {"name": "Edited"}, format="json"
         )
+
+    def charge_action_payload(self):
+        definition = ChargeItemDefinition.objects.create(
+            facility=self.facility,
+            status="active",
+            title="Consultation",
+            slug=f"f-{self.facility.external_id}-consultation",
+        )
+        charge_action = {
+            "condition": "True",
+            "instructions": [
+                {
+                    "slug": "encounter_apply_charge_item_definition",
+                    "context": "self",
+                    "params": {"charge_item_definition": str(definition.external_id)},
+                }
+            ],
+        }
+        return self.payload | {
+            "facility": str(self.facility.external_id),
+            "action_context": "ENCOUNTER",
+            "actions": [*self.payload["actions"], charge_action],
+        }
+
+    def test_configuration_editor_cannot_add_charges_without_billing_permission(self):
+        self.client.force_authenticate(self.create_facility_action_permitted_user())
+        payload = self.charge_action_payload()
+        response = self.client.post(
+            reverse("action-configuration-list"), payload, format="json"
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Action.objects.exists())
+
+        action = self.create_action(facility=self.facility, action_context="ENCOUNTER")
+        response = self.client.patch(
+            self.detail_url(action), {"actions": payload["actions"]}, format="json"
+        )
+        self.assertEqual(response.status_code, 400, response.data)
+        action.refresh_from_db()
+        self.assertEqual(action.actions, self.payload["actions"])
+
+    def test_billing_permission_allows_configuring_charges(self):
+        user = self.create_facility_action_permitted_user(
+            ChargeItemPermissions.can_create_charge_item.name
+        )
+        self.client.force_authenticate(user)
+        payload = self.charge_action_payload()
+        response = self.client.post(
+            reverse("action-configuration-list"), payload, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["actions"], payload["actions"])
+
+    def test_configuration_rejects_invalid_charge_quantities(self):
+        payload = self.charge_action_payload()
+        params = payload["actions"][-1]["instructions"][0]["params"]
+        for quantity in (0, "0.0000001", "100000000000000"):
+            with self.subTest(quantity=quantity):
+                params["quantity"] = quantity
+                response = self.client.post(
+                    reverse("action-configuration-list"), payload, format="json"
+                )
+                self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(Action.objects.exists())
 
     # Create
 

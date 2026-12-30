@@ -1,9 +1,11 @@
 from django_filters import UUIDFilter
 from django_filters import rest_framework as filters
+from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
+from care.action_evaluator.base import ActionEvaluator
 from care.emr.api.viewsets.base import (
     EMRBaseViewSet,
     EMRCreateMixin,
@@ -51,6 +53,12 @@ class ActionConfigurationViewSet(
     filterset_class = ActionConfigurationFilters
     filter_backends = [filters.DjangoFilterBackend]
 
+    def _authorize_actions(self, actions):
+        for configured_action in actions:
+            ActionEvaluator.authorize(
+                self.request, self.request.user, configured_action
+            )
+
     def authorize_create(self, instance):
         if instance.facility:
             facility = get_object_or_404(Facility, external_id=instance.facility)
@@ -66,6 +74,7 @@ class ActionConfigurationViewSet(
             raise PermissionDenied(
                 "You are not authorized to create an action configuration without a facility"
             )
+        self._authorize_actions(instance.actions)
         return super().authorize_create(instance)
 
     def authorize_update(self, request_obj, model_instance):
@@ -81,6 +90,8 @@ class ActionConfigurationViewSet(
             raise PermissionDenied(
                 "You are not authorized to update an action configuration without a facility"
             )
+        if request_obj is not None and request_obj.actions is not MISSING:
+            self._authorize_actions(request_obj.actions)
         return super().authorize_update(request_obj, model_instance)
 
     def authorize_destroy(self, instance):

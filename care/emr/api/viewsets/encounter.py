@@ -117,9 +117,12 @@ class EncounterViewSet(
     EMRUpdateMixin,
     EMRListMixin,
     EMRTagMixin,
-    EMRBaseViewSet,
     EMRActionBaseViewSet,
+    EMRBaseViewSet,
 ):
+    ACTION_CONTEXT = ActionContextOptions.ENCOUNTER.value
+    ACTION_CONTEXT_CLASS = EncounterContext
+
     database_model = Encounter
     pydantic_model = EncounterCreateSpec
     pydantic_update_model = EncounterUpdateSpec
@@ -132,12 +135,9 @@ class EncounterViewSet(
         OrderingFilter,
         SingleFacilityTagFilter,
     ]
-    ACTION_CONTEXT = ActionContextOptions.ENCOUNTER.value
-    ACTION_CONTEXT_CLASS = EncounterContext
-    PERFORM_INDEPENDENT_ACTIONS = True
-
     ordering_fields = ["created_date", "modified_date"]
     resource_type = TagResource.encounter
+    PERFORM_INDEPENDENT_ACTIONS = True
 
     def validate_data(self, instance, model_obj=None):
         if model_obj is None:

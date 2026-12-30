@@ -206,14 +206,20 @@ class TestBookingViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, 403, response.data)
         self.assertIn("update bookings", str(response.data))
 
-    def test_execute_action_rejects_nonperformable_wrong_context_and_unknown_actions(
-        self,
-    ):
+    def test_execute_action_rejects_unavailable_actions(self):
         self.client.force_authenticate(self.create_super_user())
         booking = self.create_booking()
         unavailable = self.create_action_configuration(performable=False)
         patient_action = self.create_action_configuration(action_context="PATIENT")
-        for action_id in (unavailable.external_id, patient_action.external_id, uuid4()):
+        other_facility_action = self.create_action_configuration(
+            facility=self.create_facility(user=self.user)
+        )
+        for action_id in (
+            unavailable.external_id,
+            patient_action.external_id,
+            other_facility_action.external_id,
+            uuid4(),
+        ):
             with self.subTest(action_id=action_id):
                 response = self.client.post(
                     self.execute_action_url(booking),

@@ -22,7 +22,9 @@ class ApplyChargeItemDefinitionInput(BaseModel):
         title="Charge item definition",
         json_schema_extra={"x-care-picker": "charge_item_definition"},
     )
-    quantity: Decimal = Field(title="Quantity", default=Decimal(1), gt=0)
+    quantity: Decimal = Field(
+        title="Quantity", default=Decimal(1), gt=0, max_digits=20, decimal_places=6
+    )
 
 
 class ApplyChargeItemOutput(BaseModel):
@@ -49,9 +51,6 @@ class BaseApplyChargeItemDefinitionInstruction(BaseInstruction):
             .first()
         )
 
-    def encounter_for(self):
-        return self.context
-
     def evaluate(self):
         from care.emr.locks.billing import AccountLock
         from care.emr.resources.account.sync_items import sync_account_items
@@ -59,15 +58,14 @@ class BaseApplyChargeItemDefinitionInstruction(BaseInstruction):
             apply_charge_item_definition,
         )
 
-        charge_item_def = self.get_charge_item_definition(
-            self.inputs.get("charge_item_definition")
-        )
+        inputs = self.input_schema.model_validate(self.inputs)
+        charge_item_def = self.get_charge_item_definition(inputs.charge_item_definition)
         if not charge_item_def:
             return {
                 "performed": False,
                 "message": "Charge item definition no longer exists",
             }
-        encounter = self.encounter_for()
+        encounter = resolve_encounter(self.context)
         if encounter is None:
             return {
                 "performed": False,
@@ -86,13 +84,12 @@ class BaseApplyChargeItemDefinitionInstruction(BaseInstruction):
                 "performed": False,
                 "message": "You are not allowed to create charge items in this facility",
             }
-        quantity = Decimal(str(self.inputs.get("quantity") or 1))
         charge_item = apply_charge_item_definition(
             charge_item_definition=charge_item_def,
             patient=encounter.patient,
             facility=facility,
             encounter=encounter,
-            quantity=quantity,
+            quantity=inputs.quantity,
         )
         charge_item.created_by = self.user
         charge_item.updated_by = self.user
@@ -105,14 +102,14 @@ class BaseApplyChargeItemDefinitionInstruction(BaseInstruction):
         return {
             "performed": True,
             "charge_item": str(charge_item.external_id),
-            "quantity": Decimal(str(charge_item.quantity)),
+            "quantity": charge_item.quantity,
             "message": f"Charge item \u201c{charge_item_def.title}\u201d applied",
         }
 
     @classmethod
     def authorize(cls, request, user, params: dict) -> bool:
         try:
-            inputs = ApplyChargeItemDefinitionInput.model_validate(params)
+            inputs = cls.input_schema.model_validate(params)
         except PydanticValidationError as e:
             raise ValidationError(e.errors(include_url=False)) from e
         charge_item_def = cls.get_charge_item_definition(inputs.charge_item_definition)
@@ -138,9 +135,6 @@ class EncounterQuestionnaireChargeItemDefinitionInstruction(
 ):
     slug = "encounter_questionnaire_apply_charge_item_definition"
     context = EncounterQuestionnaireContext
-
-    def encounter_for(self):
-        return resolve_encounter(self.context)
 
 
 ActionInstructionRegistry.register(EncounterChargeItemDefinitionInstruction)
