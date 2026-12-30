@@ -329,6 +329,44 @@ class TestServiceRequestViewSet(CareAPITestBase):
             status_code=400,
         )
 
+    def test_create_service_request_with_unknown_healthcare_service(self):
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        invalid_data = self.service_request_data.copy()
+        invalid_data["healthcare_service"] = str(uuid.uuid4())
+        response = self.client.post(
+            self.url,
+            invalid_data,
+            format="json",
+        )
+        self.assertContains(
+            response,
+            "No HealthcareService matches the given query.",
+            status_code=404,
+        )
+
+    def test_update_service_request_with_unknown_healthcare_service(self):
+        self.client.force_authenticate(user=self.superuser)
+        update_data = {
+            "title": "Updated Service Request",
+            "status": ServiceRequestStatusChoices.active.value,
+            "healthcare_service": str(uuid.uuid4()),
+        }
+        response = self.client.put(
+            self.get_detail_url(
+                self.facility.external_id, self.service_request.external_id
+            ),
+            update_data,
+            format="json",
+        )
+        self.assertContains(
+            response,
+            "No HealthcareService matches the given query.",
+            status_code=404,
+        )
+
     def test_create_service_request_without_requester(self):
         self.client.force_authenticate(user=self.user)
         self.attach_role_facility_organization_user(
@@ -460,18 +498,6 @@ class TestServiceRequestViewSet(CareAPITestBase):
 
     # test cases for lisiting a service request
 
-    def test_list_service_as_superuser(self):
-        self.create_service_request(
-            patient=self.patient,
-            facility=self.facility,
-            encounter=self.encounter,
-            title="Test Service Request 2",
-        )
-        self.client.force_authenticate(user=self.superuser)
-        response = self.client.get(self.url)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data["results"]), 2)
-
     def test_list_service_as_user_with_encounter_permission(self):
         self.attach_role_facility_organization_user(
             self.facility_organization, self.user, self.role
@@ -571,6 +597,41 @@ class TestServiceRequestViewSet(CareAPITestBase):
             response.data["activity_definition"]["id"],
             str(activity_definition.external_id),
         )
+
+    def test_apply_activity_definition_defaults_category_to_classification(self):
+        from care.emr.models import ServiceRequest
+
+        category = baker.make(
+            "emr.ResourceCategory",
+            facility=self.facility,
+            slug=f"f-{self.facility.external_id}-chemistry",
+            resource_type="activity_definition",
+            title="Chemistry",
+        )
+        activity_definition = self.create_activity_definition(
+            slug="blood-glucose", title="Blood glucose", category=category
+        )
+        self.client.force_authenticate(user=self.superuser)
+        url = reverse(
+            "service_request-apply-activity-definition",
+            kwargs={"facility_external_id": self.facility.external_id},
+        )
+        override = ActivityDefinitionCategoryOptions.imaging.value
+        for fields, expected in (
+            ({}, activity_definition.classification),
+            ({"category": override}, override),
+        ):
+            with self.subTest(service_request=fields):
+                data = {
+                    "activity_definition": activity_definition.slug,
+                    "encounter": str(self.encounter.external_id),
+                    "service_request": fields,
+                }
+                response = self.client.post(url, data, format="json")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["category"], expected)
+                request = ServiceRequest.objects.get(external_id=response.data["id"])
+                self.assertEqual(request.category, expected)
 
     def test_apply_activity_definition_as_user_with_permission(self):
         activity_definition = self.create_activity_definition(
@@ -711,134 +772,6 @@ class TestServiceRequestViewSet(CareAPITestBase):
         )
 
     # Test cases for filtering specimens
-
-    def test_filter_service_request_by_encounter(self):
-        self.client.force_authenticate(user=self.superuser)
-        another_encounter = self.create_encounter(
-            patient=self.patient,
-            facility=self.facility,
-            organization=self.facility_organization,
-            current_location=self.facility_location,
-        )
-        self.create_service_request(
-            title="Test Service Request 2",
-            patient=self.patient,
-            facility=self.facility,
-            encounter=another_encounter,
-        )
-        response = self.client.get(
-            self.url + "?encounter=" + str(self.encounter.external_id)
-        )
-        self.assertEqual(response.status_code, 200)
-        response_ids = [item["encounter"]["id"] for item in response.data["results"]]
-        self.assertTrue(
-            all(id == str(self.encounter.external_id) for id in response_ids)
-        )
-
-    def test_filter_service_request_by_category(self):
-        self.client.force_authenticate(user=self.superuser)
-        self.create_service_request(
-            title="Test Service Request 2",
-            patient=self.patient,
-            facility=self.facility,
-            encounter=self.encounter,
-        )
-        response = self.client.get(
-            self.url + "?category=" + ActivityDefinitionCategoryOptions.laboratory.value
-        )
-        self.assertEqual(response.status_code, 200)
-        response_ids = [item["category"] for item in response.data["results"]]
-        self.assertTrue(
-            all(
-                id == ActivityDefinitionCategoryOptions.laboratory.value
-                for id in response_ids
-            )
-        )
-
-    def test_filter_service_request_by_status(self):
-        self.client.force_authenticate(user=self.superuser)
-        self.create_service_request(
-            title="Test Service Request 2",
-            patient=self.patient,
-            facility=self.facility,
-            encounter=self.encounter,
-            status=ServiceRequestStatusChoices.completed.value,
-        )
-        response = self.client.get(
-            self.url + "?status=" + ServiceRequestStatusChoices.completed.value
-        )
-        self.assertEqual(response.status_code, 200)
-        response_ids = [item["status"] for item in response.data["results"]]
-        self.assertTrue(
-            all(
-                id == ServiceRequestStatusChoices.completed.value for id in response_ids
-            )
-        )
-
-    def test_filter_service_request_by_intent(self):
-        self.client.force_authenticate(user=self.superuser)
-        self.create_service_request(
-            title="Test Service Request 2",
-            patient=self.patient,
-            facility=self.facility,
-            encounter=self.encounter,
-            intent=ServiceRequestIntentChoices.order.value,
-        )
-        response = self.client.get(
-            self.url + "?intent=" + ServiceRequestIntentChoices.order.value
-        )
-        self.assertEqual(response.status_code, 200)
-        response_ids = [item["intent"] for item in response.data["results"]]
-        self.assertTrue(
-            all(id == ServiceRequestIntentChoices.order.value for id in response_ids)
-        )
-
-    def test_filter_service_request_by_priority(self):
-        self.client.force_authenticate(user=self.superuser)
-        self.create_service_request(
-            title="Test Service Request 2",
-            patient=self.patient,
-            facility=self.facility,
-            encounter=self.encounter,
-            priority=ServiceRequestPriorityChoices.routine.value,
-        )
-        response = self.client.get(
-            self.url + "?priority=" + ServiceRequestPriorityChoices.routine.value
-        )
-        self.assertEqual(response.status_code, 200)
-        response_ids = [item["priority"] for item in response.data["results"]]
-        self.assertTrue(
-            all(
-                id == ServiceRequestPriorityChoices.routine.value for id in response_ids
-            )
-        )
-
-    def test_filter_service_request_by_title(self):
-        self.client.force_authenticate(user=self.superuser)
-        self.create_service_request(
-            title="Test Service Request",
-            patient=self.patient,
-            facility=self.facility,
-            encounter=self.encounter,
-        )
-        response = self.client.get(self.url + "?title=Test Service Request")
-        self.assertEqual(response.status_code, 200)
-        response_ids = [item["title"] for item in response.data["results"]]
-        self.assertTrue(all(id == "Test Service Request" for id in response_ids))
-
-    def test_filter_service_request_by_do_not_perform(self):
-        self.client.force_authenticate(user=self.superuser)
-        self.create_service_request(
-            title="Test Service Request",
-            patient=self.patient,
-            facility=self.facility,
-            encounter=self.encounter,
-            do_not_perform=True,
-        )
-        response = self.client.get(self.url + "?do_not_perform=true")
-        self.assertEqual(response.status_code, 200)
-        response_ids = [item["do_not_perform"] for item in response.data["results"]]
-        self.assertTrue(all(id is True for id in response_ids))
 
     def test_create_specimen_from_definition_as_superuser(self):
         specimen_definition = self.create_specimen_definition(

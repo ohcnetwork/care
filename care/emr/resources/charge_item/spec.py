@@ -3,6 +3,7 @@ from decimal import Decimal
 from enum import Enum
 
 from pydantic import UUID4, BaseModel, Field, model_validator
+from rest_framework.exceptions import ValidationError
 
 from care.emr.models.account import Account
 from care.emr.models.charge_item import ChargeItem
@@ -29,6 +30,13 @@ class ChargeItemStatusOptions(str, Enum):
     billed = "billed"
     paid = "paid"
     entered_in_error = "entered_in_error"
+
+
+class ChargeItemWriteStatusOptions(str, Enum):
+    billable = ChargeItemStatusOptions.billable.value
+    not_billable = ChargeItemStatusOptions.not_billable.value
+    aborted = ChargeItemStatusOptions.aborted.value
+    entered_in_error = ChargeItemStatusOptions.entered_in_error.value
 
 
 CHARGE_ITEM_CANCELLED_STATUS = [
@@ -96,6 +104,7 @@ class ChargeItemSpec(EMRResource):
 
 
 class ChargeItemWriteSpec(ChargeItemSpec):
+    status: ChargeItemWriteStatusOptions
     encounter: UUID4 | None = None
     patient: UUID4 | None = None
     account: UUID4 | None = None
@@ -122,9 +131,10 @@ class ChargeItemWriteSpec(ChargeItemSpec):
             obj.encounter = get_object_or_404(Encounter, external_id=self.encounter)
             obj.patient = obj.encounter.patient
         if self.account:
-            obj.account = Account.objects.get(
-                external_id=self.account, patient=obj.patient
-            )
+            account = get_object_or_404(Account, external_id=self.account)
+            if account.patient_id != obj.patient_id:
+                raise ValidationError("Account is not associated with the patient")
+            obj.account = account
         if self.performer_actor:
             obj.performer_actor = get_object_or_404(
                 User.objects.only("id"),
@@ -133,6 +143,7 @@ class ChargeItemWriteSpec(ChargeItemSpec):
 
 
 class ChargeItemUpdateSpec(ChargeItemSpec):
+    status: ChargeItemStatusOptions | None = None
     performer_actor: UUID4 | None = None
 
     def perform_extra_deserialization(self, is_update, obj):
@@ -175,7 +186,7 @@ class ChargeItemReadSpec(ChargeItemSpec):
                 obj.paid_invoice
             ).to_json()
         mapping["tags"] = SingleFacilityTagManager().render_tags(obj)
-        if obj.performer_actor:
+        if obj.performer_actor_id:
             mapping["performer_actor"] = model_from_cache(
                 UserSpec, id=obj.performer_actor_id
             )

@@ -39,7 +39,6 @@ from care.utils.shortcuts import get_object_or_404
 class TokenQueueFilters(FilterSet):
     name = CharFilter(field_name="name", lookup_expr="icontains")
     date = DateFilter(field_name="date")
-    status = CharFilter(field_name="status", lookup_expr="iexact")
 
 
 class SubQueueNextTokenRequest(BaseModel):
@@ -194,7 +193,7 @@ class TokenQueueViewSet(EMRModelViewSet):
                 patient = get_object_or_404(
                     Patient.objects.only("id"), external_id=request_data.patient
                 )
-            number = Token.objects.filter(queue=queue, category=category).count() + 1
+            number = Token.get_next_number(queue, category)
             token = Token.objects.create(
                 facility=facility,
                 queue=queue,

@@ -19,7 +19,9 @@ from care.emr.api.otp_viewsets.login import (
 )
 from care.emr.api.viewsets.base import EMRBaseViewSet
 from care.emr.locks.otp import OTPVerifyLock
+from care.emr.utils.otp import otp_error_response
 from care.facility.models.patient import MobileOTP
+from care.users.locks import lock_user_auth
 from care.users.models import User
 from care.utils.time_util import care_now
 
@@ -94,10 +96,10 @@ class OTPResetPasswordView(EMRBaseViewSet):
                         update_fields=["failed_attempts", "is_used", "modified_date"]
                     )
                 if expired:
-                    raise ValidationError(
-                        {"otp": "Too many wrong attempts. Please request a new OTP."}
+                    return otp_error_response(
+                        "Too many wrong attempts. Please request a new OTP."
                     )
-                raise ValidationError({"otp": "Invalid OTP"})
+                return otp_error_response("Invalid OTP")
 
         users = User.objects.filter(phone_number=data.phone_number)
         user_count = users.count()
@@ -121,16 +123,18 @@ class OTPResetPasswordView(EMRBaseViewSet):
         if user is None:
             raise ValidationError({"otp": "Invalid OTP"})
 
-        validate_password(
-            data.password,
-            user=user,
-            password_validators=get_password_validators(
-                settings.AUTH_PASSWORD_VALIDATORS
-            ),
-        )
-        user.set_password(data.password)
-        user.save()
-        MobileOTP.objects.filter(
-            phone_number=data.phone_number,
-        ).delete()
+        with lock_user_auth(user.external_id):
+            user.refresh_from_db()
+            validate_password(
+                data.password,
+                user=user,
+                password_validators=get_password_validators(
+                    settings.AUTH_PASSWORD_VALIDATORS
+                ),
+            )
+            user.set_password(data.password)
+            user.save(update_fields=["password"])
+            MobileOTP.objects.filter(
+                phone_number=data.phone_number,
+            ).delete()
         return Response({"message": "Password reset successful"})

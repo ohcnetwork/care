@@ -18,6 +18,8 @@ class ValueSetBoundCoding:
             def validate_input(cls, v):
                 if isinstance(v, dict):
                     v = Coding.model_validate(v)
+                if v.system == "http://ohc.network/codes" and v.code == "other":
+                    return v
                 return validate_valueset("code", slug, v)
 
         return BoundCoding

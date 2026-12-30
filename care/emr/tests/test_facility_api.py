@@ -4,6 +4,7 @@ from unittest import mock
 from django.urls import reverse
 from rest_framework import status
 
+from care.emr.models.facility_config import FacilityMonetoryConfig
 from care.facility.models.facility import REVERSE_FACILITY_TYPES
 from care.utils.tests.base import CareAPITestBase
 
@@ -82,6 +83,19 @@ class TestFacilityViewSet(CareAPITestBase):
         response = self.client.put(url, data, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["name"], "Updated Facility")
+
+    def test_invalid_billing_settings_do_not_create_facility_config(self):
+        configs = FacilityMonetoryConfig.objects.filter(facility=self.facility)
+        for action in (
+            "facility-set-monetary-config",
+            "facility-set-invoice-expression",
+        ):
+            with self.subTest(action=action):
+                url = reverse(action, args=[self.facility.external_id])
+                response = self.client.post(url, {}, format="json")
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(response.data["errors"][0]["type"], "missing")
+                self.assertFalse(configs.exists())
 
     def test_delete_facility_as_superuser(self):
         facility = self.create_facility(

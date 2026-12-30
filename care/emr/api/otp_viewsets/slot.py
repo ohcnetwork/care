@@ -92,8 +92,8 @@ class OTPSlotViewSet(EMRRetrieveMixin, EMRBaseViewSet):
     @action(detail=False, methods=["GET"])
     def get_appointments(self, request, *args, **kwargs):
         appointments = TokenBooking.objects.filter(
-            patient__phone_number=request.user.phone_number
-        )
+            patient__phone_number=request.user.phone_number, patient__deleted=False
+        ).select_related("associated_encounter", "token_slot__resource")
         return Response(
             {
                 "results": [

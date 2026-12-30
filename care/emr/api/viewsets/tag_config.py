@@ -1,6 +1,6 @@
 from django.db.models import Q
 from django_filters import rest_framework as filters
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
 
 from care.emr.api.viewsets.base import (
@@ -10,6 +10,7 @@ from care.emr.api.viewsets.base import (
     EMRRetrieveMixin,
     EMRUpdateMixin,
 )
+from care.emr.locks.tag_config import lock_tag_hierarchy
 from care.emr.models.tag_config import TagConfig
 from care.emr.resources.tag.config_spec import (
     TagConfigReadSpec,
@@ -54,6 +55,37 @@ class TagConfigViewSet(
     filterset_class = TagConfigFilters
     filter_backends = [filters.DjangoFilterBackend, OrderingFilter]
     ordering_fields = ["priority", "created_date", "modified_date"]
+
+    def handle_update(self, instance, request_data):
+        with lock_tag_hierarchy(instance):
+            instance.refresh_from_db()
+            return super().handle_update(instance, request_data)
+
+    def perform_create(self, instance):
+        with lock_tag_hierarchy(instance):
+            self.validate_tag_name(instance)
+            super().perform_create(instance)
+
+    def perform_update(self, instance):
+        self.validate_tag_name(instance)
+        super().perform_update(instance)
+
+    def validate_tag_name(self, instance):
+        queryset = TagConfig.objects.filter(
+            display__iexact=instance.display,
+            resource=instance.resource,
+            parent_id=instance.parent_id,
+        )
+        if instance.pk:
+            queryset = queryset.exclude(pk=instance.pk)
+        if instance.facility_id:
+            queryset = queryset.filter(
+                Q(facility_id=instance.facility_id) | Q(facility__isnull=True)
+            )
+        else:
+            queryset = queryset.filter(facility__isnull=True)
+        if queryset.exists():
+            raise ValidationError("A tag config with this name already exists")
 
     def authorize_retrieve(self, model_instance):
         if model_instance.facility and not AuthorizationController.call(

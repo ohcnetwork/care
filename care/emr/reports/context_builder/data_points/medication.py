@@ -1,5 +1,7 @@
+from datetime import datetime
 from decimal import Decimal
 
+from django.utils import timezone
 from django_filters import rest_framework as filters
 
 from care.emr.models.medication_request import (
@@ -13,6 +15,8 @@ from care.emr.reports.context_builder.data_points.base import (
 from care.emr.reports.context_builder.data_points.user import (
     SingleUserRelatedContextBuilder,
 )
+from care.emr.reports.context_builder.tag import QuerysetTagContextBuilder
+from care.emr.reports.context_builder.utils import format_date
 from care.utils.filters.multiselect import MultiSelectFilter
 
 STATUS_DISPLAY = {
@@ -56,6 +60,53 @@ class MedicationPrescriptionReportFilter(filters.FilterSet):
     status = filters.CharFilter(lookup_expr="iexact")
 
 
+def format_quantity_value(value):
+    value = Decimal(value)
+    return str(int(value)) if value % 1 == 0 else str(value)
+
+
+def format_local_date(value):
+    if not value:
+        return ""
+    value = datetime.fromisoformat(value)
+    if timezone.is_naive(value):
+        return format_date(value)
+    return format_date(timezone.localtime(value))
+
+
+def format_timing_range(bounds_range):
+    low, high = bounds_range["low"], bounds_range["high"]
+    low_value, high_value = (
+        format_quantity_value(low["value"]),
+        format_quantity_value(high["value"]),
+    )
+    if low["unit"] == high["unit"]:
+        return f"{low_value}-{high_value} {high['unit']}"
+    return f"{low_value} {low['unit']} - {high_value} {high['unit']}"
+
+
+def format_timing_period(period):
+    start = format_local_date(period.get("start"))
+    end = format_local_date(period.get("end"))
+    if start and end:
+        return f"{start} to {end}"
+    if start:
+        return f"From {start}"
+    if end:
+        return f"Until {end}"
+    return ""
+
+
+def format_timing_bounds(repeat):
+    if duration := repeat.get("bounds_duration"):
+        return f"{format_quantity_value(duration['value'])} {duration['unit']}"
+    if bounds_range := repeat.get("bounds_range"):
+        return format_timing_range(bounds_range)
+    if period := repeat.get("bounds_period"):
+        return format_timing_period(period)
+    return ""
+
+
 class DosageInstructionContextBuilder(QuerysetContextBuilder):
     def get_context(self):
         return self.parent_context.dosage_instruction
@@ -63,7 +114,7 @@ class DosageInstructionContextBuilder(QuerysetContextBuilder):
     dosage = Field(
         display="Dosage",
         mapping=lambda d: (
-            f"{int(d.get('dose_and_rate', {}).get('dose_quantity', {}).get('value', 0)) if Decimal(d.get('dose_and_rate', {}).get('dose_quantity', {}).get('value', 0)) % 1 == 0 else d.get('dose_and_rate', {}).get('dose_quantity', {}).get('value', '')} "
+            f"{int(Decimal(d.get('dose_and_rate', {}).get('dose_quantity', {}).get('value', 0))) if Decimal(d.get('dose_and_rate', {}).get('dose_quantity', {}).get('value', 0)) % 1 == 0 else d.get('dose_and_rate', {}).get('dose_quantity', {}).get('value', '')} "
             f"{d.get('dose_and_rate', {}).get('dose_quantity', {}).get('unit', {}).get('display', '')}"
             if d.get("dose_and_rate")
             and d.get("dose_and_rate", {}).get("dose_quantity")
@@ -88,14 +139,9 @@ class DosageInstructionContextBuilder(QuerysetContextBuilder):
 
     duration = Field(
         display="Duration",
-        mapping=lambda d: (
-            f"{int(d.get('timing', {}).get('repeat', {}).get('bounds_duration', {}).get('value', 0)) if Decimal(d.get('timing', {}).get('repeat', {}).get('bounds_duration', {}).get('value', 0)) % 1 == 0 else d.get('timing', {}).get('repeat', {}).get('bounds_duration', {}).get('value', '')} "
-            f"{d.get('timing', {}).get('repeat', {}).get('bounds_duration', {}).get('unit', '')}"
-            if d.get("timing", {}).get("repeat", {}).get("bounds_duration")
-            else ""
-        ).strip(),
+        mapping=lambda d: format_timing_bounds(d.get("timing", {}).get("repeat", {})),
         preview_value="2 d",
-        description="Duration for which the medication is to be taken",
+        description="Duration for which the medication is to be taken: a duration, a range or a start and end date",
     )
 
     site = Field(
@@ -182,10 +228,27 @@ class MedicationRequestContextBuilder(QuerysetContextBuilder):
         return MedicationRequest.objects.filter(prescription=self.parent_context)
 
 
+MEDICATION_PRESCRIPTION_STATUS_DISPLAY = {
+    "active": "Active",
+    "on_hold": "On Hold",
+    "ended": "Ended",
+    "stopped": "Stopped",
+    "completed": "Completed",
+    "cancelled": "Cancelled",
+    "entered_in_error": "Entered in Error",
+    "draft": "Draft",
+}
+
+
 class MedicationPrescriptionContextBuilder(QuerysetContextBuilder):
     filterset_class = MedicationPrescriptionReportFilter
     __filterset_backends__ = [filters.DjangoFilterBackend]
 
+    name = Field(
+        display="Name",
+        preview_value="",
+        description="Name of the medication prescription",
+    )
     medications = Field(
         display="Medication",
         preview_value="",
@@ -194,14 +257,25 @@ class MedicationPrescriptionContextBuilder(QuerysetContextBuilder):
     )
     status = Field(
         display="Status",
-        preview_value="active",
+        preview_value="Active",
         description="Status of the medication prescription",
+        mapping=lambda m: (
+            MEDICATION_PRESCRIPTION_STATUS_DISPLAY.get(m.status, m.status.title())
+            if m.status
+            else ""
+        ),
     )
     prescribed_by = Field(
         display="Prescribed By",
         preview_value="",
         target_context=SingleUserRelatedContextBuilder,
         description="Details of the prescriber",
+    )
+    tags = Field(
+        display="Prescription Tags",
+        target_context=QuerysetTagContextBuilder,
+        preview_value="",
+        description="Tags associated with the prescription",
     )
     note = Field(
         display="Note",

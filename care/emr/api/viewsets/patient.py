@@ -6,6 +6,7 @@ from django_filters import CharFilter, FilterSet
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
 from pydantic import UUID4, BaseModel
+from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter
@@ -30,7 +31,7 @@ from care.emr.resources.patient_identifier.default_expression_evaluator import (
 )
 from care.emr.resources.scheduling.slot.spec import TokenBookingReadSpec
 from care.emr.resources.scheduling.token.spec import TokenRetrieveSpec
-from care.emr.resources.tag.config_spec import TagResource
+from care.emr.resources.tag.config_spec import TagResource, TagSetRequest
 from care.emr.resources.user.spec import UserSpec
 from care.emr.tagging.base import PatientFacilityTagManager, PatientInstanceTagManager
 from care.facility.models.facility import Facility
@@ -71,21 +72,31 @@ class PatientViewSet(EMRModelViewSet):
             raise PermissionDenied("Cannot delete patient")
 
     def validate_data(self, instance, model_obj=None):
-        dob = instance.date_of_birth or (model_obj and model_obj.date_of_birth)
-        deceased = instance.deceased_datetime or (
-            model_obj and model_obj.deceased_datetime
+        dob = (
+            instance.date_of_birth
+            if instance.date_of_birth is not MISSING
+            else (model_obj and model_obj.date_of_birth)
+        )
+        deceased = (
+            instance.deceased_datetime
+            if instance.deceased_datetime is not MISSING
+            else (model_obj and model_obj.deceased_datetime)
         )
 
         if dob and deceased and dob > deceased.date():
             raise ValidationError("Date of birth cannot be after the date of death")
 
-        age = instance.age or (
-            model_obj
-            and model_obj.year_of_birth
-            and timezone.now().year - model_obj.year_of_birth
+        age = (
+            instance.age
+            if instance.age is not MISSING
+            else (
+                model_obj
+                and model_obj.year_of_birth
+                and timezone.now().year - model_obj.year_of_birth
+            )
         )
 
-        if age and deceased:
+        if age is not None and deceased:
             calculated_birth_year = timezone.now().year - age
             if calculated_birth_year > deceased.year:
                 raise ValidationError("Year of birth cannot be after the year of death")
@@ -441,7 +452,7 @@ class PatientViewSet(EMRModelViewSet):
         return Response(PatientRetrieveSpec.serialize(patient).to_json())
 
     class PatientTagRequest(BaseModel):
-        tags: list[UUID4]
+        tags: list[TagSetRequest]
         facility: UUID4 | None = None
 
     @extend_schema(request=PatientTagRequest)
@@ -467,6 +478,7 @@ class PatientViewSet(EMRModelViewSet):
         tag_request = self.PatientTagRequest.model_validate(request.data)
         tag_manager = PatientInstanceTagManager()
         tag_manager.unset_tags(
+            TagResource.patient,
             instance,
             tag_request.tags,
             request.user,
@@ -496,6 +508,7 @@ class PatientViewSet(EMRModelViewSet):
         tag_request = self.PatientTagRequest.model_validate(request.data)
         tag_manager = PatientFacilityTagManager(tag_request.facility)
         tag_manager.unset_tags(
+            TagResource.patient,
             instance,
             tag_request.tags,
             request.user,
@@ -516,3 +529,15 @@ class PatientViewSet(EMRModelViewSet):
             ):
                 raise PermissionDenied("Cannot view facility tags")
         return {"facility": facility}
+
+    @action(detail=True, methods=["POST"])
+    def resurrect(self, request, *args, **kwargs):
+        if not self.request.user.is_superuser:
+            raise PermissionDenied(
+                "User does not have permission to resurrect this patient"
+            )
+        instance = self.get_object()
+        if instance.deceased_datetime is not None:
+            instance.deceased_datetime = None
+            instance.save(update_fields=["deceased_datetime", "modified_date"])
+        return self.retrieve(request, *args, **kwargs)
