@@ -3,6 +3,7 @@ import io
 from datetime import timedelta
 from unittest.mock import patch
 
+from botocore.exceptions import ClientError, ConnectionClosedError
 from django.conf import settings
 from django.test import override_settings
 from django.urls import reverse
@@ -190,6 +191,96 @@ class FileUploadTestCase(CareAPITestBase):
         )
         self.assertFalse(FileUpload.objects.filter(pk=file_obj.pk).exists())
 
+    def create_expired_uploads(self, count=2):
+        files = FileUpload.objects.bulk_create(
+            [
+                FileUpload(
+                    name="test",
+                    internal_name=f"file-{i}.jpg",
+                    file_type="patient",
+                    file_category="unspecified",
+                    associating_id=str(self.patient.external_id),
+                )
+                for i in range(count)
+            ]
+        )
+        FileUpload.objects.filter(pk__in=[file.pk for file in files]).update(
+            created_date=timezone.now()
+            - timedelta(hours=settings.FILE_UPLOAD_EXPIRY_HOURS + 1)
+        )
+        return files
+
+    @override_settings(BUCKET_PROVIDER="AWS")
+    def test_cleanup_batches_expired_uploads(self):
+        files = self.create_expired_uploads(1001)
+        self.s3.delete_objects.return_value = {}
+
+        cleanup_incomplete_file_uploads()
+
+        self.s3.delete_objects.assert_called_once()
+        batch = self.s3.delete_objects.call_args.kwargs
+        self.assertEqual(batch["Bucket"], "patient-test")
+        self.assertTrue(batch["Delete"]["Quiet"])
+        keys = [entry["Key"] for entry in batch["Delete"]["Objects"]]
+        self.assertEqual(len(keys), 1000)
+        self.s3.delete_object.assert_called_once()
+        keys.append(self.s3.delete_object.call_args.kwargs["Key"])
+        self.assertCountEqual(keys, [f"patient/{file.internal_name}" for file in files])
+        self.assertFalse(FileUpload.objects.exists())
+
+    @override_settings(BUCKET_PROVIDER="AWS")
+    def test_cleanup_retries_after_partial_failure(self):
+        files = self.create_expired_uploads()
+        self.s3.delete_objects.return_value = {
+            "Errors": [{"Code": "AccessDenied", "Key": "patient/file-0.jpg"}]
+        }
+        with self.assertRaisesRegex(RuntimeError, "AccessDenied"):
+            cleanup_incomplete_file_uploads()
+        self.assertCountEqual(
+            FileUpload.objects.values_list("pk", flat=True), [file.pk for file in files]
+        )
+
+        self.s3.delete_objects.return_value = {
+            "Errors": [{"Code": "NoSuchKey", "Key": "patient/file-1.jpg"}]
+        }
+        cleanup_incomplete_file_uploads()
+        self.assertFalse(FileUpload.objects.exists())
+
+    @override_settings(BUCKET_PROVIDER="AWS")
+    def test_cleanup_keeps_uploads_after_disconnect(self):
+        files = self.create_expired_uploads()
+        self.s3.delete_objects.side_effect = ConnectionClosedError(
+            endpoint_url="https://storage.test"
+        )
+        with self.assertRaises(ConnectionClosedError):
+            cleanup_incomplete_file_uploads()
+
+        self.s3.delete_object.assert_not_called()
+        self.assertCountEqual(
+            FileUpload.objects.values_list("pk", flat=True), [file.pk for file in files]
+        )
+
+    @override_settings(BUCKET_PROVIDER="GCP")
+    def test_cleanup_uses_single_deletes_on_gcp(self):
+        self.create_expired_uploads()
+        cleanup_incomplete_file_uploads()
+        self.s3.delete_objects.assert_not_called()
+        self.assertEqual(self.s3.delete_object.call_count, 2)
+        self.assertFalse(FileUpload.objects.exists())
+
+    @override_settings(BUCKET_PROVIDER="AWS")
+    def test_cleanup_falls_back_when_batch_delete_unsupported(self):
+        self.create_expired_uploads()
+        self.s3.delete_objects.side_effect = ClientError(
+            {"Error": {"Code": "NotImplemented"}}, "DeleteObjects"
+        )
+
+        cleanup_incomplete_file_uploads()
+
+        self.s3.delete_objects.assert_called_once()
+        self.assertEqual(self.s3.delete_object.call_count, 2)
+        self.assertFalse(FileUpload.objects.exists())
+
     def test_archive_file(self):
         url = reverse("files-list")
         response = self.client.post(
@@ -247,6 +338,7 @@ class FileUploadTestCase(CareAPITestBase):
             [completed.pk, recent.pk],
         )
         self.s3.delete_object.assert_not_called()
+        self.s3.delete_objects.assert_not_called()
 
     def test_failed_direct_upload_rolls_back_database_record(self):
         self.s3.put_object.side_effect = RuntimeError("Storage unavailable")
