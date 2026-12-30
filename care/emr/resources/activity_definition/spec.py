@@ -1,6 +1,7 @@
 from enum import Enum
 
 from pydantic import UUID4
+from pydantic.experimental.missing_sentinel import MISSING
 
 from care.emr.models import ActivityDefinition
 from care.emr.models.charge_item_definition import ChargeItemDefinition
@@ -72,6 +73,15 @@ class BaseActivityDefinitionSpec(EMRResource):
 
 
 class ActivityDefinitionWriteSpec(BaseActivityDefinitionSpec):
+    derived_from_uri: str | None | MISSING = MISSING
+    description: str | MISSING = MISSING
+    usage: str | MISSING = MISSING
+    body_site: ValueSetBoundCoding[CARE_BODY_SITE_VALUESET.slug] | None | MISSING = (
+        MISSING
+    )
+    diagnostic_report_codes: (
+        list[ValueSetBoundCoding[CARE_OBSERVATION_VALUSET.slug]] | MISSING
+    ) = MISSING
     locations: list[UUID4]
     specimen_requirements: list[ExtendedSlugType]
     observation_result_requirements: list[ExtendedSlugType]
