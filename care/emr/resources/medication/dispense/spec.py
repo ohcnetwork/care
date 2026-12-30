@@ -165,7 +165,11 @@ class MedicationDispenseWriteSpec(BaseMedicationDispenseSpec):
         obj._fully_dispensed = self.fully_dispensed  # noqa # SLF001
         if self.order:
             obj.order = get_object_or_404(
-                DispenseOrder.objects.only("id").filter(external_id=self.order)
+                DispenseOrder.objects.only("id").filter(
+                    external_id=self.order,
+                    patient=obj.patient,
+                    facility=obj.encounter.facility,
+                )
             )
         elif self.create_dispense_order is not None:
             dispense_order_obj = DispenseOrder.objects.filter(
@@ -203,7 +207,11 @@ class MedicationDispenseUpdateSpec(BaseMedicationDispenseSpec):
         obj._fully_dispensed = self.fully_dispensed  # noqa
         if self.order:
             obj.order = get_object_or_404(
-                DispenseOrder.objects.only("id").filter(external_id=self.order)
+                DispenseOrder.objects.only("id").filter(
+                    external_id=self.order,
+                    patient_id=obj.patient_id,
+                    facility_id=obj.location.facility_id,
+                )
             )
 
 

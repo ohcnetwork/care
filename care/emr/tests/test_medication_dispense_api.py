@@ -497,6 +497,82 @@ class MedicationDispenseAPITestCase(CareAPITestBase):
                 self.inventory_item.refresh_from_db()
                 self.assertEqual(self.inventory_item.net_content, 40)
 
+    def test_create_medication_dispense_rejects_other_patient_order(self):
+        self.client.force_authenticate(user=self.superuser)
+        other_patient = self.create_patient()
+        other_order = self.create_dispense_order(
+            patient=other_patient,
+            location=self.location,
+            facility=self.facility,
+        )
+        response = self.client.post(
+            self.generate_base_url(),
+            self.generate_medication_dispense_data(order=str(other_order.external_id)),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_create_medication_dispense_rejects_other_facility_order(self):
+        self.client.force_authenticate(user=self.superuser)
+        other_facility = self.create_facility(user=self.superuser)
+        other_org = self.create_facility_organization(facility=other_facility)
+        other_location = self.create_facility_location(other_facility, other_org)
+        other_order = self.create_dispense_order(
+            patient=self.patient,
+            location=other_location,
+            facility=other_facility,
+        )
+        response = self.client.post(
+            self.generate_base_url(),
+            self.generate_medication_dispense_data(order=str(other_order.external_id)),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_update_medication_dispense_rejects_other_patient_order(self):
+        self.client.force_authenticate(user=self.superuser)
+        dispense = self.create_medication_dispense(order=self.dispense_order)
+        other_patient = self.create_patient()
+        other_order = self.create_dispense_order(
+            patient=other_patient,
+            location=self.location,
+            facility=self.facility,
+        )
+        response = self.client.put(
+            self.get_detail_url(dispense.external_id),
+            {
+                "status": MedicationDispenseStatus.completed.value,
+                "order": str(other_order.external_id),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+        dispense.refresh_from_db()
+        self.assertEqual(dispense.order_id, self.dispense_order.id)
+
+    def test_update_medication_dispense_rejects_other_facility_order(self):
+        self.client.force_authenticate(user=self.superuser)
+        dispense = self.create_medication_dispense(order=self.dispense_order)
+        other_facility = self.create_facility(user=self.superuser)
+        other_org = self.create_facility_organization(facility=other_facility)
+        other_location = self.create_facility_location(other_facility, other_org)
+        other_order = self.create_dispense_order(
+            patient=self.patient,
+            location=other_location,
+            facility=other_facility,
+        )
+        response = self.client.put(
+            self.get_detail_url(dispense.external_id),
+            {
+                "status": MedicationDispenseStatus.completed.value,
+                "order": str(other_order.external_id),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+        dispense.refresh_from_db()
+        self.assertEqual(dispense.order_id, self.dispense_order.id)
+
     def test_update_medication_dispense_as_superuser(self):
         """
         Test updating a medication dispense as a superuser
