@@ -251,13 +251,18 @@ class ScheduleUpdateSpec(ScheduleWriteSpec):
     def perform_extra_deserialization(self, is_update, obj):
         old_instance = Schedule.objects.get(id=obj.id)
 
+        def _validity_date(value):
+            if timezone.is_naive(value):
+                return value.date()
+            return timezone.localtime(value).date()
+
         # Get sum of allocated tokens in old date range
         old_allocated_sum = (
             TokenSlot.objects.filter(
                 resource=old_instance.resource,
                 availability__schedule__id=obj.id,
-                start_datetime__gte=old_instance.valid_from,
-                start_datetime__lte=old_instance.valid_to,
+                start_datetime__date__gte=_validity_date(old_instance.valid_from),
+                start_datetime__date__lte=_validity_date(old_instance.valid_to),
             ).aggregate(total=Sum("allocated"))["total"]
             or 0
         )
@@ -267,8 +272,8 @@ class ScheduleUpdateSpec(ScheduleWriteSpec):
             TokenSlot.objects.filter(
                 resource=old_instance.resource,
                 availability__schedule__id=obj.id,
-                start_datetime__gte=self.valid_from,
-                start_datetime__lte=self.valid_to,
+                start_datetime__date__gte=_validity_date(self.valid_from),
+                start_datetime__date__lte=_validity_date(self.valid_to),
             ).aggregate(total=Sum("allocated"))["total"]
             or 0
         )
