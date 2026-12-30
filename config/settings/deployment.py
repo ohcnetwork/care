@@ -108,6 +108,10 @@ if SENTRY_DSN := env("SENTRY_DSN", default=""):
         environment=env("SENTRY_ENVIRONMENT", default="deployment-unknown"),
         traces_sample_rate=env.float("SENTRY_TRACES_SAMPLE_RATE", default=0),
         profiles_sample_rate=env.float("SENTRY_PROFILES_SAMPLE_RATE", default=0),
+        # request bodies and frame locals carry patient data
+        send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
         integrations=[
             LoggingIntegration(
                 event_level=env.int("SENTRY_EVENT_LEVEL", default=logging.ERROR)

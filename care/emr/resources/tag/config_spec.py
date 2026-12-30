@@ -5,15 +5,13 @@ Tag configs include what tags are available for a resource and their configurati
 
 from enum import Enum
 
-from django.db.models.signals import post_save
-from pydantic import UUID4, BaseModel, model_validator
+from pydantic import UUID4, BaseModel, field_validator, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.exceptions import ValidationError
 
 from care.emr.models.organization import FacilityOrganization, Organization
 from care.emr.models.tag_config import TagConfig
-from care.emr.resources.base import EMRResource, cacheable, model_string
-from care.emr.resources.tag.cache_invalidation import invalidate_tag_config_cache
+from care.emr.resources.base import EMRResource, cacheable
 from care.facility.models.facility import Facility
 from care.utils.shortcuts import get_object_or_404
 
@@ -44,6 +42,7 @@ class TagResource(str, Enum):
     supply_delivery_order = "supply_delivery_order"
     account = "account"
     location = "location"
+    product_knowledge = "product_knowledge"
 
 
 def tag_resource_to_model(resource_type: TagResource):
@@ -55,6 +54,7 @@ def tag_resource_to_model(resource_type: TagResource):
     from care.emr.models.location import FacilityLocation
     from care.emr.models.medication_request import MedicationRequestPrescription
     from care.emr.models.patient import Patient
+    from care.emr.models.product_knowledge import ProductKnowledge
     from care.emr.models.scheduling.booking import TokenBooking
     from care.emr.models.service_request import ServiceRequest
     from care.emr.models.supply_delivery import DeliveryOrder
@@ -73,6 +73,7 @@ def tag_resource_to_model(resource_type: TagResource):
         TagResource.supply_delivery_order: DeliveryOrder,
         TagResource.account: Account,
         TagResource.location: FacilityLocation,
+        TagResource.product_knowledge: ProductKnowledge,
     }
     return resource_models.get(resource_type)
 
@@ -122,6 +123,13 @@ class TagConfigBaseSpec(EMRResource):
     status: TagStatus
     metadata: TagConfigMetadata | None = None
     expiry_metadata: TagConfigExpiryMetadata | MISSING = MISSING
+
+    @field_validator("display")
+    @classmethod
+    def validate_display(cls, value):
+        if not value.strip():
+            raise ValueError("Display cannot be empty")
+        return value.strip()
 
 
 class TagConfigUpdateSpec(TagConfigBaseSpec):
@@ -199,7 +207,9 @@ class TagConfigWriteSpec(TagConfigBaseSpec):
 
     def perform_extra_deserialization(self, is_update, obj):
         if self.parent:
-            obj.parent = TagConfig.objects.only("id").get(external_id=self.parent)
+            obj.parent = TagConfig.objects.only("id", "parent_cache").get(
+                external_id=self.parent
+            )
         else:
             obj.parent = None
         if self.organization:
@@ -260,10 +270,3 @@ class TagConfigRetrieveSpec(TagConfigReadSpec):
             mapping["organization"] = OrganizationReadSpec.serialize(
                 obj.organization
             ).to_json()
-
-
-post_save.connect(
-    invalidate_tag_config_cache,
-    sender=TagConfig,
-    dispatch_uid=f"invalidate_tag_config_cache:{model_string(TagConfig)}",
-)

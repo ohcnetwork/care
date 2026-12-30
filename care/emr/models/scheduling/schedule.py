@@ -60,6 +60,8 @@ class Schedule(EMRBaseModel):
     organizations = ArrayField(models.IntegerField(), default=list)
     care_team = models.JSONField(default=list)
     encounter_type = models.CharField(max_length=100, null=True, blank=True)
+    questionnaire_id = models.TextField(null=True, blank=True)
+    extensions = models.JSONField(default=dict)
 
 
 class Availability(EMRBaseModel):

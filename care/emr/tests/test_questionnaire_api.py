@@ -874,6 +874,47 @@ class QuestionnaireEnableWhenSubmissionTests(QuestionnaireTestBase):
             f"Expected enable_when_failed for Q2, got {errors}",
         )
 
+    # --- Numeric operators with a non-numeric answer ---
+    def test_numeric_operators_with_non_numeric_answer_return_type_error(self):
+        """
+        A non-numeric answer to a question used in a numeric enable_when
+        condition must give the usual 400 type error, not a server error.
+        """
+        for operator in ("greater", "less", "greater_or_equals", "less_or_equals"):
+            with self.subTest(operator=operator):
+                questions = [
+                    {"link_id": "1", "type": "integer", "text": "Q1"},
+                    {
+                        "link_id": "2",
+                        "type": "decimal",
+                        "text": "Q2",
+                        "enable_when": [
+                            {"question": "1", "operator": operator, "answer": "8"}
+                        ],
+                    },
+                ]
+                questionnaire = self._create_questionnaire(questions)
+                self.questionnaire_data = questionnaire
+                self.questions = questionnaire["questions"]
+
+                responses = [
+                    {
+                        "question_id": self.questions[0]["id"],
+                        "values": [{"value": "abc"}],
+                    },
+                ]
+                status, data = self._submit(responses)
+
+                self.assertEqual(status, 400, f"Expected 400 but got {status}: {data}")
+                self.assertIn(
+                    {
+                        "type": "type_error",
+                        "question_id": self.questions[0]["id"],
+                        "msg": "Invalid integer",
+                    },
+                    data.get("errors", []),
+                )
+
     # --- Exists operator ---
     def test_exists_operator_valid(self):
         # Q2 is enabled if Q1 has a non-empty value (exists condition)
@@ -2892,3 +2933,62 @@ class QuestionnaireSlugUniquenessTests(CareAPITestBase):
         )
 
         self.assertEqual(response.status_code, 200, response.content)
+
+
+class QuestionnaireFacilityIsNullFilterTests(CareAPITestBase):
+    """
+    The facility_isnull filter lists questionnaires with or without a facility
+    instead of failing the request.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.user = self.create_super_user()
+        organization = self.create_organization(org_type="govt")
+        facility = self.create_facility(user=self.user)
+        self.client.force_authenticate(user=self.user)
+        self.base_url = reverse("questionnaire-list")
+        self.instance_questionnaire_id = self._create(
+            "instance-questionnaire",
+            auth_context="instance",
+            organizations=[str(organization.external_id)],
+        )
+        self.facility_questionnaire_id = self._create(
+            "facility-questionnaire",
+            auth_context="facility",
+            facility=str(facility.external_id),
+        )
+
+    def _create(self, slug, **extra):
+        response = self.client.post(
+            self.base_url,
+            {
+                "title": slug,
+                "slug": slug,
+                "description": "",
+                "status": "active",
+                "subject_type": "encounter",
+                "version": "1.0",
+                "questions": [],
+                "actions": [],
+                **extra,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()["id"]
+
+    def _listed_ids(self, facility_isnull):
+        response = self.client.get(self.base_url, {"facility_isnull": facility_isnull})
+        self.assertEqual(response.status_code, 200, response.content)
+        return {item["id"] for item in response.json()["results"]}
+
+    def test_facility_isnull_true_lists_questionnaires_without_a_facility(self):
+        listed = self._listed_ids("true")
+        self.assertIn(self.instance_questionnaire_id, listed)
+        self.assertNotIn(self.facility_questionnaire_id, listed)
+
+    def test_facility_isnull_false_lists_facility_questionnaires(self):
+        listed = self._listed_ids("false")
+        self.assertIn(self.facility_questionnaire_id, listed)
+        self.assertNotIn(self.instance_questionnaire_id, listed)

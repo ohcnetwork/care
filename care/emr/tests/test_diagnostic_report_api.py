@@ -7,6 +7,7 @@ from rest_framework import status
 
 from care.emr.models.diagnostic_report import DiagnosticReport
 from care.emr.models.location import FacilityLocation, FacilityLocationOrganization
+from care.emr.models.observation import Observation
 from care.emr.models.observation_definition import ObservationDefinition
 from care.emr.resources.activity_definition.spec import (
     ActivityDefinitionCategoryOptions,
@@ -673,6 +674,55 @@ class DiagnosticReportAPITestCases(CareAPITestBase):
                     [item["id"] for item in response.data["results"]], expected_ids
                 )
 
+    def test_get_unique_reports_returns_distinct_codings(self):
+        url = reverse(
+            "diagnostic_report-get-unique-reports",
+            kwargs={"patient_external_id": self.patient.external_id},
+        )
+        code = {"system": "http://loinc.org", "code": "24323-8", "display": "CMP"}
+        other_system_code = {**code, "system": "http://example.org"}
+        self.create_diagnostic_report(code={**code, "display": "Old display"})
+        self.create_diagnostic_report(code=code)
+        self.create_diagnostic_report(code=other_system_code, status="preliminary")
+        self.create_diagnostic_report(code=None)
+        self.create_diagnostic_report(code={**code, "code": "deleted"}, deleted=True)
+        self.client.force_authenticate(user=self.superuser)
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertCountEqual(response.data, [code, other_system_code])
+
+        response = self.client.get(url, {"status": "final"})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, [code])
+
+    def test_get_unique_reports_checks_service_request_permission(self):
+        url = reverse(
+            "diagnostic_report-get-unique-reports",
+            kwargs={"patient_external_id": self.patient.external_id},
+        )
+        code = {"system": "http://loinc.org", "code": "24323-8"}
+        self.create_diagnostic_report(code=code)
+        self.client.force_authenticate(user=self.user)
+        params = {"service_request": self.service_request.external_id}
+
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 403, response.data)
+
+        self.attach_role_facility_organization_user(
+            self.facility_organization,
+            self.user,
+            self.create_role_with_permissions(
+                [DiagnosticReportPermissions.can_read_diagnostic_report.name]
+            ),
+        )
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 403, response.data)
+
+        response = self.client.get(url, params)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, [code])
+
     # Testcases for updating a diagnostic report status
 
     def test_update_diagnostic_report_as_superuser(self):
@@ -1005,3 +1055,53 @@ class DiagnosticReportUpsertObservationAPITestCases(CareAPITestBase):
         }
         response = self.client.post(self.url, data=data, format="json")
         self.assertEqual(response.status_code, 404, response.data)
+
+    def test_upsert_non_numeric_value_saves_without_interpretation(self):
+        """
+        Results such as "<0.5" cannot be compared with numeric reference ranges.
+        They should be saved without an interpretation instead of failing.
+        "nan" is parsed as Decimal("NaN"), which cannot be compared either.
+        """
+        self.client.force_authenticate(user=self.superuser)
+        observation_definition = baker.make(
+            ObservationDefinition,
+            facility=self.facility,
+            slug="creatinine-observation",
+            code={
+                "code": "2160-0",
+                "system": "http://loinc.org",
+                "display": "Creatinine",
+            },
+            category="laboratory",
+            permitted_data_type="quantity",
+            status="active",
+            description="Test observation definition",
+            qualified_ranges=[
+                {
+                    "ranges": [{"max": "1.2", "interpretation": {"display": "normal"}}],
+                    "conditions": [],
+                }
+            ],
+        )
+        data = {
+            "observations": [
+                {
+                    "observation_definition": observation_definition.slug,
+                    "observation": self.generate_observation_data(
+                        value_type="quantity", value={"value": value}
+                    ),
+                }
+                for value in ("<0.5", "nan")
+            ]
+        }
+        response = self.client.post(self.url, data=data, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        observations = Observation.objects.filter(
+            diagnostic_report=self.diagnostic_report
+        )
+        self.assertEqual(
+            sorted(observation.value["value"] for observation in observations),
+            ["<0.5", "nan"],
+        )
+        for observation in observations:
+            self.assertEqual(observation.interpretation, {})

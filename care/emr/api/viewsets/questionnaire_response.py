@@ -56,6 +56,7 @@ class QuestionnaireResponseFilters(filters.FilterSet):
     status = filters.CharFilter(field_name="status")
     created_by = filters.UUIDFilter(field_name="created_by__external_id")
     role = QuestionnaireRoleFilter()
+    created_date = filters.DateTimeFromToRangeFilter(field_name="created_date")
 
 
 class QuestionnaireResponseViewSet(EMRModelReadOnlyViewSet, EMRUpdateMixin):

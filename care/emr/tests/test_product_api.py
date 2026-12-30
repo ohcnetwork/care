@@ -249,6 +249,27 @@ class ProductAPITest(CareAPITestBase):
             str(charge_item_definition.external_id),
         )
 
+    def test_update_product_with_unknown_charge_item_definition(self):
+        self.client.force_authenticate(user=self.superuser)
+        product = self.create_product(
+            facility=self.facility,
+            product_knowledge=self.product_knowledge,
+            charge_item_definition=self.charge_item_definition,
+        )
+        response = self.client.put(
+            self.get_details_url(
+                product=product.external_id, facility=self.facility.external_id
+            ),
+            self.product_data(
+                charge_item_definition="does-not-exist",
+                product_knowledge=str(self.product_knowledge.slug),
+            ),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+        product.refresh_from_db()
+        self.assertEqual(product.charge_item_definition, self.charge_item_definition)
+
     def test_update_product_as_user_with_permissions(self):
         self.client.force_authenticate(user=self.user)
         self.attach_role_facility_organization_user(

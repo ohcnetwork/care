@@ -9,6 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from care.emr.models.condition import Condition
 from care.emr.models.file_upload import FileUpload
+from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.questionnaire import Questionnaire
 from care.emr.models.referral import (
     Referral,
@@ -28,6 +29,7 @@ from care.emr.utils.resource_reference import (
     get_resource_handler,
 )
 from care.security.permissions.encounter import EncounterPermissions
+from care.security.permissions.medication import MedicationPermissions
 from care.security.permissions.service_request import ServiceRequestPermissions
 from care.utils.tests.base import CareAPITestBase
 
@@ -216,11 +218,61 @@ class ResourceReferenceTests(CareAPITestBase):
         )
         handler.authorize_read(self.user, upload)
 
+    def create_medication_request(self, **overrides):
+        return baker.make(
+            MedicationRequest,
+            **{
+                "patient": self.patient,
+                "encounter": self.encounter,
+                "do_not_perform": False,
+                "requester": None,
+                "requested_product": None,
+                "prescription": None,
+                "note": "Hold if systolic pressure is below 100",
+                **overrides,
+            },
+        )
+
+    def test_medication_request_needs_clinical_read_access(self):
+        handler = get_resource_handler("medication_request")
+        resource = handler.get_object(self.create_medication_request().external_id)
+        with self.assertRaises(PermissionDenied):
+            handler.authorize_read(self.user, resource)
+        role = self.create_role_with_permissions(
+            permissions=[EncounterPermissions.can_read_encounter_clinical_data.name]
+        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        handler.authorize_read(self.user, resource)
+        rendered = handler.render(resource)
+        self.assertEqual(rendered["id"], str(resource.external_id))
+        self.assertEqual(rendered["encounter"], str(self.encounter.external_id))
+        self.assertEqual(rendered["note"], "Hold if systolic pressure is below 100")
+
+    def test_medication_request_is_readable_by_pharmacists_of_its_facility_only(self):
+        handler = get_resource_handler("medication_request")
+        resource = handler.get_object(self.create_medication_request().external_id)
+        pharmacist = self.create_role_with_permissions(
+            permissions=[MedicationPermissions.is_pharmacist.name]
+        )
+        other_facility = self.create_facility(user=self.create_user())
+        self.attach_role_facility_organization_user(
+            self.create_facility_organization(facility=other_facility),
+            self.user,
+            pharmacist,
+        )
+        with self.assertRaises(PermissionDenied):
+            handler.authorize_read(self.user, resource)
+        self.attach_role_facility_organization_user(
+            self.create_facility_organization(facility=self.facility),
+            self.user,
+            pharmacist,
+        )
+        handler.authorize_read(self.user, resource)
+
     def test_unsupported_resources_are_rejected(self):
         for resource_type in (
             "unknown",
             "diagnosis",
-            "medication_request",
             "medication_dispense",
         ):
             with (

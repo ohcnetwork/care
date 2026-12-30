@@ -5,6 +5,7 @@ from care.emr.resources.inventory.product_knowledge.spec import (
     ProductKnowledgeStatusOptions,
     ProductTypeOptions,
 )
+from care.emr.resources.tag.config_spec import TagResource
 from care.security.permissions.product_knowledge import ProductKnowledgePermissions
 from care.utils.tests.base import CareAPITestBase
 
@@ -101,6 +102,67 @@ class ProductKnowledgeAPITest(CareAPITestBase):
         get_response = self.client.get(self.get_details_url(response.data["slug"]))
         self.assertEqual(get_response.status_code, 200)
         self.assertEqual(get_response.data["id"], response.data["id"])
+
+    def test_create_instance_product_knowledge_with_unknown_category(self):
+        self.client.force_authenticate(user=self.superuser)
+        data = self.generate_product_knowledge_data()
+        data["category"] = "does-not-exist"
+        response = self.client.post(self.get_base_url(), data, format="json")
+        self.assertEqual(response.status_code, 404)
+
+    def test_update_instance_product_knowledge_with_unknown_category(self):
+        self.client.force_authenticate(user=self.superuser)
+        product_knowledge = self.create_product_knowledge(facility=None)
+        data = self.create_update_product_knowledge_data(slug="test-product-knowledge")
+        data["category"] = "does-not-exist"
+        response = self.client.put(
+            self.get_details_url(product_knowledge.slug), data, format="json"
+        )
+        self.assertEqual(response.status_code, 404)
+        product_knowledge.refresh_from_db()
+        self.assertIsNone(product_knowledge.category)
+
+    def test_create_product_knowledge_with_tags_and_filter_by_tags(self):
+        self.client.force_authenticate(user=self.superuser)
+        tag = baker.make(
+            "emr.TagConfig",
+            facility=self.facility,
+            resource=TagResource.product_knowledge.value,
+        )
+        data = self.generate_product_knowledge_data(facility=self.facility.external_id)
+        data["tags"] = [{"tag": str(tag.external_id)}]
+
+        response = self.client.post(self.get_base_url(), data, format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["tags"][0]["id"], str(tag.external_id))
+        product_knowledge_id = response.data["id"]
+        response = self.client.get(
+            f"{self.get_base_url()}?facility={self.facility.external_id}&tags={tag.external_id}"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["id"], product_knowledge_id)
+
+    def test_create_instance_product_knowledge_with_instance_tags(self):
+        self.client.force_authenticate(user=self.superuser)
+        tag = baker.make(
+            "emr.TagConfig",
+            facility=None,
+            resource=TagResource.product_knowledge.value,
+        )
+        data = self.generate_product_knowledge_data()
+        data["tags"] = [{"tag": str(tag.external_id)}]
+
+        response = self.client.post(self.get_base_url(), data, format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["tags"][0]["id"], str(tag.external_id))
+        product_knowledge_id = response.data["id"]
+        response = self.client.get(f"{self.get_base_url()}?tags={tag.external_id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["id"], product_knowledge_id)
 
     def test_create_product_knowledge_as_superuser_with_different_facilities(self):
         """Test creating products in different facilities"""
