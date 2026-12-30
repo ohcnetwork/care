@@ -3,7 +3,7 @@ from datetime import UTC
 from enum import Enum
 
 from django.conf import settings
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 from pydantic import UUID4, Field, field_validator, model_validator
 from pydantic.experimental.missing_sentinel import MISSING
@@ -251,24 +251,35 @@ class ScheduleUpdateSpec(ScheduleWriteSpec):
     def perform_extra_deserialization(self, is_update, obj):
         old_instance = Schedule.objects.get(id=obj.id)
 
+        def _validity_date(value):
+            if timezone.is_naive(value):
+                return value.date()
+            return timezone.localtime(value).date()
+
+        old_from = _validity_date(old_instance.valid_from)
+        old_to = _validity_date(old_instance.valid_to)
+        new_from = _validity_date(self.valid_from)
+        new_to = _validity_date(self.valid_to)
+
+        allocated_slots = TokenSlot.objects.filter(
+            resource=old_instance.resource,
+            availability__schedule__id=obj.id,
+        )
+
         # Get sum of allocated tokens in old date range
         old_allocated_sum = (
-            TokenSlot.objects.filter(
-                resource=old_instance.resource,
-                availability__schedule__id=obj.id,
-                start_datetime__gte=old_instance.valid_from,
-                start_datetime__lte=old_instance.valid_to,
+            allocated_slots.filter(
+                start_datetime__date__gte=old_from,
+                start_datetime__date__lte=old_to,
             ).aggregate(total=Sum("allocated"))["total"]
             or 0
         )
 
         # Get sum of allocated tokens in new validity range
         new_allocated_sum = (
-            TokenSlot.objects.filter(
-                resource=old_instance.resource,
-                availability__schedule__id=obj.id,
-                start_datetime__gte=self.valid_from,
-                start_datetime__lte=self.valid_to,
+            allocated_slots.filter(
+                start_datetime__date__gte=new_from,
+                start_datetime__date__lte=new_to,
             ).aggregate(total=Sum("allocated"))["total"]
             or 0
         )
@@ -277,6 +288,29 @@ class ScheduleUpdateSpec(ScheduleWriteSpec):
             msg = (
                 "Cannot modify schedule validity as it would exclude some allocated slots. "
                 f"Old range has {old_allocated_sum} allocated slots while new range has {new_allocated_sum} allocated slots."
+            )
+            raise ValidationError(msg)
+
+        # Equal totals can still hide different slot sets: a booking on a
+        # boundary day of the old range may fall outside the new range while
+        # another booking inside the new range offsets the count.
+        orphaned_allocated = (
+            allocated_slots.filter(
+                start_datetime__date__gte=old_from,
+                start_datetime__date__lte=old_to,
+            )
+            .filter(
+                Q(start_datetime__date__lt=new_from)
+                | Q(start_datetime__date__gt=new_to)
+            )
+            .aggregate(total=Sum("allocated"))["total"]
+            or 0
+        )
+
+        if orphaned_allocated:
+            msg = (
+                "Cannot modify schedule validity as it would orphan "
+                f"{orphaned_allocated} allocated slot(s) outside the new validity range."
             )
             raise ValidationError(msg)
         super().perform_extra_deserialization(is_update, obj)
