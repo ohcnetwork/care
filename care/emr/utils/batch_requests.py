@@ -1,14 +1,26 @@
 import logging
+import re
 
 from django.db import transaction
 from django.test.client import RequestFactory
 from django.urls import Resolver404, resolve
-from rest_framework.exceptions import ParseError
+from rest_framework.exceptions import ParseError, ValidationError
 
 logger = logging.getLogger(__name__)
 
 HEADERS_TO_INCLUDE = ["HTTP_USER_AGENT", "HTTP_AUTHORIZATION"]
 DEFAULT_CONTENT_TYPE = "application/json"
+EXCLUDED_PREFIXES = (
+    "/api/v1/auth/",
+    "/api/v1/batch_requests",
+    "/api/v1/otp/",
+    "/api/v1/mfa/",
+    "/api/v1/password_reset/",
+    "/api/v1/password_change/",
+)
+SERVICE_ACCOUNT_TOKEN_PATH = re.compile(
+    r"/api/v1/users/[^/]+/(?:generate|revoke)_service_account_token(?:/|\.|$)"
+)
 
 
 def get_response(wsgi_request):
@@ -95,11 +107,12 @@ def execute_serially(requests, resp_generator):
 
 
 def construct_wsgi_from_data(request, data):
-    url = data.url
-    body = data.body
-    method = data.method
-    headers = {}  # data.get("headers", {})
-    return get_wsgi_request_object(request, method, url, headers, body)
+    subrequest = get_wsgi_request_object(request, data.method, data.url, {}, data.body)
+    # Check the decoded path before any batch step can run or roll back auth state.
+    path = subrequest.path_info
+    if path.startswith(EXCLUDED_PREFIXES) or SERVICE_ACCOUNT_TOKEN_PATH.match(path):
+        raise ValidationError("Authentication, OTP and nested batches are not allowed.")
+    return subrequest
 
 
 def convert_batch_request_to_wsgi(parent_request, batch_request_data):

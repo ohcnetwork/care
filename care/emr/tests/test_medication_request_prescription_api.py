@@ -1,3 +1,5 @@
+import uuid
+
 from django.urls import reverse
 from model_bakery import baker
 from rest_framework import status
@@ -70,6 +72,16 @@ class TestMedicationRequestPrescriptionViewSet(CareAPITestBase):
         self.assertEqual(
             response.data["status"],
             MedicationRequestPrescriptionStatus.active.value,
+        )
+
+    def test_create_prescription_with_unknown_prescribed_by(self):
+        data = self._get_prescription_data(prescribed_by=str(uuid.uuid4()))
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(
+            MedicationRequestPrescription.objects.filter(
+                encounter=self.encounter
+            ).exists()
         )
 
     def test_list_prescriptions(self):

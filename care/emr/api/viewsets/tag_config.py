@@ -10,6 +10,7 @@ from care.emr.api.viewsets.base import (
     EMRRetrieveMixin,
     EMRUpdateMixin,
 )
+from care.emr.locks.tag_config import lock_tag_hierarchy
 from care.emr.models.tag_config import TagConfig
 from care.emr.resources.tag.config_spec import (
     TagConfigReadSpec,
@@ -55,29 +56,36 @@ class TagConfigViewSet(
     filter_backends = [filters.DjangoFilterBackend, OrderingFilter]
     ordering_fields = ["priority", "created_date", "modified_date"]
 
-    def validate_data(self, instance, model_obj=None):
-        queryset = TagConfig.objects.filter(display__iexact=instance.display)
-        if model_obj:
-            queryset = queryset.exclude(id=model_obj.id)
-            resource = model_obj.resource
-            parent = model_obj.parent
-            facility = model_obj.facility
-        else:
-            resource = instance.resource
-            parent = None
-            if instance.parent:
-                parent = get_object_or_404(TagConfig, external_id=instance.parent)
-            facility = None
-            if instance.facility:
-                facility = get_object_or_404(Facility, external_id=instance.facility)
-        queryset = queryset.filter(resource=resource, parent=parent)
-        if facility:
-            queryset = queryset.filter(Q(facility=facility) | Q(facility__isnull=True))
+    def handle_update(self, instance, request_data):
+        with lock_tag_hierarchy(instance):
+            instance.refresh_from_db()
+            return super().handle_update(instance, request_data)
+
+    def perform_create(self, instance):
+        with lock_tag_hierarchy(instance):
+            self.validate_tag_name(instance)
+            super().perform_create(instance)
+
+    def perform_update(self, instance):
+        self.validate_tag_name(instance)
+        super().perform_update(instance)
+
+    def validate_tag_name(self, instance):
+        queryset = TagConfig.objects.filter(
+            display__iexact=instance.display,
+            resource=instance.resource,
+            parent_id=instance.parent_id,
+        )
+        if instance.pk:
+            queryset = queryset.exclude(pk=instance.pk)
+        if instance.facility_id:
+            queryset = queryset.filter(
+                Q(facility_id=instance.facility_id) | Q(facility__isnull=True)
+            )
         else:
             queryset = queryset.filter(facility__isnull=True)
         if queryset.exists():
             raise ValidationError("A tag config with this name already exists")
-        return super().validate_data(instance, model_obj)
 
     def authorize_retrieve(self, model_instance):
         if model_instance.facility and not AuthorizationController.call(

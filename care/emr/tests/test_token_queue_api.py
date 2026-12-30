@@ -2127,6 +2127,9 @@ class TokenQueueAPIGenerateTokenTestCase(CareAPITestBase):
         )
         self.assertEqual(response.status_code, 404)
         self.assertIn("No TokenCategory matches the given query.", str(response.data))
+        self.assertFalse(
+            TokenQueue.objects.filter(resource=self.superuser_resource).exists()
+        )
 
     def test_generate_token_with_invalid_patient(self):
         """
@@ -2147,6 +2150,9 @@ class TokenQueueAPIGenerateTokenTestCase(CareAPITestBase):
         )
         self.assertEqual(response.status_code, 404)
         self.assertIn("No Patient matches the given query.", str(response.data))
+        self.assertFalse(
+            TokenQueue.objects.filter(resource=self.superuser_resource).exists()
+        )
 
     def test_generate_token_without_patient(self):
         """

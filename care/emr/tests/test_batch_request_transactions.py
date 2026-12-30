@@ -1,16 +1,56 @@
-from django.db import connections
+from unittest.mock import patch
+
 from django.test import TransactionTestCase, override_settings
 from django.urls import path, reverse
 from model_bakery import baker
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
-from rest_framework.test import APIClient
+from rest_framework.test import APIClient, APITestCase
 from rest_framework.views import APIView
 
 from care.emr.api.viewsets.base import emr_exception_handler
 from care.emr.api.viewsets.batch_request import BatchRequestView
 from care.emr.models.account import Account
 from care.utils.lock import ObjectLocked
+
+
+class BatchExclusionTests(APITestCase):
+    @patch(
+        "care.emr.utils.batch_requests.get_response",
+        return_value={"status_code": 200, "data": {}},
+    )
+    def test_excluded_endpoints_reject_the_entire_batch_before_dispatch(self, dispatch):
+        self.client.force_authenticate(user=baker.make("users.User"))
+        first = {"reference_id": "first", "method": "GET", "url": reverse("users-list")}
+        for method, url in (
+            ("POST", reverse("batch-requests-list")),
+            ("POST", "/api/v1/auth/login/"),
+            ("POST", "/api/v1/auth/logout/"),
+            ("POST", reverse("token_refresh")),
+            ("POST", reverse("token_verify")),
+            ("POST", reverse("otp-login-send")),
+            ("POST", "/api/v1/%6ftp/login/?source=batch"),
+            ("POST", reverse("otp-password-reset-confirm")),
+            ("GET", reverse("otp-diagnostic-report-list")),
+            ("POST", reverse("mfa-login")),
+            ("POST", reverse("mfa-totp-verify")),
+            ("POST", reverse("password_reset_request")),
+            ("POST", reverse("password_reset_confirm")),
+            ("POST", reverse("password_reset_check")),
+            ("PUT", reverse("change_password_view")),
+            ("POST", reverse("users-generate-service-account-token", args=["bot"])),
+            ("DELETE", reverse("users-revoke-service-account-token", args=["bot"])),
+        ):
+            with self.subTest(url=url):
+                excluded = {"reference_id": "excluded", "method": method, "url": url}
+                response = self.client.post(
+                    reverse("batch-requests-list"),
+                    {"requests": [first, excluded]},
+                    format="json",
+                )
+                dispatch.assert_not_called()
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn("not allowed", response.data["errors"][0]["msg"])
 
 
 class BatchTransactionStepView(APIView):
@@ -57,16 +97,6 @@ urlpatterns = [
 
 @override_settings(ROOT_URLCONF=__name__, DEBUG_PROPAGATE_EXCEPTIONS=True)
 class BatchRequestTransactionTests(TransactionTestCase):
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        database_settings = connections["default"].settings_dict
-        original_atomic_requests = database_settings["ATOMIC_REQUESTS"]
-        database_settings["ATOMIC_REQUESTS"] = True
-        cls.addClassCleanup(
-            database_settings.__setitem__, "ATOMIC_REQUESTS", original_atomic_requests
-        )
-
     def setUp(self):
         self.user = baker.make("users.User", is_superuser=True)
         facility = baker.make("facility.Facility", created_by=self.user)

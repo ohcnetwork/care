@@ -2,6 +2,7 @@ import uuid
 
 from django.urls import reverse
 from model_bakery import baker
+from rest_framework_simplejwt.tokens import AccessToken
 
 from care.emr.resources.tag.config_spec import (
     TagCategoryChoices,
@@ -237,6 +238,8 @@ class TestTagConfigAPI(CareAPITestBase):
         get_response = self.client.get(self.get_detail_url(response.data["id"]))
         self.assertEqual(get_response.status_code, 200)
         self.assertEqual(response.data["id"], get_response.data["id"])
+        parent_tag.refresh_from_db()
+        self.assertTrue(parent_tag.has_children)
 
     def test_create_tag_config_with_parent_with_different_resource_globally(self):
         """Test creating a tag config with parent with different resource globally"""
@@ -586,6 +589,34 @@ class TestTagConfigAPI(CareAPITestBase):
         )
         self.assertEqual(response.status_code, 200, response.data)
 
+    def test_batch_get_descendant_sees_earlier_root_update(self):
+        root = self.create_tag_config(display="Root")
+        child = self.create_tag_config(display="Child", parent=root)
+        leaf = self.create_tag_config(display="Leaf", parent=child)
+        requests = [
+            {
+                "reference_id": "rename-root",
+                "method": "PUT",
+                "url": self.get_detail_url(root.external_id),
+                "body": self.generate_tag_config_data(display="Renamed"),
+            },
+            {
+                "reference_id": "read-leaf",
+                "method": "GET",
+                "url": self.get_detail_url(leaf.external_id),
+            },
+        ]
+        response = self.client.post(
+            reverse("batch-requests-list"),
+            {"requests": requests},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(self.superuser)}",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        parent = response.data["results"][1]["data"]["parent"]
+        self.assertEqual(parent["display"], "Child")
+        self.assertEqual(parent["parent"]["display"], "Renamed")
+
     def test_update_tag_config_as_superuser(self):
         """Test updating a tag config as superuser"""
         self.client.force_authenticate(user=self.superuser)
@@ -772,7 +803,6 @@ class TestTagConfigAPI(CareAPITestBase):
         self.assertEqual(get_response.data["status"], TagStatus.archived.value)
 
     def test_update_tag_config_with_facility_user_without_permission(self):
-        """Test updating a tag config with facility as user without permission"""
         self.client.force_authenticate(self.user)
         tag_config = self.create_tag_config(
             resource=TagResource.encounter,
@@ -790,6 +820,8 @@ class TestTagConfigAPI(CareAPITestBase):
         self.assertContains(
             response, "You do not have permission to write tag configs", status_code=403
         )
+        tag_config.refresh_from_db()
+        self.assertEqual(tag_config.status, TagStatus.active.value)
 
     # Test cases for retrieve tagconfig
 

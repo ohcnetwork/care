@@ -1,12 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
-from django.db import close_old_connections, connections, transaction
+from django.db import close_old_connections, connection, transaction
 from django.test import TransactionTestCase, skipUnlessDBFeature
+from django.urls import reverse
 from model_bakery import baker
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIClient
 
-from care.emr.api.viewsets.inventory.delivery_order import DeliveryOrderViewSet
 from care.emr.models.charge_item import ChargeItem
 from care.emr.models.invoice import Invoice
 from care.emr.models.supply_delivery import DeliveryOrder
@@ -70,14 +70,18 @@ class ReturnInvoiceFixtures:
         )
 
     def update_order(self, status):
-        request = APIRequestFactory().put(
-            "/delivery-order/",
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        return client.put(
+            reverse(
+                "delivery-order-detail",
+                kwargs={
+                    "facility_external_id": self.facility.external_id,
+                    "external_id": self.order.external_id,
+                },
+            ),
             {"name": self.order.name, "status": status},
             format="json",
-        )
-        force_authenticate(request, user=self.user)
-        return DeliveryOrderViewSet.as_view({"put": "update"})(
-            request, external_id=str(self.order.external_id)
         )
 
     def complete_order(self):
@@ -163,7 +167,7 @@ class ReturnInvoiceConcurrencyTests(ReturnInvoiceFixtures, TransactionTestCase):
             order = DeliveryOrder.objects.get(pk=self.order.pk)
             return generate_return_invoice(order).pk
         finally:
-            connections["default"].close()
+            connection.close()
 
     def test_generation_conflicts_until_first_completion_commits_then_reuses_invoice(
         self,

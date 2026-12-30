@@ -1,4 +1,5 @@
 from copy import deepcopy
+from decimal import Decimal
 from uuid import uuid4
 
 from django.test import SimpleTestCase
@@ -6,6 +7,8 @@ from django.urls import reverse
 from model_bakery import baker
 from rest_framework.exceptions import ValidationError
 
+from care.emr.models.charge_item import ChargeItem
+from care.emr.models.charge_item_definition import ChargeItemDefinition
 from care.emr.models.facility_resource import (
     FacilityResourceObservation,
     FacilityResourceQuestionnaireResponse,
@@ -451,6 +454,55 @@ class QuestionnaireEnginePersistenceTests(CareAPITestBase):
         self.assertFalse(FacilityResourceQuestionnaireResponse.objects.exists())
         self.assertFalse(Observation.objects.exists())
         self.assertFalse(FacilityResourceObservation.objects.exists())
+
+    def test_submission_applies_charges_in_both_encounter_contexts(self):
+        definition = ChargeItemDefinition.objects.create(
+            facility=self.facility,
+            status="active",
+            title="Consultation",
+            slug=f"f-{self.facility.external_id}-consultation",
+            price_components=[{"monetary_component_type": "base", "amount": "20"}],
+        )
+        params = {"charge_item_definition": str(definition.external_id)}
+        self.encounter_form.actions = [
+            {
+                "condition": "q_temperature > 38",
+                "instructions": [
+                    {
+                        "slug": "encounter_apply_charge_item_definition",
+                        "context": "encounter",
+                        "params": params | {"quantity": "1.25"},
+                    },
+                    {
+                        "slug": "encounter_questionnaire_apply_charge_item_definition",
+                        "context": "self",
+                        "params": params,
+                    },
+                ],
+            }
+        ]
+        self.encounter_form.save(update_fields=["actions"])
+        self.client.force_authenticate(user=self.create_super_user())
+        submission, _ = self.submissions("39")
+        response = self.client.post(
+            reverse(
+                "questionnaire-submit",
+                kwargs={"external_id": self.encounter_form.external_id},
+            ),
+            submission.model_dump(mode="json"),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        for action, quantity in zip(
+            response.data["_actions"], [Decimal("1.25"), Decimal(1)], strict=True
+        ):
+            result = action["results"]
+            self.assertTrue(result["performed"])
+            charge = ChargeItem.objects.get(external_id=result["charge_item"])
+            self.assertEqual(charge.encounter, self.encounter)
+            self.assertEqual(charge.patient, self.patient)
+            self.assertEqual(charge.quantity, quantity)
+            self.assertEqual(charge.total_price, quantity * 20)
 
     def test_ordinary_actions_exclude_disabled_answers_in_repeating_groups(self):
         controller = {

@@ -1040,6 +1040,28 @@ class DiagnosticReportUpsertObservationAPITestCases(CareAPITestBase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["message"], "Observations updated successfully")
 
+    def test_missing_observation_rolls_back_earlier_creates_before_retry(self):
+        self.client.force_authenticate(user=self.superuser)
+        observations = Observation.objects.filter(
+            diagnostic_report=self.diagnostic_report
+        )
+        create = {"observation": self.generate_observation_data()}
+        missing = {
+            "observation_id": str(uuid4()),
+            "observation": self.generate_observation_data(),
+        }
+
+        response = self.client.post(
+            self.url, {"observations": [create, missing]}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND, response.data)
+        self.assertEqual(response.data["errors"][0]["type"], "object_not_found")
+        self.assertFalse(observations.exists())
+
+        response = self.client.post(self.url, {"observations": [create]}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(observations.count(), 1)
+
     def test_upsert_observation_with_invalid_definition(self):
         """
         Test that upserting with a non-existent observation definition returns 404.

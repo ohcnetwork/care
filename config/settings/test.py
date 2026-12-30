@@ -39,6 +39,7 @@ EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 # ------------------------------------------------------------------------------
 
 DATABASES = {"default": env.db("DATABASE_URL", default="postgres:///care-test")}
+DATABASES["default"]["ATOMIC_REQUESTS"] = True
 
 # test in peace
 CACHES = {
