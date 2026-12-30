@@ -216,6 +216,9 @@ class UserRetrieveSpec(UserSpec):
 
 class CurrentUserRetrieveSpec(UserRetrieveSpec):
     is_superuser: bool
+    totp_enabled: bool
+    passkey_enabled: bool
+    allow_passwordless: bool
     alt_phone_number: str | None
     date_of_birth: str | None
     pf_endpoint: str | None
@@ -232,6 +235,10 @@ class CurrentUserRetrieveSpec(UserRetrieveSpec):
         from care.emr.resources.organization.spec import OrganizationReadSpec
 
         super().perform_extra_serialization(mapping, obj)
+
+        mapping["totp_enabled"] = obj.is_totp_enabled()
+        mapping["passkey_enabled"] = obj.is_passkey_enabled()
+        mapping["allow_passwordless"] = obj.allows_passwordless_login()
 
         if obj.is_superuser:
             organizations = Organization.objects.filter(parent__isnull=True)

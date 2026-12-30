@@ -8,6 +8,9 @@ from care.emr.tasks.cleanup_expired_token_slots import cleanup_expired_token_slo
 from care.emr.tasks.cleanup_incomplete_file_uploads import (
     cleanup_incomplete_file_uploads,
 )
+from care.emr.tasks.passkey import (
+    send_passkey_changed_email as send_passkey_changed_email,
+)
 
 
 @current_app.on_after_finalize.connect

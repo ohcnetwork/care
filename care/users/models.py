@@ -128,6 +128,7 @@ class User(AbstractUser):
     pf_auth = models.TextField(default=None, null=True)
     totp_secret = models.TextField(blank=True, null=True)
     mfa_settings = models.JSONField(default=dict, blank=True)
+    passkey_user_handle = models.UUIDField(null=True, unique=True, editable=False)
 
     # Preferences
 
@@ -177,7 +178,16 @@ class User(AbstractUser):
         return None
 
     def is_mfa_enabled(self):
+        return self.is_totp_enabled() or self.is_passkey_enabled()
+
+    def is_totp_enabled(self):
         return bool(self.mfa_settings.get("totp", {}).get("enabled", False))
+
+    def is_passkey_enabled(self):
+        return "passkey" in self.mfa_settings
+
+    def allows_passwordless_login(self):
+        return self.mfa_settings.get("passkey", {}).get("allow_passwordless", False)
 
     @property
     def full_name(self):
@@ -198,6 +208,27 @@ class User(AbstractUser):
 
     def get_all_flags(self):
         return UserFlag.get_all_flags(self.id)
+
+
+class UserPasskey(models.Model):
+    MAX_CREDENTIAL_ID_LENGTH = 1023
+
+    external_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(
+        "users.User", on_delete=models.CASCADE, related_name="passkeys"
+    )
+    name = models.CharField(max_length=100)
+    credential_id = models.BinaryField(unique=True, max_length=MAX_CREDENTIAL_ID_LENGTH)
+    public_key = models.BinaryField()
+    sign_count = models.PositiveBigIntegerField()
+    transports = models.JSONField(default=list)
+    device_type = models.CharField(max_length=32)
+    backed_up = models.BooleanField()
+    created_date = models.DateTimeField(auto_now_add=True)
+    last_used = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return self.name
 
 
 class PlugConfig(models.Model):

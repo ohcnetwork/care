@@ -1,4 +1,3 @@
-from contextlib import contextmanager
 from functools import partial
 from secrets import choice
 from string import digits
@@ -7,38 +6,31 @@ from django.contrib.auth.hashers import make_password
 from django.db import transaction
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
+from pydantic.experimental.missing_sentinel import MISSING
 from pyotp import TOTP, random_base32
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
-from rest_framework_simplejwt.tokens import Token
 
 from care.emr.api.viewsets.base import EMRBaseViewSet
 from care.emr.resources.mfa.spec import (
     PasswordVerifyRequest,
+    TOTPDisableRequest,
     TOTPSetupResponse,
     TOTPVerifyRequest,
     TOTPVerifyResponse,
 )
 from care.emr.tasks.totp import send_totp_disabled_email, send_totp_enabled_email
-from care.emr.utils.mfa import verify_password
-from care.users.locks import lock_user_auth
-from config.authentication import CustomJWTAuthentication
+from care.emr.utils.mfa import (
+    lock_authenticated_user,
+    validate_auth_request,
+    verify_password,
+)
+from care.emr.utils.passkey import verify_passkey_reauthentication
 
 
 class TOTPViewSet(EMRBaseViewSet):
-    @staticmethod
-    @contextmanager
-    def _lock_user(request):
-        with lock_user_auth(request.user.external_id):
-            if isinstance(request.auth, Token):
-                user = CustomJWTAuthentication().get_user(request.auth)
-            else:
-                request.user.refresh_from_db()
-                user = request.user
-            yield user
-
     @extend_schema(
         description="Initialize TOTP setup for user",
         responses={
@@ -49,7 +41,7 @@ class TOTPViewSet(EMRBaseViewSet):
     @action(detail=False, methods=["POST"])
     def setup(self, request):
         password = PasswordVerifyRequest(**request.data).password
-        with self._lock_user(request) as user:
+        with lock_authenticated_user(request) as user:
             verify_password(user, password)
 
             self._validate_totp_state(user, required_state=False)
@@ -84,14 +76,15 @@ class TOTPViewSet(EMRBaseViewSet):
     )
     @action(detail=False, methods=["POST"])
     def verify(self, request):
-        request_data = TOTPVerifyRequest(**request.data)
-        with self._lock_user(request) as user:
+        request_data = validate_auth_request(TOTPVerifyRequest, request.data)
+        with lock_authenticated_user(request) as user:
             if not user.totp_secret:
                 raise ValidationError("TOTP not configured for your account")
 
             mfa_settings = user.mfa_settings or {}
 
             self._validate_totp_state(user, required_state=False)
+            self._verify_existing_passkey(user, request_data.passkey)
 
             secret = user.totp_secret
             totp = TOTP(secret)
@@ -126,7 +119,7 @@ class TOTPViewSet(EMRBaseViewSet):
 
     @extend_schema(
         description="Disable TOTP-based two-factor authentication",
-        request=PasswordVerifyRequest,
+        request=TOTPDisableRequest,
         responses={
             200: {},
             400: {"type": "object", "properties": {"error": {"type": "string"}}},
@@ -134,14 +127,13 @@ class TOTPViewSet(EMRBaseViewSet):
     )
     @action(detail=False, methods=["POST"])
     def disable(self, request):
-        password = PasswordVerifyRequest(**request.data).password
-        with self._lock_user(request) as user:
-            verify_password(user, password)
+        request_data = validate_auth_request(TOTPDisableRequest, request.data)
+        with lock_authenticated_user(request) as user:
+            verify_password(user, request_data.password)
+            self._validate_totp_state(user, required_state=True)
+            self._verify_existing_passkey(user, request_data.passkey)
 
             mfa_settings = user.mfa_settings or {}
-
-            self._validate_totp_state(user, required_state=True)
-
             mfa_settings["totp"] = {
                 "enabled": False,
                 "totp_disabled_at": timezone.now().isoformat(),
@@ -173,7 +165,7 @@ class TOTPViewSet(EMRBaseViewSet):
     @action(detail=False, methods=["POST"])
     def regenerate_backup_codes(self, request):
         password = PasswordVerifyRequest(**request.data).password
-        with self._lock_user(request) as user:
+        with lock_authenticated_user(request) as user:
             verify_password(user, password)
 
             mfa_settings = user.mfa_settings or {}
@@ -195,8 +187,15 @@ class TOTPViewSet(EMRBaseViewSet):
         return Response({"backup_codes": backup_codes})
 
     @staticmethod
+    def _verify_existing_passkey(user, passkey):
+        if passkey is not MISSING:
+            verify_passkey_reauthentication(user, passkey)
+        elif user.is_passkey_enabled():
+            raise PermissionDenied("Verify an existing passkey to continue")
+
+    @staticmethod
     def _validate_totp_state(user, required_state: bool):
-        is_enabled = user.is_mfa_enabled()
+        is_enabled = user.is_totp_enabled()
 
         if required_state and not is_enabled:
             raise ValidationError(
