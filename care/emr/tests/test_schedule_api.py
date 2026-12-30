@@ -1016,6 +1016,68 @@ class TestScheduleViewSet(CareAPITestBase):
             text="Cannot modify schedule validity as it would exclude some allocated slots. Old range has 1 allocated slots while new range has 0 allocated slots.",
         )
 
+    def test_update_schedule_validity_with_equal_totals_but_orphaned_booking(self):
+        """Equal allocated totals must not mask a booking orphaned by the validity shift."""
+        permissions = [
+            SchedulePermissions.can_write_schedule.name,
+            SchedulePermissions.can_list_schedule.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        base = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        schedule = self.create_schedule(
+            valid_from=base,
+            valid_to=base + timedelta(days=1),
+        )
+        availability = Availability.objects.create(
+            schedule=schedule,
+            name="Test Availability",
+            slot_type=SlotTypeOptions.appointment.value,
+            slot_size_in_minutes=60,
+            tokens_per_slot=1,
+            create_tokens=False,
+            reason="",
+            availability=[
+                {"day_of_week": 0, "start_time": "09:00:00", "end_time": "17:00:00"},
+            ],
+        )
+
+        # One booking on the first old-validity day (orphaned by the shift)
+        # and one on a day only covered by the proposed validity, so both
+        # ranges report the same allocated total.
+        orphaned_slot = TokenSlot.objects.create(
+            resource=self.resource,
+            availability=availability,
+            start_datetime=base + timedelta(hours=9),
+            end_datetime=base + timedelta(hours=10),
+            allocated=0,
+        )
+        self.create_booking(token_slot=orphaned_slot)
+
+        covered_slot = TokenSlot.objects.create(
+            resource=self.resource,
+            availability=availability,
+            start_datetime=base + timedelta(days=2, hours=9),
+            end_datetime=base + timedelta(days=2, hours=10),
+            allocated=0,
+        )
+        self.create_booking(token_slot=covered_slot)
+
+        updated_data = {
+            "name": "Updated Schedule Name",
+            "is_public": False,
+            "valid_from": (base + timedelta(days=1)).isoformat(),
+            "valid_to": (base + timedelta(days=2)).isoformat(),
+        }
+        update_url = self._get_schedule_url(schedule.external_id)
+        response = self.client.put(update_url, updated_data, format="json")
+        self.assertContains(
+            response,
+            status_code=400,
+            text="Cannot modify schedule validity as it would orphan 1 allocated slot(s) outside the new validity range.",
+        )
+
     def test_delete_schedule_with_future_bookings(self):
         """Users cannot delete schedules with bookings present in the future."""
         permissions = [
