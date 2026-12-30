@@ -24,6 +24,7 @@ from care.emr.resources.patient.spec import (
     PatientPartialSpec,
     PatientRetrieveSpec,
     PatientUpdateSpec,
+    PatientUserReadSpec,
     validate_identifier_config,
 )
 from care.emr.resources.patient_identifier.default_expression_evaluator import (
@@ -32,7 +33,6 @@ from care.emr.resources.patient_identifier.default_expression_evaluator import (
 from care.emr.resources.scheduling.slot.spec import TokenBookingReadSpec
 from care.emr.resources.scheduling.token.spec import TokenRetrieveSpec
 from care.emr.resources.tag.config_spec import TagResource, TagSetRequest
-from care.emr.resources.user.spec import UserSpec
 from care.emr.tagging.base import PatientFacilityTagManager, PatientInstanceTagManager
 from care.facility.models.facility import Facility
 from care.security.authorization import AuthorizationController
@@ -40,6 +40,10 @@ from care.security.models import RoleModel
 from care.users.models import User
 from care.utils.lock import ObjectLocked
 from care.utils.shortcuts import get_object_or_404
+
+
+class PatientUserListSpec(BaseModel):
+    results: list[PatientUserReadSpec]
 
 
 class PatientFilters(FilterSet):
@@ -300,12 +304,15 @@ class PatientViewSet(EMRModelViewSet):
                 )
         raise PermissionDenied("No valid patients found")
 
+    @extend_schema(responses={200: PatientUserListSpec})
     @action(detail=True, methods=["GET"])
     def get_users(self, request, *args, **kwargs):
         patient = self.get_object()
-        patient_users = PatientUser.objects.filter(patient=patient)
+        patient_users = PatientUser.objects.filter(patient=patient).select_related(
+            "user", "role"
+        )
         data = [
-            UserSpec.serialize(patient_user.user).to_json()
+            PatientUserReadSpec.serialize(patient_user).to_json()
             for patient_user in patient_users
         ]
         return Response({"results": data})
@@ -314,7 +321,7 @@ class PatientViewSet(EMRModelViewSet):
         user: UUID4
         role: UUID4
 
-    @extend_schema(request=PatientUserCreateSpec, responses={200: UserSpec})
+    @extend_schema(request=PatientUserCreateSpec, responses={200: PatientUserReadSpec})
     @action(detail=True, methods=["POST"])
     def add_user(self, request, *args, **kwargs):
         request_data = self.PatientUserCreateSpec(**self.request.data)
@@ -324,8 +331,8 @@ class PatientViewSet(EMRModelViewSet):
         self.authorize_update({}, patient)
         if PatientUser.objects.filter(user=user, patient=patient).exists():
             raise ValidationError("User already exists")
-        PatientUser.objects.create(user=user, patient=patient, role=role)
-        return Response(UserSpec.serialize(user).to_json())
+        patient_user = PatientUser.objects.create(user=user, patient=patient, role=role)
+        return Response(PatientUserReadSpec.serialize(patient_user).to_json())
 
     class PatientUserDeleteSpec(BaseModel):
         user: UUID4
