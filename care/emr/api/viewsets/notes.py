@@ -1,5 +1,5 @@
 from django_filters import rest_framework as filters
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from care.emr.api.viewsets.base import (
     EMRBaseViewSet,
@@ -87,22 +87,21 @@ class NoteThreadViewSet(
             raise ValidationError("Patient Mismatch")
         super().perform_create(instance)
 
-    def get_object(self):
-        # TODO Authorise Based on encounter and permission
-        return super().get_object()
-
     def get_queryset(self):
         patient = self.get_patient()
+        encounter_obj = None
         if not AuthorizationController.call(
             "can_view_clinical_data", self.request.user, patient
         ):
-            if encounter := self.request.GET.get("encounter"):
-                encounter_obj = get_object_or_404(Encounter, external_id=encounter)
-                if not AuthorizationController.call(
-                    "can_view_encounter_clinical_data", self.request.user, encounter_obj
-                ):
-                    raise PermissionDenied("Permission denied to user")
-            else:
+            encounter = self.request.GET.get("encounter")
+            if not encounter:
+                raise PermissionDenied("Permission denied to user")
+            encounter_obj = get_object_or_404(Encounter, external_id=encounter)
+            if encounter_obj.patient_id != patient.id:
+                raise PermissionDenied("Permission denied to user")
+            if not AuthorizationController.call(
+                "can_view_encounter_clinical_data", self.request.user, encounter_obj
+            ):
                 raise PermissionDenied("Permission denied to user")
 
         queryset = (
@@ -110,6 +109,8 @@ class NoteThreadViewSet(
             .get_queryset()
             .filter(patient=patient, thread_type=NoteThreadType.patient.value)
         )
+        if encounter_obj is not None:
+            queryset = queryset.filter(encounter=encounter_obj)
         return queryset.order_by("-created_date")
 
 
@@ -179,16 +180,20 @@ class NoteMessageViewSet(
             raise ValidationError("Message does not belong to the thread")
 
     def get_queryset(self):
+        patient = self.get_patient_obj()
+        encounter_obj = None
         if not AuthorizationController.call(
-            "can_view_clinical_data", self.request.user, self.get_patient_obj()
+            "can_view_clinical_data", self.request.user, patient
         ):
-            if encounter := self.request.GET.get("encounter"):
-                encounter_obj = get_object_or_404(Encounter, external_id=encounter)
-                if not AuthorizationController.call(
-                    "can_view_encounter_clinical_data", self.request.user, encounter_obj
-                ):
-                    raise PermissionDenied("Permission denied to user")
-            else:
+            encounter = self.request.GET.get("encounter")
+            if not encounter:
+                raise PermissionDenied("Permission denied to user")
+            encounter_obj = get_object_or_404(Encounter, external_id=encounter)
+            if encounter_obj.patient_id != patient.id:
+                raise PermissionDenied("Permission denied to user")
+            if not AuthorizationController.call(
+                "can_view_encounter_clinical_data", self.request.user, encounter_obj
+            ):
                 raise PermissionDenied("Permission denied to user")
         queryset = (
             super()
@@ -196,7 +201,11 @@ class NoteMessageViewSet(
             .select_related("thread")
             .filter(thread__thread_type=NoteThreadType.patient.value)
         )
+        if encounter_obj is not None:
+            queryset = queryset.filter(thread__encounter=encounter_obj)
         if self.action == "list":
             thread = self.get_thread_obj()
+            if encounter_obj is not None and thread.encounter_id != encounter_obj.id:
+                raise NotFound
             return queryset.filter(thread=thread).order_by("-created_date")
         return queryset.order_by("-modified_date")
