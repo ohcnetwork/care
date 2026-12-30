@@ -3,6 +3,8 @@ This is the base class to create patient identifiers based on patient attributes
 This allows workflows without strict Authz to function as needed
 """
 
+from django.db import transaction
+
 from care.emr.models.patient import PatientIdentifier, PatientIdentifierConfig
 from care.emr.resources.patient_identifier.spec import (
     IdentifierConfig,
@@ -35,8 +37,12 @@ class BasePatientIdentifierConfig:
         identifier = identifiers.first()
         if not identifier:
             identifier = cls.create_identifier(facility)
-        cls.CACHED_CONFIG[cached_key] = identifier
-        return cls.CACHED_CONFIG[cached_key]
+
+        def cache_identifier():
+            cls.CACHED_CONFIG[cached_key] = identifier
+
+        transaction.on_commit(cache_identifier)
+        return identifier
 
     @classmethod
     def create_identifier(cls, facility):

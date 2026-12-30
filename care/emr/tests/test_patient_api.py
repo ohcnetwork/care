@@ -4,6 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import phonenumbers
+from django.db import transaction
 from django.test import override_settings
 from django.urls import reverse
 from model_bakery import baker
@@ -389,6 +390,27 @@ class TestPatientViewSet(CareAPITestBase):
         lock_class.return_value.release.assert_called_once()
 
     # Create - identifiers
+
+    @override_settings(MAINTAIN_PATIENT_PHONE_NUMBER_IDENTIFIER=True)
+    def test_phone_identifier_config_is_cached_only_after_commit(self):
+        self.addCleanup(PhoneNumberIdentifierConfig.CACHED_CONFIG.clear)
+        with transaction.atomic():
+            self.make_patient()
+            transaction.set_rollback(True)
+        self.assertFalse(PhoneNumberIdentifierConfig.CACHED_CONFIG)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            patient = self.make_patient()
+            self.assertFalse(PhoneNumberIdentifierConfig.CACHED_CONFIG)
+
+        identifier = PatientIdentifier.objects.get(
+            patient=patient,
+            config__config__system=PhoneNumberIdentifierConfig.IDENTIFIER_SYSTEM,
+        )
+        self.assertEqual(identifier.value, patient.phone_number)
+        self.assertIn(
+            identifier.config, PhoneNumberIdentifierConfig.CACHED_CONFIG.values()
+        )
 
     def test_create_patient_with_identifier(self):
         """Identifiers sent during creation are saved for the patient."""

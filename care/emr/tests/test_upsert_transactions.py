@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.db import close_old_connections, connections
+from django.db import close_old_connections, connection
 from django.test import TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.urls import reverse
 from model_bakery import baker
@@ -20,16 +20,6 @@ from care.emr.resources.invoice.sync_items import sync_invoice_items
 @override_settings(DEBUG_PROPAGATE_EXCEPTIONS=True)
 @skipUnlessDBFeature("has_select_for_update_nowait", "has_select_for_no_key_update")
 class UpsertTransactionTests(TransactionTestCase):
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        database_settings = connections["default"].settings_dict
-        original_atomic_requests = database_settings["ATOMIC_REQUESTS"]
-        database_settings["ATOMIC_REQUESTS"] = True
-        cls.addClassCleanup(
-            database_settings.__setitem__, "ATOMIC_REQUESTS", original_atomic_requests
-        )
-
     def setUp(self):
         self.user = baker.make("users.User", is_superuser=True)
         self.facility = baker.make("facility.Facility", created_by=self.user)
@@ -86,7 +76,7 @@ class UpsertTransactionTests(TransactionTestCase):
         try:
             return operation()
         finally:
-            connections["default"].close()
+            connection.close()
 
     def upsert(self, items):
         client = APIClient()

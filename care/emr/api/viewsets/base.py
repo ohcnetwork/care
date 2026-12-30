@@ -12,6 +12,7 @@ from rest_framework.exceptions import ValidationError as RestFrameworkValidation
 from rest_framework.fields import get_error_detail
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
+from rest_framework.views import set_rollback
 from rest_framework.viewsets import GenericViewSet
 
 from care.emr.models import QuestionnaireResponse
@@ -29,8 +30,10 @@ def emr_exception_handler(exc, context):
         exc = RestFrameworkValidationError(detail={"detail": get_error_detail(exc)[0]})
 
     if isinstance(exc, ValidationError):
+        set_rollback()
         return Response({"errors": json.loads(exc.json())}, status=400)
     if isinstance(exc, Http404):
+        set_rollback()
         return Response(
             {
                 "errors": [
@@ -43,6 +46,7 @@ def emr_exception_handler(exc, context):
             status=404,
         )
     if isinstance(exc, RestFrameworkValidationError) and getattr(exc, "detail", None):
+        set_rollback()
         if type(exc.detail) is dict:  # noqa SIM102
             if "errors" in exc.detail:
                 return Response(exc.detail, status=400)
