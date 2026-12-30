@@ -71,6 +71,35 @@ class InvoiceCreateLock:
         return self._transaction.__exit__(exc_type, exc_value, traceback)
 
 
+class TokenSlotLock:
+    """Keep a slot's allocated count current until the outer transaction ends."""
+
+    def __init__(self, token_slot):
+        self.token_slot = token_slot
+        self._transaction = transaction.atomic(using=token_slot._state.db)  # noqa: SLF001
+
+    def __enter__(self):
+        self._transaction.__enter__()
+        try:
+            # The base manager keeps slots of deleted schedules, whose past
+            # bookings can still be cancelled.
+            self.token_slot.refresh_from_db(
+                fields=["allocated"],
+                from_queryset=type(self.token_slot)._base_manager.select_for_update(  # noqa: SLF001
+                    nowait=True, no_key=True
+                ),
+            )
+        except BaseException as exc:
+            self._transaction.__exit__(type(exc), exc, exc.__traceback__)
+            if isinstance(exc, OperationalError) and _is_lock_unavailable(exc):
+                raise ObjectLocked from exc
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return self._transaction.__exit__(exc_type, exc_value, traceback)
+
+
 class PatientCreateLock(Lock):
     def __init__(self, timeout=settings.LOCK_TIMEOUT):
         self.key = "lock:create_patient"
