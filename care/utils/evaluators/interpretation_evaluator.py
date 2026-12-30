@@ -2,6 +2,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from care.emr.models.valueset import ValueSet
+from care.emr.resources.common.coding import Coding
 from care.emr.resources.observation_definition.spec import (
     ABNORMAL_INTERPRETATION,
     CRITICAL_INTERPRETATION,
@@ -21,7 +22,7 @@ class InterpretationEvaluator:
 
     def check_valueset(self, valueset, code, interpretation):
         valueset = ValueSet.objects.get(slug=valueset)
-        lookup = valueset.lookup(code)
+        lookup = valueset.lookup(Coding(**code))
         if lookup:
             return interpretation
         return False
@@ -63,8 +64,8 @@ class InterpretationEvaluator:
                     return value_range.get("interpretation"), rule.get("ranges", [])
         else:
             # Handle Valueset based interpretation
-            if "coding" not in value:
-                raise ValueError("Coding not found")
+            if not isinstance(value, dict) or not value.get("coding"):
+                return False, False
             if rule.get("normal_coded_value_set"):
                 interpretation = self.check_valueset(
                     rule.get("normal_coded_value_set"),
@@ -90,10 +91,14 @@ class InterpretationEvaluator:
                 if interpretation:
                     return interpretation, []
             for valueset_interpretation in rule.get("valueset_interpretation", []):
-                if not valueset_interpretation.get("valuset"):
+                # Definitions saved before the rename have "valuset"
+                valueset = valueset_interpretation.get(
+                    "valueset"
+                ) or valueset_interpretation.get("valuset")
+                if not valueset:
                     continue
                 interpretation = self.check_valueset(
-                    valueset_interpretation.get("valuset"),
+                    valueset,
                     value.get("coding"),
                     valueset_interpretation.get("interpretation"),
                 )
