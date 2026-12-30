@@ -226,6 +226,32 @@ class OrganizationAPITestCase(CareAPITestBase):
         self.assertEqual(get_update_response.status_code, 200)
         self.assertEqual(get_update_response.data["name"], response.data["name"])
 
+    def test_update_organization_back_to_default_values(self):
+        """Test that values equal to their default are saved on update."""
+        self.client.force_authenticate(user=self.super_user)
+        organization = self.create_organization(
+            org_type="govt",
+            active=False,
+            description="Old description",
+            metadata={"code": "KL"},
+        )
+        url = self.get_detail_url(organization.external_id)
+        data = {"name": organization.name, "org_type": "govt"}
+        response = self.client.put(url, data, format="json")
+        self.assertEqual(response.status_code, 200)
+        organization.refresh_from_db()
+        self.assertFalse(organization.active)
+        self.assertEqual(organization.description, "Old description")
+        self.assertEqual(organization.metadata, {"code": "KL"})
+
+        data |= {"active": True, "description": "", "metadata": {}}
+        response = self.client.put(url, data, format="json")
+        self.assertEqual(response.status_code, 200)
+        organization.refresh_from_db()
+        self.assertTrue(organization.active)
+        self.assertEqual(organization.description, "")
+        self.assertEqual(organization.metadata, {})
+
     def test_update_organization_with_org_type_as_user(self):
         """Test that a user cannot update an organization."""
         self.attach_role_organization_user(
