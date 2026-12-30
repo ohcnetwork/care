@@ -92,6 +92,32 @@ class AdminMFATests(TestCase):
         self.assertTrue(response.context["form"].errors)
         self.assertNotIn(SESSION_KEY, self.client.session)
 
+    def test_passkey_without_totp_cannot_sign_in_with_password_alone(self):
+        self.user.mfa_settings = {"passkey": {"ids": ["test-key"]}}
+        self.user.save(update_fields=["mfa_settings"])
+
+        response = self.client.post(
+            self.login_url, {"username": self.user.username, "password": self.password}
+        )
+        self.assertContains(response, "Enable TOTP in CARE")
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+    def test_existing_session_without_totp_cannot_bypass_passkey_mfa(self):
+        self.client.force_login(self.user)
+        self.user.mfa_settings = {"passkey": {"ids": ["test-key"]}}
+        self.user.save(update_fields=["mfa_settings"])
+
+        response = self.client.get(self.index_url)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(urlsplit(response.url).path, self.login_url)
+
+    def test_password_login_with_passkey_and_totp_still_accepts_totp(self):
+        self.user.mfa_settings["passkey"] = {"ids": ["test-key"]}
+        self.user.save(update_fields=["mfa_settings"])
+
+        self.start_challenge()
+        self.assertRedirects(self.verify(), self.index_url)
+
     @freeze_time("2026-11-09 06:00:00")
     def test_incorrect_six_digit_totp_does_not_authenticate(self):
         self.start_challenge()

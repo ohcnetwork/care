@@ -16,6 +16,13 @@ MAX_ACTIVE_ENCOUNTERS_PER_PATIENT_IN_FACILITY = env.int(
 
 PASSWORD_RESET_TOKEN_TTL_HOURS = env.int("PASSWORD_RESET_TOKEN_TTL_HOURS", default=24)
 
+WEBAUTHN_ENABLED = env.bool("WEBAUTHN_ENABLED", default=False)
+WEBAUTHN_RP_ID = env("WEBAUTHN_RP_ID", default="localhost")
+WEBAUTHN_RP_NAME = env("WEBAUTHN_RP_NAME", default="CARE")
+WEBAUTHN_ALLOWED_ORIGINS = env.json(
+    "WEBAUTHN_ALLOWED_ORIGINS", default=["http://localhost:4000"]
+)
+
 MAX_FAVORITES_PER_LIST = env.int("MAX_FAVORITES_PER_LIST", default=50)
 
 # Maximum file upload size in MB

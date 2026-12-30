@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>{{ subject }}</title>
+  </head>
+  <body>
+    <p>Hello {{ username }},</p>
+    {% if added %}
+      <p>A new passkey named <strong>{{ name }}</strong> can now be used to sign in to your CARE account.</p>
+    {% else %}
+      <p>The passkey named <strong>{{ name }}</strong> has been revoked and can no longer be used to sign in to your CARE account.</p>
+    {% endif %}
+    <p>If you did not make this change, contact your support team immediately.</p>
+    <p>CARE Team</p>
+  </body>
+</html>

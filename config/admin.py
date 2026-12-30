@@ -66,10 +66,13 @@ class AdminLoginView(LoginView):
 
     def form_valid(self, form):
         user = form.get_user()
-        if user.is_mfa_enabled():
+        if user.is_totp_enabled():
             return self.admin_site.start_mfa(
                 self.request, user, user.backend, self.get_success_url()
             )
+        if user.is_passkey_enabled():
+            form.add_error(None, _("Enable TOTP in CARE to sign in to Django admin."))
+            return self.form_invalid(form)
         self.request.session.pop(MFA_PENDING_SESSION_KEY, None)
         self.request.session.pop(MFA_VERIFIED_SESSION_KEY, None)
         return super().form_valid(form)
@@ -116,7 +119,7 @@ class AdminTOTPView(FormView):
         if (
             not 0 <= time() - issued_at < MFA_CHALLENGE_TIMEOUT
             or not self.user
-            or not self.user.is_mfa_enabled()
+            or not self.user.is_totp_enabled()
             or not self.user.totp_secret
             or self.pending.get("backend") not in settings.AUTHENTICATION_BACKENDS
             or not constant_time_compare(
@@ -181,12 +184,13 @@ class CareAdminSite(AdminSite):
         ).hexdigest()
 
     def has_permission(self, request):
-        return super().has_permission(request) and (
-            not request.user.is_mfa_enabled()
-            or constant_time_compare(
-                request.session.get(MFA_VERIFIED_SESSION_KEY, ""),
-                self.mfa_state(request.user),
-            )
+        if not super().has_permission(request):
+            return False
+        if not request.user.is_mfa_enabled():
+            return True
+        return request.user.is_totp_enabled() and constant_time_compare(
+            request.session.get(MFA_VERIFIED_SESSION_KEY, ""),
+            self.mfa_state(request.user),
         )
 
     def get_urls(self):
@@ -224,7 +228,7 @@ class CareAdminSite(AdminSite):
                 return HttpResponseRedirect(
                     reverse("admin:index", current_app=self.name)
                 )
-            if super().has_permission(request) and request.user.is_mfa_enabled():
+            if super().has_permission(request) and request.user.is_totp_enabled():
                 return self.start_mfa(
                     request,
                     request.user,

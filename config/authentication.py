@@ -15,6 +15,15 @@ class CustomJWTAuthentication(JWTAuthentication):
     def authenticate_header(self, request):
         return ""
 
+    def get_user(self, validated_token):
+        user = super().get_user(validated_token)
+        passkey_id = validated_token.get("passkey_id")
+        if passkey_id and passkey_id not in user.mfa_settings.get("passkey", {}).get(
+            "ids", []
+        ):
+            raise InvalidToken("Passkey revoked")
+        return user
+
     def get_validated_token(self, raw_token):
         from config.auth_views import ACCESS_TOKEN_INVALIDATION_PREFIX
 

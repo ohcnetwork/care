@@ -84,6 +84,7 @@ from care.emr.api.viewsets.organization import (
     OrganizationUsersViewSet,
     OrganizationViewSet,
 )
+from care.emr.api.viewsets.passkey import PasskeyViewSet
 from care.emr.api.viewsets.patient import PatientViewSet
 from care.emr.api.viewsets.patient_identifier import PatientIdentifierConfigViewSet
 from care.emr.api.viewsets.payment_reconciliation import PaymentReconciliationViewSet
@@ -272,6 +273,7 @@ referral_nested_router.register(
     basename="referral-questionnaire-response",
 )
 
+router.register("auth/passkey", PasskeyViewSet, basename="passkey")
 router.register("mfa/totp", TOTPViewSet, basename="mfa-totp")
 
 router.register("mfa", MFALoginViewSet, basename="mfa")

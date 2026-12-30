@@ -3,22 +3,58 @@ from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from pyotp import TOTP
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import Throttled, ValidationError
 
 from care.emr.api.viewsets.base import EMRBaseViewSet
-from care.emr.resources.mfa.spec import LoginMethod, MFALoginRequest, MFALoginResponse
+from care.emr.resources.mfa.spec import (
+    LoginMethod,
+    MFALoginRequest,
+    MFALoginResponse,
+    MFATokenRequest,
+)
+from care.emr.resources.passkey.spec import PasskeyOptionsResponse
 from care.emr.utils.mfa import (
     check_mfa_ip_rate_limit,
     check_mfa_user_rate_limit,
     create_auth_response,
+    validate_auth_request,
     validate_temp_token,
 )
+from care.emr.utils.passkey import (
+    authentication_options,
+    mfa_scope,
+    read_assertion,
+    verify_assertion,
+)
 from care.users.locks import lock_user_auth
+from config.ratelimit import ratelimit
 
 
 class MFALoginViewSet(EMRBaseViewSet):
     @extend_schema(
-        description="Unified MFA login endpoint supporting TOTP and backup codes",
+        request=MFATokenRequest,
+        responses={200: PasskeyOptionsResponse},
+    )
+    @action(
+        detail=False,
+        methods=["POST"],
+        url_path="passkey/options",
+        permission_classes=[],
+        authentication_classes=[],
+    )
+    def passkey_options(self, request):
+        if ratelimit(request, "passkey-mfa-options", ["ip"]):
+            raise Throttled
+        request_data = validate_auth_request(MFATokenRequest, request.data)
+        user = validate_temp_token(request_data.temp_token)
+        if ratelimit(request, "passkey-mfa-options", [str(user.external_id)]):
+            raise Throttled
+        if not user.is_passkey_enabled():
+            raise ValidationError("Passkey MFA is not enabled")
+        return authentication_options(mfa_scope(request_data.temp_token), user)
+
+    @extend_schema(
+        description="Complete password login with a passkey, TOTP or backup code",
         request=MFALoginRequest,
         responses={200: MFALoginResponse},
     )
@@ -30,7 +66,7 @@ class MFALoginViewSet(EMRBaseViewSet):
     )
     def login(self, request):
         check_mfa_ip_rate_limit(request)
-        request_data = MFALoginRequest(**request.data)
+        request_data = validate_auth_request(MFALoginRequest, request.data)
 
         user = validate_temp_token(request_data.temp_token)
         check_mfa_user_rate_limit(request, str(user.external_id))
@@ -38,7 +74,16 @@ class MFALoginViewSet(EMRBaseViewSet):
         with lock_user_auth(user.external_id):
             # A reset may have committed since the preliminary validation.
             user = validate_temp_token(request_data.temp_token)
-            if not user.is_mfa_enabled():
+            if request_data.method == LoginMethod.passkey:
+                if not user.is_passkey_enabled():
+                    raise ValidationError("Passkey MFA is not enabled")
+                credential, challenge = read_assertion(
+                    request_data, mfa_scope(request_data.temp_token)
+                )
+                passkey = verify_assertion(user, credential, challenge)
+                return create_auth_response(user, passkey)
+
+            if not user.is_totp_enabled():
                 raise ValidationError("MFA is not enabled")
 
             if request_data.method == LoginMethod.totp:

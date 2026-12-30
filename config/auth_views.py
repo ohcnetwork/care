@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
@@ -15,6 +16,8 @@ from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from rest_framework_simplejwt.views import TokenVerifyView, TokenViewBase
 
+from care.emr.resources.mfa.spec import LoginMethod, LoginResponse
+from care.emr.utils.mfa import issue_token_pair
 from config.authentication import CustomJWTAuthentication
 from config.ratelimit import ratelimit
 
@@ -136,25 +139,22 @@ class TokenObtainPairSerializer(TokenObtainSerializer):
         return RefreshToken.for_user(user)
 
     def validate(self, attrs):
-        data = super().validate(attrs)
+        super().validate(attrs)
+        if not self.user.is_mfa_enabled():
+            return issue_token_pair(self.user)
 
-        totp_enabled = self.user.is_mfa_enabled()
+        methods = []
+        if self.user.is_totp_enabled():
+            methods.extend([LoginMethod.totp.value, LoginMethod.backup.value])
+        if settings.WEBAUTHN_ENABLED and self.user.is_passkey_enabled():
+            methods.append(LoginMethod.passkey.value)
+        if not methods:
+            raise AuthenticationFailed("No configured MFA method is available")
 
-        if totp_enabled:
-            temp_token = RefreshToken.for_user(self.user)
-            temp_token["temp_token"] = True
-            temp_token.set_exp(lifetime=timedelta(minutes=5))
-
-            return {
-                "temp_token": str(temp_token),
-            }
-        refresh = self.get_token(self.user)
-
-        data["refresh"] = str(refresh)
-        data["access"] = str(refresh.access_token)
-
-        User.objects.filter(id=self.user.id).update(last_login=localtime(now()))
-        return data
+        temp_token = self.get_token(self.user)
+        temp_token["temp_token"] = True
+        temp_token.set_exp(lifetime=timedelta(minutes=5))
+        return {"temp_token": str(temp_token), "methods": methods}
 
 
 class TokenObtainPairView(TokenViewBase):
@@ -167,7 +167,9 @@ class TokenObtainPairView(TokenViewBase):
 
     serializer_class = TokenObtainPairSerializer
 
-    @extend_schema(tags=["auth"])
+    @extend_schema(
+        tags=["auth"], request=TokenObtainSerializer, responses={200: LoginResponse}
+    )
     def post(self, request, *args, **kwargs):
         return super().post(request, *args, **kwargs)
 
