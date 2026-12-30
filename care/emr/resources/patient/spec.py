@@ -19,10 +19,12 @@ from care.emr.models.patient import (
     Patient,
     PatientIdentifier,
     PatientIdentifierConfigCache,
+    PatientUser,
 )
 from care.emr.resources.base import EMRResource, PhoneNumber
 from care.emr.resources.patient_identifier.spec import PatientIdentifierListSpec
 from care.emr.resources.permissions import PatientPermissionsMixin
+from care.emr.resources.role.spec import RoleReadMinimalSpec
 from care.emr.resources.tag.config_spec import TagSetRequest
 from care.emr.tagging.base import PatientFacilityTagManager, PatientInstanceTagManager
 from care.emr.utils.datetime_type import StrictTZAwareDateTime
@@ -296,3 +298,22 @@ class PatientRetrieveSpec(
                     }
                     for x in obj.facility_identifiers.get(str(facility.id), [])
                 ]
+
+
+class PatientUserReadSpec(EMRResource):
+    __model__ = PatientUser
+    __exclude__ = ["user", "role"]
+
+    id: UUID4
+
+    user: dict
+    role: dict
+
+    @classmethod
+    def perform_extra_serialization(cls, mapping, obj):
+        from care.emr.resources.user.spec import UserSpec
+
+        mapping["id"] = obj.external_id
+        mapping["user"] = UserSpec.serialize(obj.user).to_json()
+        mapping["role"] = RoleReadMinimalSpec.serialize(obj.role).to_json()
+        return mapping

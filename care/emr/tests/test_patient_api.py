@@ -1297,9 +1297,13 @@ class TestPatientViewSet(CareAPITestBase):
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertTrue(
-            PatientUser.objects.filter(user=other_user, patient=patient).exists()
-        )
+        patient_user = PatientUser.objects.get(user=other_user, patient=patient)
+        self.assertEqual(response.data["id"], str(patient_user.external_id))
+        self.assertEqual(response.data["user"]["id"], str(other_user.external_id))
+        self.assertEqual(response.data["user"]["username"], other_user.username)
+        self.assertEqual(response.data["role"]["id"], str(role.external_id))
+        self.assertEqual(response.data["role"]["name"], role.name)
+        self.assertNotIn("permissions", response.data["role"])
 
     def test_add_user_to_patient_with_write_permission(self):
         """A user with write permission can link a user to a patient."""
@@ -1369,16 +1373,36 @@ class TestPatientViewSet(CareAPITestBase):
         )
 
     def test_get_users_of_patient(self):
-        """Users linked to the patient are listed."""
+        """Each assignment is listed with its own user and role."""
         patient = self.make_patient()
-        other_user = self.create_user()
+        assignments = [
+            PatientUser.objects.create(
+                user=self.create_user(),
+                patient=patient,
+                role=self.create_role_with_permissions([]),
+            )
+            for _ in range(2)
+        ]
         PatientUser.objects.create(
-            user=other_user, patient=patient, role=self.create_role_with_permissions([])
+            user=self.create_user(),
+            patient=self.make_patient(),
+            role=self.create_role_with_permissions([]),
         )
         self.client.force_authenticate(user=self.superuser)
         response = self.client.get(self.get_action_url("get-users", patient))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(self.get_result_ids(response), [str(other_user.external_id)])
+        results = {result["id"]: result for result in response.data["results"]}
+        self.assertEqual(
+            set(results),
+            {str(assignment.external_id) for assignment in assignments},
+        )
+        for assignment in assignments:
+            result = results[str(assignment.external_id)]
+            self.assertEqual(result["user"]["id"], str(assignment.user.external_id))
+            self.assertEqual(result["user"]["username"], assignment.user.username)
+            self.assertEqual(result["role"]["id"], str(assignment.role.external_id))
+            self.assertEqual(result["role"]["name"], assignment.role.name)
+            self.assertNotIn("permissions", result["role"])
 
     def test_get_users_of_patient_with_list_permission(self):
         """A user with list permission can view linked users."""
