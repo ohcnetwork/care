@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import InvalidOperation
 
 from django.utils.timezone import is_aware, localtime, make_aware
 from jinja2 import (
@@ -17,6 +17,8 @@ from care.emr.reports.context_builder.data_points.base import (
     QuerysetContextBuilder,
     template_value,
 )
+from care.utils.rounding.covert_type import convert_to_decimal
+from care.utils.rounding.rounding import care_round
 from care.utils.time_util import care_now
 
 
@@ -149,14 +151,15 @@ class TemplateEngine:
         if value is None or value == "":
             return ""
         try:
-            amount = Decimal(value)
+            # Round before splitting, so that 99.996 carries over to 100
+            amount = care_round(convert_to_decimal(value), precision=2)
         except (ValueError, TypeError, InvalidOperation):
             return str(value)
 
         negative = amount < 0
         amount = abs(amount)
         rupees = int(amount)
-        paise = round((amount - rupees) * 100)
+        paise = int((amount - rupees) * 100)
 
         rupees_str = str(rupees)
         if len(rupees_str) <= 3:  # noqa: PLR2004
