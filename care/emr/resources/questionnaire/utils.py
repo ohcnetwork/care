@@ -1,3 +1,4 @@
+import math
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass
@@ -109,8 +110,13 @@ def validate_data(values, value_type, questionnaire_ref):  # noqa PLR0912
         try:
             if value_type == QuestionType.integer.value:
                 int(value.value)
-            elif value_type == QuestionType.decimal.value:
-                convert_to_decimal(value.value)
+            elif value_type in (
+                QuestionType.decimal.value,
+                QuestionType.quantity.value,
+            ):
+                # NaN and infinity can't be stored in the cleaned response JSON
+                if not math.isfinite(float(convert_to_decimal(value.value))):
+                    errors.append(f"Invalid {value_type}")
             elif value_type == QuestionType.boolean.value:
                 if value.value.lower() not in ["true", "false", "1", "0"]:
                     errors.append(f"Invalid boolean value: {value.value}")
@@ -305,8 +311,6 @@ def validate_question_result(  # noqa: PLR0911, PLR0912
             return
         # Check for type errors
         value_type = questionnaire["type"]
-        if questionnaire.get("repeats", False):
-            values = responses[questionnaire["id"]].values[0:1]
         type_errors = validate_data(values, value_type, questionnaire)
         if type_errors:
             errors.extend(
