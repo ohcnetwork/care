@@ -159,9 +159,7 @@ class MedicationAdministrationSpec(BaseMedicationAdministrationSpec):
 
     def perform_extra_deserialization(self, is_update, obj):
         if not is_update:
-            obj.encounter = Encounter.objects.get(
-                external_id=self.encounter
-            )  # Needs more validation
+            obj.encounter = Encounter.objects.get(external_id=self.encounter)
             obj.patient = obj.encounter.patient
             if self.request:
                 obj.request = MedicationRequest.objects.get(external_id=self.request)
