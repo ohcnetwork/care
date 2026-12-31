@@ -305,8 +305,6 @@ def validate_question_result(  # noqa: PLR0911, PLR0912
             return
         # Check for type errors
         value_type = questionnaire["type"]
-        if questionnaire.get("repeats", False):
-            values = responses[questionnaire["id"]].values[0:1]
         type_errors = validate_data(values, value_type, questionnaire)
         if type_errors:
             errors.extend(
@@ -395,7 +393,6 @@ def create_observation_spec(questionnaire, response, parent_id=None):
         return [spec]
     observations = []
     if getattr(response, "values", []):
-        observation = {}
         for value in response.values:
             observation = spec.copy()
             observation["id"] = str(uuid.uuid4())
@@ -416,10 +413,10 @@ def create_observation_spec(questionnaire, response, parent_id=None):
                     observation["value"]["unit"] = questionnaire["unit"]
             if response.note:
                 observation["note"] = response.note
-        if parent_id:
-            observation["parent"] = parent_id
-        observation["effective_datetime"] = timezone.now()
-        observations.append(observation)
+            if parent_id:
+                observation["parent"] = parent_id
+            observation["effective_datetime"] = timezone.now()
+            observations.append(observation)
     return observations
 
 
