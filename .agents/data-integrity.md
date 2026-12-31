@@ -8,7 +8,6 @@ Start with the failure you need to prevent. For a partial write, find the first 
 
 | Error handling | Effect on earlier writes in the view |
 | --- | --- |
-| The EMR handler builds a response for a Pydantic, Django or DRF validation error or `Http404` | Earlier writes can commit |
 | DRF handles `PermissionDenied` or `ObjectLocked` | DRF marks the transaction for rollback |
 | An exception escapes the view | Django rolls back the transaction |
 
