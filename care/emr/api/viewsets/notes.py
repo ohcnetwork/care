@@ -27,6 +27,20 @@ from care.utils.filters.null_filter import NullFilter
 from care.utils.shortcuts import get_object_or_404
 
 
+def authorize_and_get_encounter(request, patient):
+    encounter_id = request.GET.get("encounter")
+    if not encounter_id:
+        raise PermissionDenied("Permission denied to user")
+    encounter_obj = get_object_or_404(Encounter, external_id=encounter_id)
+    if not AuthorizationController.call(
+        "can_view_encounter_clinical_data", request.user, encounter_obj
+    ):
+        raise PermissionDenied("Permission denied to user")
+    if encounter_obj.patient_id != patient.id:
+        raise PermissionDenied("Permission denied to user")
+    return encounter_obj
+
+
 class NoteThreadFilters(filters.FilterSet):
     encounter = filters.UUIDFilter(field_name="encounter__external_id")
     encounter_isnull = NullFilter(field_name="encounter")
@@ -87,29 +101,31 @@ class NoteThreadViewSet(
             raise ValidationError("Patient Mismatch")
         super().perform_create(instance)
 
-    def get_object(self):
-        # TODO Authorise Based on encounter and permission
-        return super().get_object()
+    def authorize_retrieve(self, model_instance):
+        if AuthorizationController.call(
+            "can_view_clinical_data", self.request.user, model_instance.patient
+        ):
+            return
+        if model_instance.encounter and AuthorizationController.call(
+            "can_view_encounter_clinical_data",
+            self.request.user,
+            model_instance.encounter,
+        ):
+            return
+        raise PermissionDenied("Permission denied to user")
 
     def get_queryset(self):
         patient = self.get_patient()
-        if not AuthorizationController.call(
-            "can_view_clinical_data", self.request.user, patient
-        ):
-            if encounter := self.request.GET.get("encounter"):
-                encounter_obj = get_object_or_404(Encounter, external_id=encounter)
-                if not AuthorizationController.call(
-                    "can_view_encounter_clinical_data", self.request.user, encounter_obj
-                ):
-                    raise PermissionDenied("Permission denied to user")
-            else:
-                raise PermissionDenied("Permission denied to user")
-
         queryset = (
             super()
             .get_queryset()
             .filter(patient=patient, thread_type=NoteThreadType.patient.value)
         )
+        if not AuthorizationController.call(
+            "can_view_clinical_data", self.request.user, patient
+        ):
+            encounter_obj = authorize_and_get_encounter(self.request, patient)
+            queryset = queryset.filter(encounter=encounter_obj)
         return queryset.order_by("-created_date")
 
 
@@ -177,26 +193,35 @@ class NoteMessageViewSet(
         thread = self.get_thread_obj()
         if model_instance.thread != thread:
             raise ValidationError("Message does not belong to the thread")
+        if AuthorizationController.call(
+            "can_view_clinical_data", self.request.user, thread.patient
+        ):
+            return
+        if thread.encounter and AuthorizationController.call(
+            "can_view_encounter_clinical_data",
+            self.request.user,
+            thread.encounter,
+        ):
+            return
+        raise PermissionDenied("Permission denied to user")
 
     def get_queryset(self):
-        if not AuthorizationController.call(
-            "can_view_clinical_data", self.request.user, self.get_patient_obj()
-        ):
-            if encounter := self.request.GET.get("encounter"):
-                encounter_obj = get_object_or_404(Encounter, external_id=encounter)
-                if not AuthorizationController.call(
-                    "can_view_encounter_clinical_data", self.request.user, encounter_obj
-                ):
-                    raise PermissionDenied("Permission denied to user")
-            else:
-                raise PermissionDenied("Permission denied to user")
+        patient = self.get_patient_obj()
         queryset = (
             super()
             .get_queryset()
             .select_related("thread")
             .filter(thread__thread_type=NoteThreadType.patient.value)
         )
+        encounter_obj = None
+        if not AuthorizationController.call(
+            "can_view_clinical_data", self.request.user, patient
+        ):
+            encounter_obj = authorize_and_get_encounter(self.request, patient)
+            queryset = queryset.filter(thread__encounter=encounter_obj)
         if self.action == "list":
             thread = self.get_thread_obj()
+            if encounter_obj and thread.encounter_id != encounter_obj.id:
+                raise PermissionDenied("Permission denied to user")
             return queryset.filter(thread=thread).order_by("-created_date")
         return queryset.order_by("-modified_date")
