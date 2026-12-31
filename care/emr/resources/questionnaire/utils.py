@@ -399,6 +399,8 @@ def create_observation_spec(questionnaire, response, parent_id=None):
         for value in response.values:
             observation = spec.copy()
             observation["id"] = str(uuid.uuid4())
+            # The question's unit is only the default, the answer can use another
+            unit = _dump_coding(value.unit) or questionnaire.get("unit")
             if questionnaire["type"] == QuestionType.choice.value and value.coding:
                 observation["value"] = {
                     "coding": value.coding.model_dump(exclude_defaults=True),
@@ -406,14 +408,14 @@ def create_observation_spec(questionnaire, response, parent_id=None):
 
             elif questionnaire["type"] == QuestionType.quantity.value and value.coding:
                 observation["value"] = {
-                    "unit": questionnaire.get("unit"),
+                    "unit": unit,
                     "value": value.value,
                     "coding": value.coding.model_dump(exclude_defaults=True),
                 }
             elif value:
                 observation["value"] = {"value": value.value}
-                if "unit" in questionnaire:
-                    observation["value"]["unit"] = questionnaire["unit"]
+                if unit:
+                    observation["value"]["unit"] = unit
             if response.note:
                 observation["note"] = response.note
         if parent_id:
