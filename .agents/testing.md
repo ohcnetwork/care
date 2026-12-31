@@ -16,7 +16,7 @@ For an update, set a non-default value first. Edit another field and check the o
 
 When one item of several fails, test it first and last. Check the saved state of every affected row. To prove rollback, make a later operation fail after a confirmed write. A batch that rejects all the input before writing only proves validation.
 
-`ATOMIC_REQUESTS` is off in the test settings. To test what a real request keeps or drops, use `TransactionTestCase` and turn it on in `setUpClass`, as [test_upsert_transactions.py](../care/emr/tests/test_upsert_transactions.py) does. Use `django.db.connection.settings_dict` and restore the original setting with `addClassCleanup`.
+To test what a real request keeps or drops, use `TransactionTestCase`, as [test_upsert_transactions.py](../care/emr/tests/test_upsert_transactions.py) does.
 
 ## Lists and filters: compare the exact ids
 
