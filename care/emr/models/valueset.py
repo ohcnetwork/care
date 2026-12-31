@@ -149,14 +149,14 @@ class RecentViewsManager:
         return cls._client
 
     @classmethod
-    def _remove_by_code(cls, cache_key, code):
+    def _remove_by_code(cls, cache_key, code, system):
         client = cls.get_client()
         current_items = client.lrange(cache_key, 0, -1)
 
         for item in current_items:
             try:
                 item_dict = json.loads(item)
-                if item_dict.get("code") == code:
+                if item_dict.get("code") == code and item_dict.get("system") == system:
                     client.lrem(cache_key, 0, item)
             except Exception:  # noqa: S112
                 continue
@@ -173,7 +173,7 @@ class RecentViewsManager:
         if not code:
             return
 
-        cls._remove_by_code(cache_key, code)
+        cls._remove_by_code(cache_key, code, code_obj.get("system"))
 
         client = cls.get_client()
         code_json = json.dumps(code_obj)
@@ -185,7 +185,7 @@ class RecentViewsManager:
         code = code_obj.get("code")
         if not code:
             return
-        cls._remove_by_code(cache_key, code)
+        cls._remove_by_code(cache_key, code, code_obj.get("system"))
 
     @classmethod
     def clear_recent_views(cls, cache_key):
