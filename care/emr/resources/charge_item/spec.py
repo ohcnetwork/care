@@ -3,6 +3,7 @@ from decimal import Decimal
 from enum import Enum
 
 from pydantic import UUID4, BaseModel, Field, model_validator
+from rest_framework.exceptions import ValidationError
 
 from care.emr.models.account import Account
 from care.emr.models.charge_item import ChargeItem
@@ -130,9 +131,10 @@ class ChargeItemWriteSpec(ChargeItemSpec):
             obj.encounter = get_object_or_404(Encounter, external_id=self.encounter)
             obj.patient = obj.encounter.patient
         if self.account:
-            obj.account = Account.objects.get(
-                external_id=self.account, patient=obj.patient
-            )
+            account = get_object_or_404(Account, external_id=self.account)
+            if account.patient_id != obj.patient_id:
+                raise ValidationError("Account is not associated with the patient")
+            obj.account = account
         if self.performer_actor:
             obj.performer_actor = get_object_or_404(
                 User.objects.only("id"),

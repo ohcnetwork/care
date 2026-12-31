@@ -206,14 +206,20 @@ class TestBookingViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, 403, response.data)
         self.assertIn("update bookings", str(response.data))
 
-    def test_execute_action_rejects_nonperformable_wrong_context_and_unknown_actions(
-        self,
-    ):
+    def test_execute_action_rejects_unavailable_actions(self):
         self.client.force_authenticate(self.create_super_user())
         booking = self.create_booking()
         unavailable = self.create_action_configuration(performable=False)
         patient_action = self.create_action_configuration(action_context="PATIENT")
-        for action_id in (unavailable.external_id, patient_action.external_id, uuid4()):
+        other_facility_action = self.create_action_configuration(
+            facility=self.create_facility(user=self.user)
+        )
+        for action_id in (
+            unavailable.external_id,
+            patient_action.external_id,
+            other_facility_action.external_id,
+            uuid4(),
+        ):
             with self.subTest(action_id=action_id):
                 response = self.client.post(
                     self.execute_action_url(booking),
@@ -280,17 +286,11 @@ class TestBookingViewSet(CareAPITestBase):
         role = self.create_role_with_permissions(permissions)
 
         # Give the requesting user access to the first organization.
-        self.attach_role_facility_organization_user(
-            self.organization, self.user, role
-        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
 
         # Create a second organization in the same facility.
-        organization_2 = self.create_facility_organization(
-            facility=self.facility
-        )
-        self.attach_role_facility_organization_user(
-            organization_2, self.user, role
-        )
+        organization_2 = self.create_facility_organization(facility=self.facility)
+        self.attach_role_facility_organization_user(organization_2, self.user, role)
 
         # Create a second practitioner and associate them with organization 2.
         practitioner_2 = self.create_user()
@@ -317,16 +317,13 @@ class TestBookingViewSet(CareAPITestBase):
             {
                 "resource_type": SchedulableResourceTypeOptions.practitioner.value,
                 "organization_ids": (
-                    f"{self.organization.external_id},"
-                    f"{organization_2.external_id}"
+                    f"{self.organization.external_id},{organization_2.external_id}"
                 ),
             },
         )
 
         self.assertEqual(response.status_code, 200)
-        returned_ids = {
-            str(booking["id"]) for booking in response.data["results"]
-        }
+        returned_ids = {str(booking["id"]) for booking in response.data["results"]}
 
         self.assertIn(str(booking_1.external_id), returned_ids)
         self.assertIn(str(booking_2.external_id), returned_ids)
@@ -2064,3 +2061,4 @@ class TestGenerateTokenApi(CareAPITestBase):
             self._get_generate_token_url(booking.external_id), data, format="json"
         )
         self.assertContains(response, "Category not found", status_code=400)
+        self.assertFalse(TokenQueue.objects.filter(resource=self.resource).exists())

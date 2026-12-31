@@ -64,8 +64,8 @@ class ProductUpdateSpec(ExtensionValidator, BaseProductSpec):
 
     def perform_extra_deserialization(self, is_update, obj):
         if self.charge_item_definition:
-            obj.charge_item_definition = ChargeItemDefinition.objects.get(
-                slug=self.charge_item_definition
+            obj.charge_item_definition = get_object_or_404(
+                ChargeItemDefinition, slug=self.charge_item_definition
             )
 
 

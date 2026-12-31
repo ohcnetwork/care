@@ -13,6 +13,7 @@ from rest_framework.response import Response
 
 from care.emr.api.viewsets.base import EMRBaseViewSet
 from care.emr.locks.otp import OTPSendLock, OTPVerifyLock
+from care.emr.utils.otp import otp_error_response
 from care.facility.models.patient import MobileOTP
 from care.utils import sms
 from care.utils.models.validators import mobile_validator
@@ -173,7 +174,7 @@ class OTPLoginView(EMRBaseViewSet):
                 )
 
         if expired:
-            raise ValidationError(
-                {"otp": "Too many wrong attempts. Please request a new OTP."}
+            return otp_error_response(
+                "Too many wrong attempts. Please request a new OTP."
             )
-        raise ValidationError({"otp": "Invalid OTP"})
+        return otp_error_response("Invalid OTP")

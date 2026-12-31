@@ -1,13 +1,9 @@
 from datetime import timedelta
-from types import SimpleNamespace
 
 from django.urls import reverse
 from model_bakery import baker
 from rest_framework_simplejwt.tokens import AccessToken
 
-from care.emr.api.viewsets.medication_administration import (
-    MedicationAdministrationViewSet,
-)
 from care.emr.models.medication_administration import MedicationAdministration
 from care.emr.models.medication_request import MedicationRequest
 from care.emr.models.questionnaire import QuestionnaireResponse
@@ -25,9 +21,7 @@ class TestMedicationAdministrationApi(CareAPITestBase):
         self.organization = self.create_facility_organization(facility=self.facility)
         self.patient = self.create_patient()
         self.encounter = self.create_encounter(
-            patient=self.patient,
-            facility=self.facility,
-            organization=self.organization,
+            patient=self.patient, facility=self.facility, organization=self.organization
         )
         self.other_patient = self.create_patient()
         self.other_encounter = self.create_encounter(
@@ -37,8 +31,6 @@ class TestMedicationAdministrationApi(CareAPITestBase):
         )
         self.medication_request = self.create_medication_request(self.encounter)
         self.other_request = self.create_medication_request(self.other_encounter)
-        self.start = care_now().replace(microsecond=0)
-        self.end = self.start + timedelta(minutes=10)
         role = self.create_role_with_permissions(
             [
                 PatientPermissions.can_view_clinical_data.name,
@@ -48,8 +40,15 @@ class TestMedicationAdministrationApi(CareAPITestBase):
         self.attach_role_facility_organization_user(self.organization, self.user, role)
         self.client.force_authenticate(user=self.user)
         kwargs = {"patient_external_id": self.patient.external_id}
-        self.base_url = reverse("medication-administration-list", kwargs=kwargs)
+        self.url = reverse("medication-administration-list", kwargs=kwargs)
         self.upsert_url = reverse("medication-administration-upsert", kwargs=kwargs)
+        self.start = care_now().replace(microsecond=0)
+        self.end = self.start + timedelta(minutes=10)
+        self.data = {
+            "encounter": self.encounter.external_id,
+            "status": "completed",
+            "occurrence_period_start": self.start,
+        }
 
     def create_medication_request(self, encounter):
         return baker.make(
@@ -62,15 +61,9 @@ class TestMedicationAdministrationApi(CareAPITestBase):
 
     def get_administration_data(self, **kwargs):
         return {
+            **self.data,
             "status": "in_progress",
-            "encounter": str(self.encounter.external_id),
-            "request": str(self.medication_request.external_id),
-            "medication": {
-                "code": "other",
-                "system": "http://ohc.network/codes",
-                "display": "Test medication",
-            },
-            "occurrence_period_start": self.start.isoformat(),
+            "request": self.medication_request.external_id,
             **kwargs,
         }
 
@@ -78,7 +71,7 @@ class TestMedicationAdministrationApi(CareAPITestBase):
         return {
             "status": "completed",
             "note": "Dose administered",
-            "occurrence_period_end": self.end.isoformat(),
+            "occurrence_period_end": self.end,
         }
 
     def assert_no_administrations(self):
@@ -105,7 +98,7 @@ class TestMedicationAdministrationApi(CareAPITestBase):
             {
                 "requests": [
                     {
-                        "url": self.base_url,
+                        "url": self.url,
                         "method": "POST",
                         "reference_id": str(index),
                         "body": body,
@@ -116,33 +109,52 @@ class TestMedicationAdministrationApi(CareAPITestBase):
             format="json",
         )
 
-    def test_create_medication_administration(self):
-        response = self.client.post(
-            self.base_url, self.get_administration_data(), format="json"
-        )
-        self.assertEqual(response.status_code, 200, response.data)
-        administration = MedicationAdministration.objects.get()
-        self.assertEqual(administration.patient, self.patient)
-        self.assertEqual(administration.encounter, self.encounter)
-        self.assertEqual(administration.request, self.medication_request)
-        self.assertEqual(response.data["id"], str(administration.external_id))
+    def test_create_without_request_medication_or_administered_product(self):
+        for fields in (
+            {},
+            {"request": None, "medication": None, "administered_product": None},
+        ):
+            with self.subTest(fields=fields):
+                response = self.client.post(self.url, self.data | fields, format="json")
 
-    def test_perform_create_without_medication_request(self):
-        administration = MedicationAdministration(
+                self.assertContains(
+                    response,
+                    "A request, medication or administered product is required",
+                    status_code=400,
+                )
+                self.assertFalse(MedicationAdministration.objects.exists())
+
+    def test_create_with_request_only(self):
+        request = baker.make(
+            "emr.MedicationRequest",
             patient=self.patient,
             encounter=self.encounter,
-            request=None,
-            status="in_progress",
-            occurrence_period_start=self.start,
+            medication={"code": "123"},
         )
-        view = MedicationAdministrationViewSet()
-        view.kwargs = {"patient_external_id": self.patient.external_id}
-        view.request = SimpleNamespace(user=self.user, data={})
+        self.data["request"] = request.external_id
+        response = self.client.post(self.url, self.data, format="json")
 
-        view.perform_create(administration)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["request"], str(request.external_id))
 
-        administration.refresh_from_db()
-        self.assertIsNone(administration.request_id)
+    def test_create_with_medication_only(self):
+        self.data["medication"] = {"code": "123", "system": "https://example.com"}
+        response = self.client.post(self.url, self.data, format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["request"])
+        self.assertEqual(response.data["medication"]["code"], "123")
+
+    def test_create_with_administered_product_only(self):
+        product = baker.make("emr.ProductKnowledge", slug="i-test-product")
+        self.data["administered_product"] = product.external_id
+        response = self.client.post(self.url, self.data, format="json")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["request"])
+        self.assertEqual(
+            response.data["administered_product"]["id"], str(product.external_id)
+        )
 
     def test_create_with_request_from_another_encounter_of_same_patient(self):
         encounter = self.create_encounter(
@@ -151,8 +163,8 @@ class TestMedicationAdministrationApi(CareAPITestBase):
             organization=self.organization,
         )
         response = self.client.post(
-            self.base_url,
-            self.get_administration_data(encounter=str(encounter.external_id)),
+            self.url,
+            self.get_administration_data(encounter=encounter.external_id),
             format="json",
         )
         self.assertEqual(response.status_code, 200, response.data)
@@ -162,8 +174,8 @@ class TestMedicationAdministrationApi(CareAPITestBase):
 
     def test_create_with_request_of_another_patient(self):
         response = self.client.post(
-            self.base_url,
-            self.get_administration_data(request=str(self.other_request.external_id)),
+            self.url,
+            self.get_administration_data(request=self.other_request.external_id),
             format="json",
         )
         self.assertEqual(response.status_code, 400, response.data)
@@ -172,10 +184,10 @@ class TestMedicationAdministrationApi(CareAPITestBase):
 
     def test_create_with_encounter_of_another_patient(self):
         response = self.client.post(
-            self.base_url,
+            self.url,
             self.get_administration_data(
-                encounter=str(self.other_encounter.external_id),
-                request=str(self.other_request.external_id),
+                encounter=self.other_encounter.external_id,
+                request=self.other_request.external_id,
             ),
             format="json",
         )
@@ -187,14 +199,14 @@ class TestMedicationAdministrationApi(CareAPITestBase):
         self.client.force_authenticate(user=self.create_user())
         for data in (
             self.get_administration_data(),
-            self.get_administration_data(request=str(self.other_request.external_id)),
+            self.get_administration_data(request=self.other_request.external_id),
             self.get_administration_data(
-                encounter=str(self.other_encounter.external_id),
-                request=str(self.other_request.external_id),
+                encounter=self.other_encounter.external_id,
+                request=self.other_request.external_id,
             ),
         ):
             with self.subTest(data=data):
-                response = self.client.post(self.base_url, data, format="json")
+                response = self.client.post(self.url, data, format="json")
                 self.assertEqual(response.status_code, 403, response.data)
                 self.assertEqual(
                     response.data["detail"],
@@ -208,7 +220,6 @@ class TestMedicationAdministrationApi(CareAPITestBase):
             patient=self.patient,
             encounter=self.encounter,
             request=self.other_request,
-            medication=self.get_administration_data()["medication"],
             status="in_progress",
             occurrence_period_start=self.start,
         )
@@ -252,11 +263,11 @@ class TestMedicationAdministrationApi(CareAPITestBase):
                 "datapoints": [
                     self.get_administration_data(),
                     self.get_administration_data(
-                        request=str(self.other_request.external_id)
+                        request=self.other_request.external_id
                     ),
                     self.get_administration_data(
-                        encounter=str(self.other_encounter.external_id),
-                        request=str(self.other_request.external_id),
+                        encounter=self.other_encounter.external_id,
+                        request=self.other_request.external_id,
                     ),
                 ]
             },
@@ -277,10 +288,10 @@ class TestMedicationAdministrationApi(CareAPITestBase):
     def test_batch_rejects_mismatches_and_rolls_back_valid_create(self):
         response = self.post_batch(
             self.get_administration_data(),
-            self.get_administration_data(request=str(self.other_request.external_id)),
+            self.get_administration_data(request=self.other_request.external_id),
             self.get_administration_data(
-                encounter=str(self.other_encounter.external_id),
-                request=str(self.other_request.external_id),
+                encounter=self.other_encounter.external_id,
+                request=self.other_request.external_id,
             ),
         )
         self.assertEqual(response.status_code, 400, response.data)

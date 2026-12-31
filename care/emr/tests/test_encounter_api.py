@@ -1,5 +1,6 @@
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.conf import settings
@@ -9,6 +10,10 @@ from model_bakery import baker
 from rest_framework import status
 
 from care.emr.extensions.base import ExtensionResource
+from care.emr.models.account import Account
+from care.emr.models.action import Action
+from care.emr.models.charge_item import ChargeItem
+from care.emr.models.charge_item_definition import ChargeItemDefinition
 from care.emr.models.location import FacilityLocation, FacilityLocationEncounter
 from care.emr.models.patient import PatientIdentifier, PatientIdentifierConfig
 from care.emr.models.scheduling.booking import TokenBooking, TokenSlot
@@ -24,6 +29,7 @@ from care.emr.resources.encounter.constants import (
     EncounterPriorityChoices,
 )
 from care.emr.resources.encounter.spec import StatusChoices
+from care.security.permissions.charge_item import ChargeItemPermissions
 from care.security.permissions.encounter import EncounterPermissions
 from care.security.permissions.facility_organization import (
     FacilityOrganizationPermissions,
@@ -567,6 +573,126 @@ class EncounterAPITests(CareAPITestBase):
         self.assertIn(
             "You do not have permission to update encounter", response.data["detail"]
         )
+
+    def _create_encounter_action(self, facility, *instructions):
+        return Action.objects.create(
+            name="Encounter action",
+            facility=facility,
+            action_context="ENCOUNTER",
+            performable=True,
+            actions=[{"condition": "True", "instructions": list(instructions)}],
+        )
+
+    def _execute_action(self, action):
+        return self.client.post(
+            reverse(
+                "encounter-execute-action",
+                kwargs={"external_id": self.encounter.external_id},
+            ),
+            {"action": str(action.external_id)},
+            format="json",
+        )
+
+    def test_execute_action_is_scoped_to_the_encounter_facility(self):
+        role = self.create_role_with_permissions(
+            [EncounterPermissions.can_write_encounter.name]
+        )
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, role
+        )
+        self.encounter.priority = "routine"
+        self.encounter.save(update_fields=["priority"])
+        other_facility = self.create_facility(user=self.superuser)
+        for facility, priority, expected_status, expected_priority in (
+            (other_facility, "urgent", 404, "routine"),
+            (self.facility, "urgent", 200, "urgent"),
+            (None, "elective", 200, "elective"),
+        ):
+            with self.subTest(facility=facility):
+                action = self._create_encounter_action(
+                    facility,
+                    {
+                        "slug": "set_encounter_priority",
+                        "context": "self",
+                        "params": {"priority": priority},
+                    },
+                )
+                response = self._execute_action(action)
+                self.assertEqual(response.status_code, expected_status, response.data)
+                self.encounter.refresh_from_db()
+                self.assertEqual(self.encounter.priority, expected_priority)
+
+    def _create_charge_definition(self, slug, amount):
+        return ChargeItemDefinition.objects.create(
+            facility=self.facility,
+            status="active",
+            title=slug,
+            slug=f"f-{self.facility.external_id}-{slug}",
+            price_components=[{"monetary_component_type": "base", "amount": amount}],
+        )
+
+    def _charge_instruction(self, definition, quantity="1"):
+        return {
+            "slug": "encounter_apply_charge_item_definition",
+            "context": "self",
+            "params": {
+                "charge_item_definition": str(definition.external_id),
+                "quantity": quantity,
+            },
+        }
+
+    def test_execute_action_rolls_back_charges_when_a_later_instruction_fails(self):
+        role = self.create_role_with_permissions(
+            [
+                EncounterPermissions.can_write_encounter.name,
+                ChargeItemPermissions.can_create_charge_item.name,
+            ]
+        )
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, role
+        )
+        consultation = self._create_charge_definition("consultation", "100")
+        registration = self._create_charge_definition("registration", "-10")
+        action = self._create_encounter_action(
+            self.facility,
+            self._charge_instruction(consultation),
+            self._charge_instruction(registration),
+        )
+        response = self._execute_action(action)
+        self.assertContains(response, "Total price is less than 0", status_code=400)
+        self.assertFalse(ChargeItem.objects.filter(encounter=self.encounter).exists())
+        self.assertFalse(Account.objects.filter(patient=self.patient).exists())
+
+        registration.price_components[0]["amount"] = "10"
+        registration.save(update_fields=["price_components"])
+        response = self._execute_action(action)
+        self.assertEqual(response.status_code, 200, response.data)
+        account = Account.objects.get(patient=self.patient, facility=self.facility)
+        self.assertEqual(account.total_billable_charge_items, Decimal(110))
+        self.assertCountEqual(
+            ChargeItem.objects.filter(
+                encounter=self.encounter, account=account
+            ).values_list("charge_item_definition_id", flat=True),
+            [consultation.pk, registration.pk],
+        )
+
+    def test_create_encounter_applies_charge_and_updates_account_total(self):
+        self.client.force_authenticate(user=self.superuser)
+        definition = self._create_charge_definition("consultation", "100")
+        self._create_encounter_action(
+            self.facility, self._charge_instruction(definition, quantity="1.5")
+        )
+        response = self.client.post(self.url, self.encounter_data, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        charge = ChargeItem.objects.get(encounter__external_id=response.data["id"])
+        self.assertEqual(charge.charge_item_definition, definition)
+        self.assertEqual(charge.patient, self.patient)
+        self.assertEqual(charge.facility, self.facility)
+        self.assertEqual(charge.created_by, self.superuser)
+        self.assertEqual(charge.updated_by, self.superuser)
+        self.assertEqual(charge.quantity, Decimal("1.5"))
+        self.assertEqual(charge.total_price, Decimal(150))
+        self.assertEqual(charge.account.total_billable_charge_items, Decimal(150))
 
     def test_restart_completed_encounter(self):
         self.client.force_authenticate(user=self.superuser)

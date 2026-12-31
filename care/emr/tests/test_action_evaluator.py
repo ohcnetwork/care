@@ -12,6 +12,9 @@ from care.action_evaluator.context_engine.contexts.core import (
     PatientContext,
 )
 from care.action_evaluator.context_engine.evaluator import ActionContextEvaluator
+from care.action_evaluator.instruction_engine.instructions.apply_charge_item import (
+    EncounterChargeItemDefinitionInstruction,
+)
 from care.action_evaluator.instruction_engine.instructions.set_encounter_priority import (
     SetEncounterPriorityInstruction,
 )
@@ -24,6 +27,8 @@ from care.action_evaluator.instruction_engine.resolvers import (
     resolve_patient,
 )
 from care.action_evaluator.utils import get_all_variables
+from care.emr.models.charge_item import ChargeItem
+from care.emr.models.charge_item_definition import ChargeItemDefinition
 from care.emr.models.encounter import Encounter
 from care.emr.models.patient import Patient
 from care.emr.models.tag_config import TagConfig
@@ -129,6 +134,30 @@ class ActionEvaluatorTests(SimpleTestCase):
         with self.assertRaises(PydanticValidationError):
             Instruction(slug="i_internal", params={}, context="self")
 
+    def test_charge_item_validates_quantity_after_interpolation(self):
+        for quantity in (None, "", 0, -1, "0.0000001", 10**14):
+            evaluator = ActionEvaluator(
+                None,
+                None,
+                "Encounter",
+                Encounter(),
+                [],
+                field_cache={"q_qty": quantity},
+            )
+            instruction = Instruction(
+                slug="encounter_apply_charge_item_definition",
+                context="self",
+                params={
+                    "charge_item_definition": str(uuid4()),
+                    "quantity": "{{q_qty}}",
+                },
+            )
+            with (
+                self.subTest(quantity=quantity),
+                self.assertRaisesRegex(PydanticValidationError, "quantity"),
+            ):
+                evaluator.evaluate_instruction(instruction)
+
     def test_priority_authorization_rejects_unknown_values(self):
         for priority in (None, "unknown-priority"):
             with self.subTest(priority=priority), self.assertRaises(ValidationError):
@@ -202,6 +231,36 @@ class ActionInstructionPersistenceTests(CareAPITestBase):
 
     def instruction(self, instruction_class, context, params):
         return instruction_class(None, self.user, context, params, {}, {})
+
+    def charge_definition(self, facility):
+        return ChargeItemDefinition.objects.create(
+            facility=facility,
+            title="Consultation",
+            status="active",
+            slug=f"f-{facility.external_id}-consultation",
+            price_components=[{"monetary_component_type": "base", "amount": "10"}],
+        )
+
+    def test_charge_item_skips_missing_foreign_and_unauthorized_targets(self):
+        definition = self.charge_definition(self.facility)
+        foreign = self.charge_definition(self.create_facility(user=self.user))
+        for user, encounter, definition_id, message in (
+            (self.user, self.encounter, uuid4(), "no longer exists"),
+            (self.user, None, definition.external_id, "not attached"),
+            (self.user, self.encounter, foreign.external_id, "does not belong"),
+            (self.create_user(), self.encounter, definition.external_id, "not allowed"),
+        ):
+            with self.subTest(message=message):
+                instruction = self.instruction(
+                    EncounterChargeItemDefinitionInstruction,
+                    EncounterContext(encounter),
+                    {"charge_item_definition": str(definition_id)},
+                )
+                instruction.user = user
+                result = instruction.evaluate()
+                self.assertFalse(result["performed"])
+                self.assertIn(message, result["message"])
+        self.assertFalse(ChargeItem.objects.exists())
 
     def test_priority_instruction_updates_the_encounter_and_is_idempotent(self):
         instruction = self.instruction(

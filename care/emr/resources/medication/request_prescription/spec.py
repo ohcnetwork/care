@@ -13,6 +13,7 @@ from care.emr.resources.encounter.spec import EncounterListSpec, EncounterRetrie
 from care.emr.resources.user.spec import UserSpec
 from care.emr.tagging.base import SingleFacilityTagManager
 from care.users.models import User
+from care.utils.shortcuts import get_object_or_404
 
 
 class MedicationRequestPrescriptionStatus(str, Enum):
@@ -52,7 +53,7 @@ class MedicationRequestPrescriptionWriteSpec(BaseMedicationRequestPrescriptionSp
     def perform_extra_deserialization(self, is_update, obj):
         obj.encounter = Encounter.objects.get(external_id=self.encounter)
         obj.patient = obj.encounter.patient
-        obj.prescribed_by = User.objects.get(external_id=self.prescribed_by)
+        obj.prescribed_by = get_object_or_404(User, external_id=self.prescribed_by)
 
 
 class MedicationRequestPrescriptionUpdateSpec(BaseMedicationRequestPrescriptionSpec):
