@@ -147,6 +147,19 @@ class MedicationAdministrationSpec(BaseMedicationAdministrationSpec):
             raise ValueError(err)
         return request
 
+    @field_validator("administered_product")
+    @classmethod
+    def validate_administered_product_exists(cls, administered_product):
+        if (
+            administered_product
+            and not ProductKnowledge.objects.filter(
+                external_id=administered_product
+            ).exists()
+        ):
+            err = "Administered product not found"
+            raise ValueError(err)
+        return administered_product
+
     @model_validator(mode="after")
     def validate_administered_product(self):
         if self.medication and self.administered_product:
