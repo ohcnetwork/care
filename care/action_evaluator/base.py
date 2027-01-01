@@ -22,6 +22,62 @@ expression_model.nodes.append("FormattedValue")
 expression_model.nodes.append("Mult")
 
 
+class _ContextEvalProxy:
+    """Exposes both a parent object's attributes/truthiness and child bracket lookups."""
+
+    def __init__(self, value, children: dict | None = None):
+        self._value = value
+        self.children = children if children is not None else {}
+
+    def __getitem__(self, key):
+        return self.children[key]
+
+    def __contains__(self, key):
+        return key in self.children
+
+    def __bool__(self):
+        return bool(self._value)
+
+    def __getattr__(self, name):
+        return getattr(self._value, name)
+
+
+def _build_eval_context(field_cache: dict) -> dict:
+    """Build an evaluation view from flat cache keys without mutating field_cache."""
+    context = {}
+    for key, value in field_cache.items():
+        if key.startswith(("i_", "q_")) or "." not in key:
+            existing = context.get(key)
+            if isinstance(existing, dict) and not isinstance(value, dict):
+                context[key] = _ContextEvalProxy(value, existing)
+            else:
+                context[key] = value
+            continue
+        parts = key.split(".")
+        node = context
+        for part in parts[:-1]:
+            existing = node.get(part)
+            if isinstance(existing, _ContextEvalProxy):
+                node = existing.children
+            elif isinstance(existing, dict):
+                node = existing
+            elif part in node:
+                proxy = _ContextEvalProxy(existing)
+                node[part] = proxy
+                node = proxy.children
+            else:
+                child = {}
+                node[part] = child
+                node = child
+        leaf = parts[-1]
+        existing_leaf = node.get(leaf)
+        if isinstance(existing_leaf, dict) and not isinstance(value, dict):
+            node[leaf] = _ContextEvalProxy(value, existing_leaf)
+        elif not isinstance(existing_leaf, _ContextEvalProxy):
+            node[leaf] = value
+    return context
+
+
 class Instruction(BaseModel):
     slug: str
     params: dict
@@ -100,7 +156,9 @@ class ActionEvaluator:
                 self.evaluate_context(variable)
         try:
             return bool(
-                Expr(condition.strip(), model=expression_model).eval(self.field_cache)
+                Expr(condition.strip(), model=expression_model).eval(
+                    _build_eval_context(self.field_cache)
+                )
             )
         except EvalException as e:
             raise ValueError(e) from e
@@ -128,7 +186,7 @@ class ActionEvaluator:
                 self.evaluate_field(field_name)
                 instruction.params[field] = Expr(
                     field_name.strip(), model=expression_model
-                ).eval(self.field_cache)
+                ).eval(_build_eval_context(self.field_cache))
         instruction_class = ActionInstructionRegistry.get_instruction(instruction.slug)
         if not instruction_class:
             err = f"Instruction {instruction.slug} not found"
