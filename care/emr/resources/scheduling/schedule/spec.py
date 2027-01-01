@@ -44,7 +44,7 @@ class SchedulableResourceTypeOptions(str, Enum):
 
 
 class AvailabilityDateTimeSpec(EMRResource):
-    day_of_week: int = Field(le=6)
+    day_of_week: int = Field(ge=0, le=6)
     start_time: datetime.time
     end_time: datetime.time
 
@@ -130,6 +130,7 @@ class AvailabilityCreateSpec(AvailabilityForScheduleSpec):
                         end_time=availability["end_time"],
                     )
                     for availability in availability.availability
+                    if availability["day_of_week"] in range(7)
                 ]
             )
         if has_overlapping_availability(all_availabilities):
