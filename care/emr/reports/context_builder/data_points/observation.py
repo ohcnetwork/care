@@ -6,6 +6,14 @@ from care.emr.reports.context_builder.data_points.base import (
 )
 
 
+def _interpretation_display(interpretation):
+    if not interpretation:
+        return ""
+    if isinstance(interpretation, str):
+        return interpretation
+    return interpretation.get("display") or ""
+
+
 class ObservationReferenceRangeContextBuilder(QuerysetContextBuilder):
     def get_context(self):
         return getattr(self.parent_context, self.parent_attribute)
@@ -25,9 +33,7 @@ class ObservationReferenceRangeContextBuilder(QuerysetContextBuilder):
     interpretation = Field(
         display="Reference Range Interpretation",
         preview_value="Normal",
-        mapping=lambda o: o.get("interpretation").get("display")
-        if o and o.get("interpretation") and o.get("interpretation").get("display")
-        else "",
+        mapping=lambda o: _interpretation_display(o.get("interpretation")) if o else "",
         description="The clinical interpretation of the reference range",
     )
 
@@ -94,9 +100,7 @@ class ObservationComponentContextBuilder(QuerysetContextBuilder):
     interpretation = Field(
         display="Observation Component Interpretation",
         preview_value="High",
-        mapping=lambda o: o.get("interpretation").get("display")
-        if o and o.get("interpretation") and o.get("interpretation").get("display")
-        else "",
+        mapping=lambda o: _interpretation_display(o.get("interpretation")) if o else "",
         description="The clinical interpretation of the observation component",
     )
 
@@ -140,7 +144,7 @@ class ObservationContextBuilder(QuerysetContextBuilder):
     interpretation = Field(
         display="Interpretation",
         preview_value="Normal",
-        mapping=lambda o: o.interpretation.get("display") if o.interpretation else "",
+        mapping=lambda o: _interpretation_display(o.interpretation),
         description="The clinical interpretation of the observation",
     )
 
