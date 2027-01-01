@@ -12,10 +12,12 @@ def generate_negative_charge_item_definition(components):
     """Negated copies of the components, so the caller's dicts keep their amounts."""
     negated = []
     for component in components:
-        component = dict(component)
-        if component.get("amount"):
-            component["amount"] = str(-convert_to_decimal(component["amount"]))
-        negated.append(component)
+        negated_component = dict(component)
+        if negated_component.get("amount"):
+            negated_component["amount"] = str(
+                -convert_to_decimal(negated_component["amount"])
+            )
+        negated.append(negated_component)
     return negated
 
 
