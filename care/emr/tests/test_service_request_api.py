@@ -4,9 +4,15 @@ from secrets import choice
 from django.urls import reverse
 from model_bakery import baker
 
+from care.emr.models.account import Account
+from care.emr.models.charge_item import ChargeItem
 from care.emr.resources.activity_definition.spec import (
     ActivityDefinitionCategoryOptions,
     ActivityDefinitionKindOptions,
+)
+from care.emr.resources.charge_item.spec import (
+    ChargeItemResourceOptions,
+    ChargeItemStatusOptions,
 )
 from care.emr.resources.service_request.spec import (
     ServiceRequestIntentChoices,
@@ -862,3 +868,159 @@ class TestServiceRequestViewSet(CareAPITestBase):
             "You do not have permission to create a specimen for this encounter",
             response.data["detail"],
         )
+
+    def get_action_url(self, action):
+        return reverse(
+            f"service_request-{action}",
+            kwargs={
+                "facility_external_id": self.facility.external_id,
+                "external_id": self.service_request.external_id,
+            },
+        )
+
+    def test_complete_service_request_as_user_with_permission(self):
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(self.get_action_url("complete"), format="json")
+        self.assertEqual(response.status_code, 204)
+        self.service_request.refresh_from_db()
+        self.assertEqual(
+            self.service_request.status, ServiceRequestStatusChoices.completed.value
+        )
+        self.assertEqual(self.service_request.updated_by, self.user)
+
+    def test_complete_service_request_as_user_without_permission(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(self.get_action_url("complete"), format="json")
+        self.assertEqual(response.status_code, 403)
+
+    def test_complete_already_completed_service_request(self):
+        self.service_request.status = ServiceRequestStatusChoices.completed.value
+        self.service_request.save()
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(self.get_action_url("complete"), format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Service request is completed", str(response.data))
+
+    def test_complete_cancelled_service_request(self):
+        self.service_request.status = ServiceRequestStatusChoices.revoked.value
+        self.service_request.save()
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(self.get_action_url("complete"), format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Service request is cancelled", str(response.data))
+
+    def test_cancel_service_request_as_user_with_permission(self):
+        account = baker.make(
+            Account,
+            facility=self.facility,
+            patient=self.patient,
+            name="Test account",
+            status="active",
+            billing_status="open",
+        )
+        charge_item = baker.make(
+            ChargeItem,
+            facility=self.facility,
+            patient=self.patient,
+            account=account,
+            service_resource=ChargeItemResourceOptions.service_request.value,
+            service_resource_id=str(self.service_request.external_id),
+            status=ChargeItemStatusOptions.billable.value,
+        )
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            self.get_action_url("cancel"),
+            {"status": ServiceRequestStatusChoices.revoked.value},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 204)
+        self.service_request.refresh_from_db()
+        self.assertEqual(
+            self.service_request.status, ServiceRequestStatusChoices.revoked.value
+        )
+        self.assertEqual(self.service_request.updated_by, self.user)
+        charge_item.refresh_from_db()
+        self.assertEqual(charge_item.status, ChargeItemStatusOptions.aborted.value)
+
+    def test_cancel_service_request_as_entered_in_error(self):
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            self.get_action_url("cancel"),
+            {"status": ServiceRequestStatusChoices.entered_in_error.value},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 204)
+        self.service_request.refresh_from_db()
+        self.assertEqual(
+            self.service_request.status,
+            ServiceRequestStatusChoices.entered_in_error.value,
+        )
+
+    def test_cancel_service_request_as_user_without_permission(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            self.get_action_url("cancel"),
+            {"status": ServiceRequestStatusChoices.revoked.value},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_cancel_completed_service_request(self):
+        self.service_request.status = ServiceRequestStatusChoices.completed.value
+        self.service_request.save()
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            self.get_action_url("cancel"),
+            {"status": ServiceRequestStatusChoices.revoked.value},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Service request is completed", str(response.data))
+
+    def test_cancel_already_cancelled_service_request(self):
+        self.service_request.status = ServiceRequestStatusChoices.revoked.value
+        self.service_request.save()
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            self.get_action_url("cancel"),
+            {"status": ServiceRequestStatusChoices.entered_in_error.value},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "Service request is already in a cancelled state", str(response.data)
+        )
+
+    def test_cancel_service_request_with_invalid_status(self):
+        self.attach_role_facility_organization_user(
+            self.facility_organization, self.user, self.role
+        )
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            self.get_action_url("cancel"),
+            {"status": ServiceRequestStatusChoices.completed.value},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Invalid status", str(response.data))
