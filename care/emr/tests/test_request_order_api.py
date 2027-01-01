@@ -705,6 +705,32 @@ class RequestOrderAPITestCase(CareAPITestBase):
         self.assertIn(str(request_order1.external_id), external_ids)
         self.assertIn(str(request_order2.external_id), external_ids)
 
+    def test_list_request_orders_excludes_other_facility_orders(self):
+        other_facility = self.create_facility(user=self.superuser)
+        other_organization = self.create_facility_organization(facility=other_facility)
+        other_location = baker.make("emr.FacilityLocation", facility=other_facility)
+        baker.make(
+            "emr.FacilityLocationOrganization",
+            location=other_location,
+            organization=other_organization,
+        )
+        other_order = self.create_request_order(destination=other_location)
+        own_order = self.create_request_order(
+            origin=self.origin,
+            destination=self.destination,
+        )
+
+        self.client.force_authenticate(user=self.user)
+        response = self.client.get(
+            self.generate_base_url(facility_external_id=self.facility.external_id),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        external_ids = [order["id"] for order in response.data["results"]]
+        self.assertIn(str(own_order.external_id), external_ids)
+        self.assertNotIn(str(other_order.external_id), external_ids)
+
     def test_list_request_orders_filtered_based_on_origin_as_user_with_permission(self):
         """Test listing request orders filtered based on origin as a user with permission."""
         request_order1 = self.create_request_order(

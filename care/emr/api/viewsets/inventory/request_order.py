@@ -25,6 +25,7 @@ from care.emr.resources.inventory.supply_request.request_order import (
 from care.emr.resources.inventory.supply_request.spec import SupplyRequestStatusOptions
 from care.emr.resources.tag.config_spec import TagResource
 from care.emr.tagging.filters import SingleFacilityTagFilter
+from care.facility.models.facility import Facility
 from care.security.authorization.base import AuthorizationController
 from care.utils.filters.dummy_filter import DummyBooleanFilter, DummyUUIDFilter
 from care.utils.filters.multiselect import MultiSelectFilter
@@ -151,8 +152,15 @@ class RequestOrderViewSet(
         if not allowed:
             raise PermissionDenied("Cannot read request orders")
 
-    def get_location_obj(self, external_id):
-        return get_object_or_404(FacilityLocation, external_id=external_id)
+    def get_facility_obj(self):
+        return get_object_or_404(
+            Facility, external_id=self.kwargs["facility_external_id"]
+        )
+
+    def get_location_obj(self, external_id, facility):
+        return get_object_or_404(
+            FacilityLocation, external_id=external_id, facility=facility
+        )
 
     def filter_location_queryset(
         self, queryset, attribute, location_obj, include_children=False
@@ -169,17 +177,21 @@ class RequestOrderViewSet(
     def get_queryset(self):
         queryset = super().get_queryset()
         if self.action == "list":
+            facility = self.get_facility_obj()
+            queryset = queryset.filter(destination__facility=facility)
             include_children = (
                 self.request.GET.get("include_children", "false").lower() == "true"
             )
             if "origin" in self.request.GET:
-                origin = self.get_location_obj(self.request.GET["origin"])
+                origin = self.get_location_obj(self.request.GET["origin"], facility)
                 self.authorize_location_read(origin)
                 queryset = self.filter_location_queryset(
                     queryset, "origin", origin, include_children
                 )
             if "destination" in self.request.GET:
-                destination = self.get_location_obj(self.request.GET["destination"])
+                destination = self.get_location_obj(
+                    self.request.GET["destination"], facility
+                )
                 self.authorize_location_read(destination)
                 queryset = self.filter_location_queryset(
                     queryset, "destination", destination, include_children
