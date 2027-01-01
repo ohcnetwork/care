@@ -390,6 +390,8 @@ class ResourceQuestionnaireAPITests(CareAPITestBase):
         for payload in (
             {"codes": []},
             {"codes": [self.question["code"]], "page_size": 31},
+            {"codes": [self.question["code"]], "page_size": 0},
+            {"codes": [self.question["code"]], "page_size": -1},
         ):
             with self.subTest(payload=payload):
                 response = self.client.post(url, payload, format="json")
