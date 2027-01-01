@@ -1,3 +1,5 @@
+import uuid
+
 from django.urls import reverse
 from model_bakery import baker
 
@@ -78,3 +80,10 @@ class TestMedicationAdministrationApi(CareAPITestBase):
         self.assertEqual(
             response.data["administered_product"]["id"], str(product.external_id)
         )
+
+    def test_create_with_unknown_administered_product(self):
+        self.data["administered_product"] = uuid.uuid4()
+        response = self.client.post(self.url, self.data, format="json")
+
+        self.assertContains(response, "Administered product not found", status_code=400)
+        self.assertFalse(MedicationAdministration.objects.exists())
