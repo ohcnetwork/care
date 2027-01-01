@@ -647,6 +647,20 @@ class TestObservationViewSet(CareAPITestBase):
         results = response.json()["results"]
         self.assertEqual(len(results[0]["results"]), 2)
 
+    def test_analyse_rejects_page_size_below_one(self):
+        self._grant_patient_read_permission()
+        for page_size in (0, -1):
+            with self.subTest(page_size=page_size):
+                response = self.client.post(
+                    self._get_analyse_url(),
+                    {
+                        "codes": [{"system": "http://loinc.org", "code": "8480-6"}],
+                        "page_size": page_size,
+                    },
+                    format="json",
+                )
+                self.assertContains(response, "greater than 0", status_code=400)
+
     def test_analyse_empty_codes_rejected(self):
         self._grant_patient_read_permission()
         url = self._get_analyse_url()

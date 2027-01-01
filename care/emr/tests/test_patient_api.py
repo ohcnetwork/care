@@ -1107,6 +1107,25 @@ class TestPatientViewSet(CareAPITestBase):
         )
         self.assertEqual(len(response.data["results"]), 2)
 
+    def test_search_rejects_page_size_below_one(self):
+        """Search needs a page_size of at least one."""
+        self.client.force_authenticate(user=self.create_user())
+        for page_size in (0, -1):
+            with self.subTest(page_size=page_size):
+                response = self.client.post(
+                    self.get_action_url("search"),
+                    {
+                        "phone_number": generate_random_valid_phone_number(),
+                        "page_size": page_size,
+                    },
+                    format="json",
+                )
+                self.assertContains(
+                    response,
+                    "greater than 0",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
     def test_search_with_unknown_config(self):
         """Searching with an unknown identifier config fails."""
         self.client.force_authenticate(user=self.create_user())
