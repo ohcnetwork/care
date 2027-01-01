@@ -5,7 +5,7 @@ from django.utils import timezone
 from django_filters import CharFilter, FilterSet
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
-from pydantic import UUID4, BaseModel
+from pydantic import UUID4, BaseModel, Field
 from pydantic.experimental.missing_sentinel import MISSING
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -206,7 +206,7 @@ class PatientViewSet(EMRModelViewSet):
         config: UUID4 | None = None
         value: str | None = None
         facility: UUID4 | None = None
-        page_size: int = 100
+        page_size: int = Field(100, gt=0)
 
     @extend_schema(
         request=SearchRequestSpec,

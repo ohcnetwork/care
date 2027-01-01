@@ -49,7 +49,7 @@ class ObservationFilter(filters.FilterSet):
 
 class ObservationAnalyseRequest(BaseModel):
     codes: list[Coding] = Field(min_length=1, max_length=20)
-    page_size: int = Field(10, le=30)
+    page_size: int = Field(10, gt=0, le=30)
 
 
 class ObservationViewSet(
