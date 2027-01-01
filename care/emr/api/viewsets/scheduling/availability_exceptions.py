@@ -93,25 +93,30 @@ class AvailabilityExceptionsViewSet(
             )
             instance.resource = resource
 
-            # Exceptions repeat each day. Only the first relevant day and the
-            # following day need checking: a slot that reaches a later day
-            # must also overlap the exception on that following day.
+            # Exceptions repeat each day. For a single-day exception, the
+            # date filters make the first relevant day constant, so PostgreSQL
+            # can evaluate its two timestamp bounds once.
             tz = timezone.get_current_timezone()
             tzname = timezone.get_current_timezone_name()
+            single_day = instance.valid_from == instance.valid_to
+            first_exception_day: models.Expression = Value(
+                instance.valid_from, output_field=models.DateField()
+            )
+            if not single_day:
+                first_exception_day = Greatest(
+                    TruncDate("start_datetime", tzinfo=tz),
+                    first_exception_day,
+                    output_field=models.DateField(),
+                )
             slots = TokenSlot.objects.filter(
                 resource=resource,
                 start_datetime__date__lte=instance.valid_to,
                 end_datetime__date__gte=instance.valid_from,
-            ).alias(
-                first_exception_day=Greatest(
-                    TruncDate("start_datetime", tzinfo=tz),
-                    Value(instance.valid_from, output_field=models.DateField()),
-                    output_field=models.DateField(),
-                )
-            )
+            ).alias(first_exception_day=first_exception_day)
             overlap = Q(pk__in=[])
             if instance.start_time < instance.end_time:
-                for offset in (0, 1):
+                # A slot reaching a later day must overlap the following day.
+                for offset in (0,) if single_day else (0, 1):
                     condition = Q(
                         start_datetime__lt=LocalDateTime(
                             F("first_exception_day"), offset, instance.end_time, tzname
