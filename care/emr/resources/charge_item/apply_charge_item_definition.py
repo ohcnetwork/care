@@ -9,10 +9,16 @@ from care.utils.rounding.covert_type import convert_to_decimal
 
 
 def generate_negative_charge_item_definition(components):
+    """Negated copies of the components, so the caller's dicts keep their amounts."""
+    negated = []
     for component in components:
-        if component.get("amount"):
-            component["amount"] = str(-convert_to_decimal(component["amount"]))
-    return components
+        negated_component = dict(component)
+        if negated_component.get("amount"):
+            negated_component["amount"] = str(
+                -convert_to_decimal(negated_component["amount"])
+            )
+        negated.append(negated_component)
+    return negated
 
 
 def compute_global_components(charge_item_definition, price_components):
@@ -80,7 +86,9 @@ def apply_charge_item_definition(
                 continue
         selected_components.append(component)
     if reverse:
-        price_components = generate_negative_charge_item_definition(price_components)
+        selected_components = generate_negative_charge_item_definition(
+            selected_components
+        )
     charge_item = ChargeItem(
         facility=facility,
         title=charge_item_definition.title,
