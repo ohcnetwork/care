@@ -345,7 +345,7 @@ PAEDIATRIC_SEX_RANGES = {
 def _interpretation(analyte, value, patient, day):
     if not analyte.unit:
         label = "Normal" if value == "Negative" else "Abnormal"
-        reference = {"interpretation": "Normal", "value": "Negative"}
+        reference = {"interpretation": {"display": "Normal"}, "value": "Negative"}
     else:
         low, high = analyte.low, analyte.high
         age = age_at(patient, day)
@@ -366,7 +366,7 @@ def _interpretation(analyte, value, patient, day):
         elif high is not None and value > high:
             label = "High"
         reference = {
-            "interpretation": "Normal",
+            "interpretation": {"display": "Normal"},
             "min": low,
             "max": high,
             "unit": analyte.unit,

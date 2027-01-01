@@ -58,3 +58,28 @@ class ReportObservationContextTests(SimpleTestCase):
         )
 
         self.assertEqual(result, "12.5 mg/dL|12.5 mg/dL")
+
+    def test_interpretations_render_for_dict_string_and_empty_values(self):
+        template = (
+            "{% for reference_range in observation.reference_range %}"
+            "{{ reference_range.interpretation }}|"
+            "{% endfor %}{{ observation.interpretation }}"
+        )
+        for interpretation in ({"display": "Normal"}, "Normal", None):
+            with self.subTest(interpretation=interpretation):
+                observation = SimpleNamespace(
+                    value={"value": 1},
+                    component=[],
+                    reference_range=[{"interpretation": interpretation}],
+                    interpretation=interpretation,
+                )
+                result = self.engine.render(
+                    template,
+                    {"observation": ObservationContextBuilder(context=observation)},
+                )
+                expected = (
+                    interpretation.get("display", "")
+                    if isinstance(interpretation, dict)
+                    else (interpretation or "")
+                )
+                self.assertEqual(result, f"{expected}|{expected}")
