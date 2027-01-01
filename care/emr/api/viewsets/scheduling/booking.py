@@ -38,6 +38,7 @@ from care.emr.resources.charge_item.spec import ChargeItemStatusOptions
 from care.emr.resources.scheduling.schedule.spec import SchedulableResourceTypeOptions
 from care.emr.resources.scheduling.slot.spec import (
     CANCELLED_STATUS_CHOICES,
+    COMPLETED_STATUS_CHOICES,
     BookingStatusChoices,
     TokenBookingReadSpec,
     TokenBookingRetrieveSpec,
@@ -227,6 +228,10 @@ class TokenBookingViewSet(
         ):
             raise PermissionDenied(
                 "You do not have permission to reschedule appointments"
+            )
+        if existing_booking.status in COMPLETED_STATUS_CHOICES:
+            raise ValidationError(
+                "Cannot reschedule an appointment that is already closed"
             )
         new_slot = get_object_or_404(
             TokenSlot,

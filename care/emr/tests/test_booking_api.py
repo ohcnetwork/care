@@ -24,6 +24,7 @@ from care.emr.resources.scheduling.schedule.spec import (
 )
 from care.emr.resources.scheduling.slot.spec import (
     CANCELLED_STATUS_CHOICES,
+    COMPLETED_STATUS_CHOICES,
     BookingStatusChoices,
 )
 from care.security.permissions.schedule import SchedulePermissions
@@ -693,6 +694,45 @@ class TestBookingViewSet(CareAPITestBase):
         }
         response = self.client.post(reschedule_url, data, format="json")
         self.assertEqual(response.status_code, 404)
+
+    def test_reschedule_closed_booking(self):
+        """Users cannot reschedule bookings that are cancelled, rescheduled, fulfilled or no-show."""
+        permissions = [
+            SchedulePermissions.can_write_booking.name,
+            SchedulePermissions.can_list_booking.name,
+            SchedulePermissions.can_reschedule_booking.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        for status in COMPLETED_STATUS_CHOICES:
+            with self.subTest(status=status):
+                booking = self.create_booking(status=status)
+                new_slot = self.create_slot()
+                reschedule_url = reverse(
+                    "appointments-reschedule",
+                    kwargs={
+                        "facility_external_id": self.facility.external_id,
+                        "external_id": booking.external_id,
+                    },
+                )
+                data = {
+                    "new_slot": new_slot.external_id,
+                    "new_booking_note": "note",
+                }
+                response = self.client.post(reschedule_url, data, format="json")
+                self.assertContains(
+                    response,
+                    status_code=400,
+                    text="Cannot reschedule an appointment that is already closed",
+                )
+                booking.refresh_from_db()
+                new_slot.refresh_from_db()
+                self.assertEqual(booking.status, status)
+                self.assertEqual(new_slot.allocated, 0)
+                self.assertFalse(
+                    TokenBooking.objects.filter(token_slot=new_slot).exists()
+                )
 
     def test_reschedule_booking_with_slot_in_past(self):
         """Users cannot reschedule bookings to slots that are in the past."""
