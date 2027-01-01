@@ -182,6 +182,31 @@ class TestConsentViewSet(CareAPITestBase):
         response = self.client.post(self.base_url, data, format="json")
         self.assertEqual(response.status_code, 200)
 
+    def test_create_consent_without_period(self):
+        permissions = [EncounterPermissions.can_write_encounter_clinical_data.name]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        encounter = self.create_encounter(
+            patient=self.patient, facility=self.facility, organization=self.organization
+        )
+        data = self.generate_data_for_consent(encounter)
+        data.pop("period")
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Consent.objects.get().period, {})
+
+    def test_create_consent_date_without_timezone(self):
+        permissions = [EncounterPermissions.can_write_encounter_clinical_data.name]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        encounter = self.create_encounter(
+            patient=self.patient, facility=self.facility, organization=self.organization
+        )
+        data = self.generate_data_for_consent(encounter, date="2026-01-10T10:00:00")
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["errors"][0]["type"], "timezone_aware")
+
     # RETRIEVE TESTS
     def test_retrieve_consent_with_permissions(self):
         permissions = [
@@ -229,6 +254,66 @@ class TestConsentViewSet(CareAPITestBase):
         response = self.client.put(url, consent_data_updated, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["date"], consent_data_updated["date"])
+
+    def test_update_consent_period_start_before_consent_date(self):
+        permissions = [
+            PatientPermissions.can_view_clinical_data.name,
+            EncounterPermissions.can_write_encounter_clinical_data.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        encounter = self.create_encounter(
+            patient=self.patient, facility=self.facility, organization=self.organization
+        )
+        consent = self.create_consent(
+            encounter,
+            date="2026-01-10T10:00:00+05:30",
+            period={"start": "2026-01-10T10:00:00+05:30"},
+        )
+        url = self._get_consent_url(consent.external_id)
+
+        # Each field is compared with the stored value of the other one
+        for data in (
+            {"date": "2026-01-11T10:00:00+05:30"},
+            {"period": {"start": "2026-01-09T10:00:00+05:30"}},
+        ):
+            with self.subTest(data=data):
+                response = self.client.patch(url, data, format="json")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(
+                    "Start of the period cannot be before than the Consent date",
+                    response.json()["errors"][0]["msg"],
+                )
+
+        data = {
+            "date": "2026-01-11T10:00:00+05:30",
+            "period": {"start": "2026-01-11T10:00:00+05:30"},
+        }
+        response = self.client.patch(url, data, format="json")
+        self.assertEqual(response.status_code, 200)
+
+    def test_update_consent_saved_with_invalid_period(self):
+        permissions = [
+            PatientPermissions.can_view_clinical_data.name,
+            EncounterPermissions.can_write_encounter_clinical_data.name,
+        ]
+        role = self.create_role_with_permissions(permissions)
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        encounter = self.create_encounter(
+            patient=self.patient, facility=self.facility, organization=self.organization
+        )
+        date = "2026-01-10T10:00:00+05:30"
+        period = {"start": "2026-01-09T10:00:00+05:30"}
+        consent = self.create_consent(encounter, date=date, period=period)
+
+        # The form sends the date and the period again with every edit
+        response = self.client.put(
+            self._get_consent_url(consent.external_id),
+            {"date": date, "period": period, "note": "Signed by the patient"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["note"], "Signed by the patient")
 
     def test_update_consent_without_permissions(self):
         encounter = self.create_encounter(
