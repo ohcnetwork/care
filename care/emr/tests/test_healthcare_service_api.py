@@ -237,6 +237,76 @@ class HealthcareServiceAPITest(CareAPITestBase):
             response, "Access Denied to Healthcare Service", status_code=403
         )
 
+    def test_update_healthcare_service_removes_all_locations(self):
+        self.client.force_authenticate(user=self.super_user)
+        healthcare_service = self.create_healthcare_service(
+            facility=self.facility, locations=[self.facility_location.id]
+        )
+        self.update_data["locations"] = []
+        response = self.client.put(
+            self.get_detail_url(healthcare_service.external_id),
+            self.update_data,
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["locations"], [])
+        healthcare_service.refresh_from_db()
+        self.assertEqual(healthcare_service.locations, [])
+
+    def test_update_healthcare_service_without_locations_keeps_them(self):
+        self.client.force_authenticate(user=self.super_user)
+        healthcare_service = self.create_healthcare_service(
+            facility=self.facility, locations=[self.facility_location.id]
+        )
+        response = self.client.put(
+            self.get_detail_url(healthcare_service.external_id),
+            self.update_data,
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        healthcare_service.refresh_from_db()
+        self.assertEqual(healthcare_service.name, self.update_data["name"])
+        self.assertEqual(healthcare_service.locations, [self.facility_location.id])
+
+    def test_update_healthcare_service_replaces_locations(self):
+        self.client.force_authenticate(user=self.super_user)
+        healthcare_service = self.create_healthcare_service(
+            facility=self.facility, locations=[self.facility_location.id]
+        )
+        new_location = self.create_facility_location(self.facility)
+        self.update_data["locations"] = [new_location.external_id]
+        response = self.client.put(
+            self.get_detail_url(healthcare_service.external_id),
+            self.update_data,
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        healthcare_service.refresh_from_db()
+        self.assertEqual(healthcare_service.locations, [new_location.id])
+
+    def test_update_healthcare_service_with_location_in_different_facility(self):
+        self.client.force_authenticate(user=self.super_user)
+        healthcare_service = self.create_healthcare_service(
+            facility=self.facility, locations=[self.facility_location.id]
+        )
+        other_facility = self.create_facility(
+            user=self.super_user, name="Other Facility"
+        )
+        other_location = self.create_facility_location(other_facility)
+        self.update_data["locations"] = [other_location.external_id]
+        response = self.client.put(
+            self.get_detail_url(healthcare_service.external_id),
+            self.update_data,
+            format="json",
+        )
+        self.assertContains(
+            response,
+            f"Location with id {other_location.external_id} not found",
+            status_code=400,
+        )
+        healthcare_service.refresh_from_db()
+        self.assertEqual(healthcare_service.locations, [self.facility_location.id])
+
     # Test for listing healthcare services
 
     def test_list_healthcare_services_as_super_user_with_facility_filter(self):

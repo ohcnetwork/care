@@ -50,8 +50,10 @@ class HealthcareServiceViewSet(
         )
 
     def convert_external_id_to_internal_id(self, instance):
+        if not hasattr(instance, "_locations"):
+            return
         ids = []
-        for location in instance.locations:
+        for location in instance._locations:  # noqa: SLF001
             obj = (
                 FacilityLocation.objects.only("id")
                 .filter(external_id=location, facility=instance.facility)
