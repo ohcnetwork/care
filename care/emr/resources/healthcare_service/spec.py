@@ -1,6 +1,7 @@
 from enum import Enum
 
 from pydantic import UUID4
+from pydantic.experimental.missing_sentinel import MISSING
 
 from care.emr.models.healthcare_service import HealthcareService
 from care.emr.models.location import FacilityLocation
@@ -41,10 +42,14 @@ class BaseHealthcareServiceSpec(EMRResource):
 class HealthcareServiceWriteSpec(BaseHealthcareServiceSpec):
     """Healthcare service write specification"""
 
-    locations: list[UUID4] = []
+    __exclude__ = ["facility", "locations"]
+
+    locations: list[UUID4] | MISSING = MISSING
     managing_organization: UUID4 | None
 
     def perform_extra_deserialization(self, is_update, obj):
+        if self.locations is not MISSING:
+            obj._locations = self.locations  # noqa: SLF001
         if self.managing_organization:
             obj.managing_organization = get_object_or_404(
                 FacilityOrganization.objects.all().only("id"),
