@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -10,6 +10,7 @@ from rest_framework import status
 
 from care.emr.models import (
     Availability,
+    AvailabilityException,
     SchedulableResource,
     Schedule,
     TokenBooking,
@@ -1370,6 +1371,222 @@ class TestAvailabilityExceptionsViewSet(CareAPITestBase):
             "There are bookings during this exception",
             status_code=400,
         )
+
+    def _setup_overlap_test(self):
+        role = self.create_role_with_permissions(
+            [SchedulePermissions.can_write_schedule.name]
+        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        self.day = timezone.localdate() + timedelta(days=2)
+
+    def _overlap_datetime(self, value, day_offset=0):
+        return datetime.combine(
+            self.day + timedelta(days=day_offset),
+            time.fromisoformat(value),
+            tzinfo=timezone.get_current_timezone(),
+        )
+
+    def _overlap_slot(
+        self, start, end, allocated=0, day_offset=0, end_day_offset=None, resource=None
+    ):
+        return TokenSlot.objects.create(
+            resource=resource or self.resource,
+            start_datetime=self._overlap_datetime(start, day_offset),
+            end_datetime=self._overlap_datetime(
+                end, day_offset if end_day_offset is None else end_day_offset
+            ),
+            allocated=allocated,
+        )
+
+    def _post_overlap_exception(self, start="09:30", end="10:30", days=0):
+        return self.client.post(
+            self.base_url,
+            self.generate_exception_data(
+                valid_from=self.day.isoformat(),
+                valid_to=(self.day + timedelta(days=days)).isoformat(),
+                start_time=start,
+                end_time=end,
+            ),
+            format="json",
+        )
+
+    def test_exception_rejects_overlapping_booked_slots_and_preserves_other_slots(self):
+        self._setup_overlap_test()
+        cases = [
+            ("09:00", "10:00"),
+            ("10:00", "11:00"),
+            ("09:45", "10:15"),
+            ("09:00", "11:00"),
+            ("09:30", "10:30"),
+            ("09:00", "09:30:01"),
+            ("10:29:59", "11:00"),
+        ]
+        for start, end in cases:
+            with self.subTest(start=start, end=end):
+                try:
+                    free_slot = self._overlap_slot("09:45", "10:00")
+                    booked = self._overlap_slot(start, end, allocated=1)
+                    patient = self.create_patient()
+                    booking = TokenBooking.objects.create(
+                        token_slot=booked,
+                        patient=patient,
+                        booked_by=self.user,
+                        status=BookingStatusChoices.booked.value,
+                    )
+                    response = self._post_overlap_exception()
+                    self.assertContains(
+                        response,
+                        "There are bookings during this exception",
+                        status_code=400,
+                    )
+                    booked.refresh_from_db()
+                    free_slot.refresh_from_db()
+                    booking.refresh_from_db()
+                    self.assertFalse(booked.deleted)
+                    self.assertFalse(free_slot.deleted)
+                    self.assertEqual(booking.status, BookingStatusChoices.booked.value)
+                    self.assertFalse(
+                        AvailabilityException.objects.filter(
+                            resource=self.resource
+                        ).exists()
+                    )
+                finally:
+                    TokenSlot.objects.filter(resource=self.resource).update(
+                        deleted=True
+                    )
+                    AvailabilityException.objects.filter(resource=self.resource).update(
+                        deleted=True
+                    )
+
+    def test_exception_removes_overlapping_unbooked_slots(self):
+        self._setup_overlap_test()
+        slots = [
+            self._overlap_slot(start, end)
+            for start, end in [
+                ("09:00", "10:00"),
+                ("10:00", "11:00"),
+                ("09:45", "10:15"),
+                ("09:00", "11:00"),
+                ("09:30", "10:30"),
+            ]
+        ]
+        response = self._post_overlap_exception()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        for slot in slots:
+            slot.refresh_from_db()
+            self.assertTrue(slot.deleted)
+
+    def test_exception_preserves_adjacent_and_disjoint_slots(self):
+        self._setup_overlap_test()
+        for allocated in [0, 1]:
+            with self.subTest(allocated=allocated):
+                slots = [
+                    self._overlap_slot(start, end, allocated=allocated)
+                    for start, end in [
+                        ("08:00", "09:00"),
+                        ("08:30", "09:30"),
+                        ("10:30", "11:30"),
+                        ("11:30", "12:00"),
+                    ]
+                ]
+                response = self._post_overlap_exception()
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                for slot in slots:
+                    slot.refresh_from_db()
+                    self.assertFalse(slot.deleted)
+                    slot.delete()
+
+    def test_exception_overlap_respects_date_range_and_resource(self):
+        self._setup_overlap_test()
+        other_user = self.create_user()
+        other_facility = self.create_facility(user=other_user)
+        other_resource = SchedulableResource.objects.create(
+            resource_type=SchedulableResourceTypeOptions.practitioner.value,
+            user=other_user,
+            facility=other_facility,
+        )
+        unaffected = [
+            self._overlap_slot("09:00", "10:00", allocated=1, day_offset=-1),
+            self._overlap_slot("09:00", "10:00", allocated=1, day_offset=3),
+            self._overlap_slot("09:00", "10:00", allocated=1, resource=other_resource),
+        ]
+        affected = [
+            self._overlap_slot("09:00", "10:00", day_offset=offset)
+            for offset in range(3)
+        ]
+        response = self._post_overlap_exception(days=2)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        for slot in unaffected:
+            slot.refresh_from_db()
+            self.assertFalse(slot.deleted)
+        for slot in affected:
+            slot.refresh_from_db()
+            self.assertTrue(slot.deleted)
+
+    def test_exception_overlap_uses_local_time_across_utc_midnight(self):
+        self._setup_overlap_test()
+        with timezone.override("Asia/Kolkata"):
+            overlapping = self._overlap_slot("01:00", "02:00")
+            adjacent = self._overlap_slot("02:30", "03:30", allocated=1)
+            response = self._post_overlap_exception("01:30", "02:30")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        overlapping.refresh_from_db()
+        adjacent.refresh_from_db()
+        self.assertTrue(overlapping.deleted)
+        self.assertFalse(adjacent.deleted)
+
+    def test_exception_rejects_booked_slot_crossing_midnight(self):
+        self._setup_overlap_test()
+        slot = self._overlap_slot("23:00", "00:00", allocated=1, end_day_offset=1)
+        response = self._post_overlap_exception("23:30", "23:59:59")
+        self.assertContains(
+            response, "There are bookings during this exception", status_code=400
+        )
+        slot.refresh_from_db()
+        self.assertFalse(slot.deleted)
+
+    def test_exception_rejects_booked_slot_continuing_from_previous_day(self):
+        self._setup_overlap_test()
+        slot = self._overlap_slot("23:00", "01:00", allocated=1, end_day_offset=1)
+        self.day += timedelta(days=1)
+        response = self._post_overlap_exception("00:30", "01:30")
+        self.assertContains(
+            response, "There are bookings during this exception", status_code=400
+        )
+        slot.refresh_from_db()
+        self.assertFalse(slot.deleted)
+
+    def test_exception_preserves_slots_ending_when_next_day_exception_starts(self):
+        self._setup_overlap_test()
+        previous = self._overlap_slot("23:00", "00:30", allocated=1, end_day_offset=1)
+        self.day += timedelta(days=1)
+        response = self._post_overlap_exception("00:30", "01:30")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        previous.refresh_from_db()
+        self.assertFalse(previous.deleted)
+
+    def test_exception_removes_multiday_slot_overlapping_only_next_day(self):
+        self._setup_overlap_test()
+        overlapping = self._overlap_slot("11:00", "10:00", end_day_offset=1)
+        outside_range = self._overlap_slot(
+            "11:00", "12:00", day_offset=2, end_day_offset=3
+        )
+        response = self._post_overlap_exception(days=1)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        overlapping.refresh_from_db()
+        outside_range.refresh_from_db()
+        self.assertTrue(overlapping.deleted)
+        self.assertFalse(outside_range.deleted)
+
+    def test_empty_or_reversed_exception_preserves_slots(self):
+        self._setup_overlap_test()
+        slot = self._overlap_slot("09:00", "11:00", allocated=1)
+        for start, end in [("10:00", "10:00"), ("10:30", "09:30")]:
+            with self.subTest(start=start, end=end):
+                response = self._post_overlap_exception(start, end)
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                slot.refresh_from_db()
+                self.assertFalse(slot.deleted)
 
 
 @ignore_warnings(category=RuntimeWarning, message=r".*received a naive datetime.*")
