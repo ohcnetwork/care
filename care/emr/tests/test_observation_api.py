@@ -141,6 +141,24 @@ class TestObservationViewSet(CareAPITestBase):
         response = self.client.get(self.base_url)
         self.assertEqual(response.status_code, 403)
 
+    def test_list_other_patient_observations_with_own_encounter(self):
+        self._grant_encounter_read_permission()
+        other_patient = self.create_patient()
+        other_encounter = self.create_encounter(
+            patient=other_patient,
+            facility=self.facility,
+            organization=self.organization,
+        )
+        self._create_observation(patient=other_patient, encounter=other_encounter)
+        response = self.client.get(
+            reverse(
+                "observation-list",
+                kwargs={"patient_external_id": other_patient.external_id},
+            ),
+            {"encounter": self.encounter.external_id},
+        )
+        self.assertEqual(response.status_code, 404)
+
     def test_list_with_invalid_encounter_filter(self):
         self._grant_encounter_read_permission()
         response = self.client.get(self.base_url, {"encounter": uuid.uuid4()})

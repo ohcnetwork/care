@@ -54,14 +54,18 @@ class EncounterBasedAuthorizationBase:
         return self.authorize_read_encounter()
 
     def authorize_read_encounter(self):
-        if not AuthorizationController.call(
-            "can_view_clinical_data", self.request.user, self.get_patient_obj()
+        patient = self.get_patient_obj()
+        if AuthorizationController.call(
+            "can_view_clinical_data", self.request.user, patient
         ):
-            if encounter := self.request.GET.get("encounter"):
-                encounter_obj = get_object_or_404(Encounter, external_id=encounter)
-                if not AuthorizationController.call(
-                    "can_view_encounter_clinical_data", self.request.user, encounter_obj
-                ):
-                    raise PermissionDenied("Permission denied to user")
-            else:
-                raise PermissionDenied("Permission denied to user")
+            return
+        encounter_external_id = self.request.GET.get("encounter")
+        if not encounter_external_id:
+            raise PermissionDenied("Permission denied to user")
+        encounter = get_object_or_404(
+            Encounter, external_id=encounter_external_id, patient=patient
+        )
+        if not AuthorizationController.call(
+            "can_view_encounter_clinical_data", self.request.user, encounter
+        ):
+            raise PermissionDenied("Permission denied to user")
