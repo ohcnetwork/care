@@ -107,7 +107,7 @@ class BaseProductKnowledgeSpec(EMRResource):
     name: str
     names: list[ProductName] | None = None
     storage_guidelines: list[StorageGuideline] | None = None
-    definitional: ProductDefinitionSpec | None = None
+    definitional: ProductDefinitionSpec | None
 
 
 class ProductKnowledgeUpdateSpec(BaseProductKnowledgeSpec):
@@ -118,6 +118,8 @@ class ProductKnowledgeUpdateSpec(BaseProductKnowledgeSpec):
         if self.category:
             obj.category = get_object_or_404(ResourceCategory, slug=self.category)
         obj.slug = self.slug_value
+        if self.definitional is None:
+            obj.definitional = None
 
 
 class ProductKnowledgeWriteSpec(ProductKnowledgeUpdateSpec):
