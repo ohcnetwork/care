@@ -202,6 +202,44 @@ class TestDeviceViewSet(DeviceBaseTest):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["lot_number"], data["lot_number"])
 
+    def test_update_device_clears_optional_fields(self):
+        device = self.create_device(
+            expiration_date="2030-01-01T00:00:00Z",
+            serial_number="SN-1",
+            contact=[{"system": "phone", "value": "+911234567890", "use": "work"}],
+        )
+        self.add_permissions([DevicePermissions.can_manage_devices.name])
+        data = self.generate_device_data(
+            expiration_date=None, serial_number=None, contact=[]
+        )
+        response = self.client.put(
+            self.get_device_detail_url(device), data=data, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        device_instance = Device.objects.get(external_id=device["id"])
+        self.assertIsNone(device_instance.expiration_date)
+        self.assertIsNone(device_instance.serial_number)
+        self.assertEqual(device_instance.contact, [])
+
+    def test_update_device_keeps_omitted_fields(self):
+        contact = [{"system": "phone", "value": "+911234567890", "use": "work"}]
+        device = self.create_device(
+            expiration_date="2030-01-01T00:00:00Z",
+            serial_number="SN-1",
+            contact=contact,
+        )
+        self.add_permissions([DevicePermissions.can_manage_devices.name])
+        response = self.client.put(
+            self.get_device_detail_url(device),
+            data=self.generate_device_data(),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        device_instance = Device.objects.get(external_id=device["id"])
+        self.assertIsNotNone(device_instance.expiration_date)
+        self.assertEqual(device_instance.serial_number, "SN-1")
+        self.assertEqual(device_instance.contact, contact)
+
     def test_delete_device_without_permissions(self):
         device = self.create_device()
         url = self.get_device_detail_url(device)
