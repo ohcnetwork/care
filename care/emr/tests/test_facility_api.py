@@ -194,6 +194,7 @@ class TestAllFacilityViewSet(CareAPITestBase):
         is_public=True,
         resource_type=SchedulableResourceTypeOptions.practitioner.value,
         slot_type=SlotTypeOptions.appointment.value,
+        valid_from=None,
         valid_to=None,
         availability=None,
         add_membership=True,
@@ -213,7 +214,7 @@ class TestAllFacilityViewSet(CareAPITestBase):
         schedule = Schedule.objects.create(
             resource=resource,
             name="Doctor appointments",
-            valid_from=now - timedelta(days=1),
+            valid_from=valid_from or now - timedelta(days=1),
             valid_to=valid_to or now + timedelta(days=30),
             is_public=is_public,
         )
@@ -305,6 +306,28 @@ class TestAllFacilityViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         result_ids = [result["id"] for result in response.data["results"]]
         self.assertNotIn(str(facility.external_id), result_ids)
+
+    def test_filter_excludes_schedules_that_have_not_started_yet(self):
+        facility = self.create_facility(
+            user=self.superuser, name="Future Schedule Facility", is_public=True
+        )
+        self.create_doctor_availability(
+            facility, valid_from=datetime.now(UTC) + timedelta(days=1)
+        )
+
+        available_response = self.client.get(
+            self.base_url, {"has_doctor_availability": "true"}
+        )
+        unavailable_response = self.client.get(
+            self.base_url, {"has_doctor_availability": "false"}
+        )
+
+        self.assertEqual(available_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(unavailable_response.status_code, status.HTTP_200_OK)
+        available_ids = [item["id"] for item in available_response.data["results"]]
+        unavailable_ids = [item["id"] for item in unavailable_response.data["results"]]
+        self.assertNotIn(str(facility.external_id), available_ids)
+        self.assertIn(str(facility.external_id), unavailable_ids)
 
     def test_filter_excludes_fully_booked_future_slots_for_both_values(self):
         facility = self.create_facility(

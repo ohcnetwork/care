@@ -99,6 +99,7 @@ class FacilityFilters(filters.FilterSet):
             schedule__resource__deleted=False,
             schedule__deleted=False,
             schedule__is_public=True,
+            schedule__valid_from__lte=care_now(),
             deleted=False,
             slot_type=SlotTypeOptions.appointment.value,
             tokens_per_slot__gt=0,
