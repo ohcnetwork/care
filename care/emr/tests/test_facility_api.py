@@ -6,7 +6,13 @@ from django.urls import reverse
 from rest_framework import status
 
 from care.emr.models.facility_config import FacilityMonetoryConfig
-from care.emr.models.scheduling.schedule import Availability, SchedulableResource, Schedule
+from care.emr.models.scheduling.booking import TokenSlot
+from care.emr.models.scheduling.schedule import (
+    Availability,
+    AvailabilityException,
+    SchedulableResource,
+    Schedule,
+)
 from care.emr.resources.scheduling.schedule.spec import (
     SchedulableResourceTypeOptions,
     SlotTypeOptions,
@@ -190,6 +196,7 @@ class TestAllFacilityViewSet(CareAPITestBase):
         slot_type=SlotTypeOptions.appointment.value,
         valid_to=None,
         availability=None,
+        add_membership=True,
     ):
         doctor = self.create_user()
         resource = SchedulableResource.objects.create(
@@ -197,6 +204,11 @@ class TestAllFacilityViewSet(CareAPITestBase):
             user=doctor,
             resource_type=resource_type,
         )
+        if add_membership:
+            role = self.create_role(name="facility doctor")
+            self.attach_role_facility_organization_user(
+                facility.default_internal_organization, doctor, role
+            )
         now = datetime.now(UTC)
         schedule = Schedule.objects.create(
             resource=resource,
@@ -205,7 +217,7 @@ class TestAllFacilityViewSet(CareAPITestBase):
             valid_to=valid_to or now + timedelta(days=30),
             is_public=is_public,
         )
-        Availability.objects.create(
+        appointment_availability = Availability.objects.create(
             schedule=schedule,
             name="Appointments",
             slot_type=slot_type,
@@ -224,6 +236,7 @@ class TestAllFacilityViewSet(CareAPITestBase):
                 ]
             ),
         )
+        return resource, schedule, appointment_availability
 
     def test_filter_facilities_with_available_doctor(self):
         available_facility = self.create_facility(
@@ -241,6 +254,9 @@ class TestAllFacilityViewSet(CareAPITestBase):
         empty_availability_facility = self.create_facility(
             user=self.superuser, name="Empty Availability Facility", is_public=True
         )
+        non_member_facility = self.create_facility(
+            user=self.superuser, name="Non Member Facility", is_public=True
+        )
         self.create_doctor_availability(available_facility)
         self.create_doctor_availability(private_schedule_facility, is_public=False)
         self.create_doctor_availability(
@@ -251,6 +267,7 @@ class TestAllFacilityViewSet(CareAPITestBase):
             resource_type=SchedulableResourceTypeOptions.location.value,
         )
         self.create_doctor_availability(empty_availability_facility, availability=[])
+        self.create_doctor_availability(non_member_facility, add_membership=False)
 
         response = self.client.get(
             self.base_url, {"has_doctor_availability": "true"}
@@ -259,6 +276,75 @@ class TestAllFacilityViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         result_ids = [result["id"] for result in response.data["results"]]
         self.assertEqual(result_ids, [str(available_facility.external_id)])
+
+    def test_filter_excludes_schedules_without_a_future_bookable_slot(self):
+        facility = self.create_facility(
+            user=self.superuser, name="Blocked Facility", is_public=True
+        )
+        day = datetime.now(UTC).date() + timedelta(days=1)
+        resource, _, _ = self.create_doctor_availability(
+            facility,
+            availability=[
+                {
+                    "day_of_week": day.weekday(),
+                    "start_time": "09:00:00",
+                    "end_time": "09:30:00",
+                }
+            ],
+        )
+        AvailabilityException.objects.create(
+            resource=resource,
+            name="Blocked day",
+            valid_from=day,
+            valid_to=day,
+            start_time=datetime.strptime("08:00:00", "%H:%M:%S").time(),
+            end_time=datetime.strptime("10:00:00", "%H:%M:%S").time(),
+        )
+        response = self.client.get(self.base_url, {"has_doctor_availability": "true"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result_ids = [result["id"] for result in response.data["results"]]
+        self.assertNotIn(str(facility.external_id), result_ids)
+
+    def test_filter_excludes_fully_booked_future_slots_for_both_values(self):
+        facility = self.create_facility(
+            user=self.superuser, name="Fully Booked Facility", is_public=True
+        )
+        day = datetime.now(UTC).date() + timedelta(days=1)
+        resource, _, availability = self.create_doctor_availability(
+            facility,
+            availability=[
+                {
+                    "day_of_week": day.weekday(),
+                    "start_time": "09:00:00",
+                    "end_time": "09:30:00",
+                }
+            ],
+        )
+        slot_start = datetime.combine(
+            day, datetime.strptime("09:00:00", "%H:%M:%S").time()
+        )
+        TokenSlot.objects.create(
+            resource=resource,
+            availability=availability,
+            start_datetime=slot_start,
+            end_datetime=slot_start + timedelta(minutes=30),
+            allocated=availability.tokens_per_slot,
+        )
+
+        available_response = self.client.get(
+            self.base_url, {"has_doctor_availability": "true"}
+        )
+        unavailable_response = self.client.get(
+            self.base_url, {"has_doctor_availability": "false"}
+        )
+
+        self.assertEqual(available_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(unavailable_response.status_code, status.HTTP_200_OK)
+        available_ids = [item["id"] for item in available_response.data["results"]]
+        unavailable_ids = [item["id"] for item in unavailable_response.data["results"]]
+        self.assertNotIn(str(facility.external_id), available_ids)
+        self.assertIn(str(facility.external_id), unavailable_ids)
 
     def test_filter_facilities_without_available_doctor(self):
         available_facility = self.create_facility(
