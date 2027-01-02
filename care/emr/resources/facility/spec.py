@@ -31,6 +31,7 @@ from care.facility.models import (
     REVERSE_REVERSE_FACILITY_TYPES,
     Facility,
 )
+from care.utils.shortcuts import get_object_or_404
 
 
 @cacheable(use_base_manager=True)
@@ -167,9 +168,9 @@ class FacilityCreateSpec(ExtensionValidator, FacilityBaseSpec):
         return v
 
     def perform_extra_deserialization(self, is_update, obj):
-        obj.geo_organization = Organization.objects.filter(
-            external_id=self.geo_organization, org_type="govt"
-        ).first()
+        obj.geo_organization = get_object_or_404(
+            Organization, external_id=self.geo_organization, org_type="govt"
+        )
         obj.facility_type = REVERSE_REVERSE_FACILITY_TYPES[self.facility_type]
 
 

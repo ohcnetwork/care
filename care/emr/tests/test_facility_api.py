@@ -1,10 +1,12 @@
 import json
+import uuid
 from unittest import mock
 
 from django.urls import reverse
 from rest_framework import status
 
 from care.emr.models.facility_config import FacilityMonetoryConfig
+from care.facility.models import Facility
 from care.facility.models.facility import REVERSE_FACILITY_TYPES
 from care.utils.tests.base import CareAPITestBase
 
@@ -60,6 +62,43 @@ class TestFacilityViewSet(CareAPITestBase):
         response = self.client.post(self.base_url, data, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["name"], "New Facility")
+
+    def test_create_facility_with_unknown_geo_organization(self):
+        data = self._get_facility_data(geo_organization=str(uuid.uuid4()))
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertContains(
+            response,
+            "No Organization matches the given query.",
+            status_code=404,
+        )
+        self.assertFalse(Facility.objects.filter(name="New Facility").exists())
+
+    def test_create_facility_with_non_govt_geo_organization(self):
+        team_organization = self.create_organization(org_type="team")
+        data = self._get_facility_data(
+            geo_organization=str(team_organization.external_id)
+        )
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertContains(
+            response,
+            "No Organization matches the given query.",
+            status_code=404,
+        )
+        self.assertFalse(Facility.objects.filter(name="New Facility").exists())
+
+    def test_update_facility_with_unknown_geo_organization(self):
+        self.facility.geo_organization = self.geo_organization
+        self.facility.save()
+        url = self._get_detail_url(self.facility.external_id)
+        data = self._get_facility_data(geo_organization=str(uuid.uuid4()))
+        response = self.client.put(url, data, format="json")
+        self.assertContains(
+            response,
+            "No Organization matches the given query.",
+            status_code=404,
+        )
+        self.facility.refresh_from_db()
+        self.assertEqual(self.facility.geo_organization_id, self.geo_organization.id)
 
     def test_create_facility_duplicate_name(self):
         data = self._get_facility_data(name="Test Facility")
