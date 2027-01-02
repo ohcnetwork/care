@@ -563,4 +563,4 @@ def close_related_location_from_encounter(instance):
                     LocationEncounterAvailabilityStatusChoices.planned.value,
                     LocationEncounterAvailabilityStatusChoices.reserved.value,
                 ],
-            ).delete()
+            ).update(deleted=True)
