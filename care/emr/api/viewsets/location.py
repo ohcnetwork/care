@@ -557,3 +557,10 @@ def close_related_location_from_encounter(instance):
                 end_datetime=care_now(),
                 status=LocationEncounterAvailabilityStatusChoices.completed.value,
             )
+            FacilityLocationEncounter.objects.filter(
+                encounter=instance,
+                status__in=[
+                    LocationEncounterAvailabilityStatusChoices.planned.value,
+                    LocationEncounterAvailabilityStatusChoices.reserved.value,
+                ],
+            ).delete()
