@@ -743,6 +743,35 @@ class TestScheduleViewSet(CareAPITestBase):
             response, "Availability time ranges are overlapping", status_code=400
         )
 
+    def test_create_schedule_with_adjacent_availabilities(self):
+        role = self.create_role_with_permissions(
+            [SchedulePermissions.can_write_schedule.name]
+        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+
+        def session(name, start, end):
+            return {
+                "name": name,
+                "slot_type": SlotTypeOptions.appointment.value,
+                "slot_size_in_minutes": 30,
+                "tokens_per_slot": 1,
+                "create_tokens": True,
+                "reason": "Regular schedule",
+                "availability": [
+                    {"day_of_week": 1, "start_time": start, "end_time": end}
+                ],
+            }
+
+        schedule_data = self.generate_schedule_data(
+            availabilities=[
+                session("Morning", "09:00:00", "13:00:00"),
+                session("Afternoon", "13:00:00", "17:00:00"),
+            ]
+        )
+        response = self.client.post(self.base_url, schedule_data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["availabilities"]), 2)
+
     def test_create_schedule_with_user_not_part_of_facility(self):
         """Users cannot write schedules for user not belonging to the facility."""
         permissions = [SchedulePermissions.can_write_schedule.name]
@@ -1805,3 +1834,23 @@ class TestAvailabilityViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIsNone(response.data["slot_size_in_minutes"])
         self.assertIsNone(response.data["tokens_per_slot"])
+
+    def test_create_availability_adjacent_to_existing_availability(self):
+        role = self.create_role_with_permissions(
+            [SchedulePermissions.can_write_schedule.name]
+        )
+        self.attach_role_facility_organization_user(self.organization, self.user, role)
+        self.create_availability(
+            availability=[
+                {"day_of_week": 4, "start_time": "09:00:00", "end_time": "13:00:00"}
+            ]
+        )
+        data = self.generate_availability_data(
+            name="Afternoon Slot",
+            availability=[
+                {"day_of_week": 4, "start_time": "13:00:00", "end_time": "17:00:00"}
+            ],
+        )
+        response = self.client.post(self.base_url, data, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["name"], "Afternoon Slot")
