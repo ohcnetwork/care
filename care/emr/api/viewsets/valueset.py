@@ -407,17 +407,19 @@ class ValueSetViewSet(EMRModelViewSet):
         cache_key = self.get_favourites_cache_key(valueset_uuid, user.external_id)
         code_obj = MinimalCodeConcept(**request.data)
 
+        code = code_obj.model_dump()
+
         valueset = self.get_object()
-        if not is_other_code(code_obj.model_dump()) and not valueset.lookup(code_obj):
+        if not is_other_code(code) and not valueset.lookup(code_obj):
             raise ValidationError("Invalid code value")
 
         pref, _ = UserValueSetPreference.objects.get_or_create(
             user=user, valueset=valueset, defaults={"favorite_codes": []}
         )
         favs = pref.favorite_codes
-        key = preference_code_key(code_obj.model_dump())
+        key = preference_code_key(code)
         if not any(preference_code_key(fav) == key for fav in favs):
-            favs.append(code_obj.model_dump())
+            favs.append(code)
             pref.favorite_codes = favs
             pref.save(update_fields=["favorite_codes", "modified_date"])
             cache.set(cache_key, favs)
@@ -473,10 +475,11 @@ class ValueSetViewSet(EMRModelViewSet):
         user_id = request.user.external_id
         cache_key = self.get_recent_view_cache_key(valueset_uuid, user_id)
         code_obj = MinimalCodeConcept(**request.data)
+        code = code_obj.model_dump()
         valueset = self.get_object()
-        if not is_other_code(code_obj.model_dump()) and not valueset.lookup(code_obj):
+        if not is_other_code(code) and not valueset.lookup(code_obj):
             raise ValidationError("Invalid code value")
-        RecentViewsManager.add_recent_view(cache_key, code_obj.model_dump())
+        RecentViewsManager.add_recent_view(cache_key, code)
         return Response({"message": f"Code {code_obj.code} added to recent views"})
 
     @extend_schema(request=MinimalCodeConcept, responses={200: None}, methods=["POST"])

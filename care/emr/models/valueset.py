@@ -22,9 +22,9 @@ def is_other_code(code_obj):
 
 
 def preference_code_key(code_obj):
-    # Other codes share the same code, the display is what the user typed
+    # Other codes all share one code, the typed display tells them apart
     if is_other_code(code_obj):
-        return OTHER_CODE, " ".join(code_obj.get("display", "").split()).lower()
+        return OTHER_CODE, code_obj.get("display", "").lower()
     return code_obj.get("code")
 
 

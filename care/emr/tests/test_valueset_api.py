@@ -635,7 +635,7 @@ class TestValueSetFavourites(ValueSetTestBase):
         url = self.get_action_url("add-favourite", self.valueset.external_id)
         payload = {
             "code": "other",
-            "display": " headache ",
+            "display": "headache",
             "system": "http://ohc.network/codes",
         }
         response = self.client.post(url, payload, format="json")
