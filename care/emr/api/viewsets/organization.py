@@ -189,7 +189,12 @@ class OrganizationViewSet(EMRModelViewSet):
     def perform_destroy(self, instance):
         parent = instance.parent
         with transaction.atomic():
-            OrganizationUser.objects.filter(organization=instance).delete()
+            # Delete one by one, a queryset delete would erase the rows and skip
+            # the save that refreshes the role organizations stored on the user
+            for organization_user in OrganizationUser.objects.filter(
+                organization=instance
+            ).select_related("organization", "user"):
+                organization_user.delete()
             instance.deleted = True
             instance.updated_by = self.request.user
             instance.save(update_fields=["deleted", "updated_by", "modified_date"])

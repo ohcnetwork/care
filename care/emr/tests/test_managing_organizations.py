@@ -565,6 +565,54 @@ class CachedRoleOrgsTestCase(CareAPITestBase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.role_org_ids, [])
 
+    def test_role_orgs_updated_when_role_organization_is_deleted(self):
+        other_org = self.create_organization(name="Nurses", org_type="role")
+        for organization in (self.doctors_org, other_org):
+            self.attach_role_organization_user(
+                organization, self.user, self.role_org_member_role
+            )
+        self.user.refresh_from_db()
+        # Populate cache
+        self.assertEqual(len(self.user.get_cached_role_orgs()), 2)
+
+        self.client.force_authenticate(user=self.super_user)
+        response = self.client.delete(
+            reverse(
+                "organization-detail",
+                kwargs={"external_id": self.doctors_org.external_id},
+            )
+        )
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        response = self.client.get(
+            reverse("users-detail", kwargs={"username": self.user.username})
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [org["organization"]["name"] for org in response.data["role_orgs"]],
+            ["Nurses"],
+        )
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.role_org_ids, [other_org.id])
+
+    def test_memberships_are_soft_deleted_with_the_organization(self):
+        membership = self.attach_role_organization_user(
+            self.doctors_org, self.user, self.role_org_member_role
+        )
+
+        self.client.force_authenticate(user=self.super_user)
+        response = self.client.delete(
+            reverse(
+                "organization-detail",
+                kwargs={"external_id": self.doctors_org.external_id},
+            )
+        )
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+        self.assertFalse(OrganizationUser.objects.filter(id=membership.id).exists())
+        membership = OrganizationUser._base_manager.get(id=membership.id)  # noqa: SLF001
+        self.assertTrue(membership.deleted)
+
     def test_populate_role_org_ids_commit_excludes_non_role_organizations(self):
         self.attach_role_organization_user(
             self.doctors_org, self.user, self.role_org_member_role
