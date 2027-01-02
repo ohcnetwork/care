@@ -212,9 +212,18 @@ class FacilityUsersViewSet(EMRModelReadOnlyViewSet):
     search_fields = ["first_name", "last_name", "username"]
 
     def get_queryset(self):
+        facility = get_object_or_404(
+            Facility, external_id=self.kwargs["facility_external_id"]
+        )
+        if not AuthorizationController.call(
+            "can_list_facility_users", self.request.user, facility
+        ):
+            raise PermissionDenied(
+                "You do not have permission to list users of this facility"
+            )
         return User.objects.filter(
             id__in=FacilityOrganizationUser.objects.filter(
-                organization__facility__external_id=self.kwargs["facility_external_id"]
+                organization__facility=facility
             ).values("user_id")
         )
 

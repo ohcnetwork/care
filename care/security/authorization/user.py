@@ -21,5 +21,13 @@ class UserAccess(AuthorizationHandler):
             ).exists()
         )
 
+    def can_list_facility_users(self, user, facility):
+        """
+        Check if the user has permission to list users of a facility
+        """
+        return self.check_permission_in_facility_organization(
+            [UserPermissions.can_list_user.name], user, facility=facility
+        )
+
 
 AuthorizationController.register_internal_controller(UserAccess)
