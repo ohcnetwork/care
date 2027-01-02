@@ -1554,3 +1554,55 @@ class TestFacilityLocationEncounterViewSet(FacilityLocationMixin, CareAPITestBas
                 external_id=self.location["id"]
             ).current_encounter
         )
+
+    def test_closing_encounter_soft_deletes_planned_location(self):
+        encounter = self.create_encounter(
+            self.patient,
+            self.facility,
+            self.facility.default_internal_organization,
+            status_history={"history": []},
+            encounter_class=ClassChoices.imp.value,
+        )
+        stay = self.create_facility_location_encounter(
+            encounter, start_datetime=timezone.now() - datetime.timedelta(days=1)
+        )
+        planned_location = self.create_facility_location(
+            mode=FacilityLocationModeChoices.instance.value
+        )
+        planned = FacilityLocationEncounter.objects.create(
+            location=FacilityLocation.objects.get(external_id=planned_location["id"]),
+            encounter=encounter,
+            status=LocationEncounterAvailabilityStatusChoices.planned.value,
+            start_datetime=timezone.now() + datetime.timedelta(days=2),
+            end_datetime=timezone.now() + datetime.timedelta(days=3),
+        )
+
+        self.client.force_authenticate(self.super_user)
+        response = self.client.put(
+            reverse("encounter-detail", kwargs={"external_id": encounter.external_id}),
+            data={
+                "status": EncounterStatusChoices.completed.value,
+                "priority": EncounterPriorityChoices.urgent.value,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        encounter_data = response.json()
+
+        self.assertFalse(
+            FacilityLocationEncounter.objects.filter(id=planned.id).exists()
+        )
+        planned.refresh_from_db()
+        self.assertTrue(planned.deleted)
+        self.assertEqual(
+            [
+                (str(item["id"]), item["status"])
+                for item in encounter_data["location_history"]
+            ],
+            [
+                (
+                    str(stay["id"]),
+                    LocationEncounterAvailabilityStatusChoices.completed.value,
+                )
+            ],
+        )
