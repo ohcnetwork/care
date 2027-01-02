@@ -2,6 +2,7 @@ from datetime import datetime
 from enum import Enum
 
 from pydantic import UUID4, field_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from care.emr.models import Device, DeviceEncounterHistory, DeviceLocationHistory
 from care.emr.registries.device_type.device_registry import DeviceTypeRegistry
@@ -64,6 +65,15 @@ class DeviceCreateSpec(DeviceSpecBase):
 
 
 class DeviceUpdateSpec(DeviceSpecBase):
+    identifier: str | None | MISSING = MISSING
+    manufacture_date: datetime | None | MISSING = MISSING
+    expiration_date: datetime | None | MISSING = MISSING
+    lot_number: str | None | MISSING = MISSING
+    serial_number: str | None | MISSING = MISSING
+    user_friendly_name: str | None | MISSING = MISSING
+    model_number: str | None | MISSING = MISSING
+    part_number: str | None | MISSING = MISSING
+    contact: list[ContactPoint] | MISSING = MISSING
     care_metadata: dict = {}
 
 
