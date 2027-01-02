@@ -1,10 +1,16 @@
 import json
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 from django.urls import reverse
 from rest_framework import status
 
 from care.emr.models.facility_config import FacilityMonetoryConfig
+from care.emr.models.scheduling.schedule import Availability, SchedulableResource, Schedule
+from care.emr.resources.scheduling.schedule.spec import (
+    SchedulableResourceTypeOptions,
+    SlotTypeOptions,
+)
 from care.facility.models.facility import REVERSE_FACILITY_TYPES
 from care.utils.tests.base import CareAPITestBase
 
@@ -175,3 +181,99 @@ class TestAllFacilityViewSet(CareAPITestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         for r in response.data["results"]:
             self.assertIn("Public", r["name"])
+
+    def create_doctor_availability(
+        self,
+        facility,
+        is_public=True,
+        resource_type=SchedulableResourceTypeOptions.practitioner.value,
+        slot_type=SlotTypeOptions.appointment.value,
+        valid_to=None,
+        availability=None,
+    ):
+        doctor = self.create_user()
+        resource = SchedulableResource.objects.create(
+            facility=facility,
+            user=doctor,
+            resource_type=resource_type,
+        )
+        now = datetime.now(UTC)
+        schedule = Schedule.objects.create(
+            resource=resource,
+            name="Doctor appointments",
+            valid_from=now - timedelta(days=1),
+            valid_to=valid_to or now + timedelta(days=30),
+            is_public=is_public,
+        )
+        Availability.objects.create(
+            schedule=schedule,
+            name="Appointments",
+            slot_type=slot_type,
+            slot_size_in_minutes=30,
+            tokens_per_slot=1,
+            availability=(
+                availability
+                if availability is not None
+                else [
+                    {
+                        "day_of_week": day,
+                        "start_time": "09:00:00",
+                        "end_time": "12:00:00",
+                    }
+                    for day in range(7)
+                ]
+            ),
+        )
+
+    def test_filter_facilities_with_available_doctor(self):
+        available_facility = self.create_facility(
+            user=self.superuser, name="Available Facility", is_public=True
+        )
+        private_schedule_facility = self.create_facility(
+            user=self.superuser, name="Private Schedule Facility", is_public=True
+        )
+        expired_schedule_facility = self.create_facility(
+            user=self.superuser, name="Expired Schedule Facility", is_public=True
+        )
+        non_practitioner_facility = self.create_facility(
+            user=self.superuser, name="Non Practitioner Facility", is_public=True
+        )
+        empty_availability_facility = self.create_facility(
+            user=self.superuser, name="Empty Availability Facility", is_public=True
+        )
+        self.create_doctor_availability(available_facility)
+        self.create_doctor_availability(private_schedule_facility, is_public=False)
+        self.create_doctor_availability(
+            expired_schedule_facility, valid_to=datetime.now(UTC) - timedelta(days=1)
+        )
+        self.create_doctor_availability(
+            non_practitioner_facility,
+            resource_type=SchedulableResourceTypeOptions.location.value,
+        )
+        self.create_doctor_availability(empty_availability_facility, availability=[])
+
+        response = self.client.get(
+            self.base_url, {"has_doctor_availability": "true"}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result_ids = [result["id"] for result in response.data["results"]]
+        self.assertEqual(result_ids, [str(available_facility.external_id)])
+
+    def test_filter_facilities_without_available_doctor(self):
+        available_facility = self.create_facility(
+            user=self.superuser, name="Available Facility", is_public=True
+        )
+        unavailable_facility = self.create_facility(
+            user=self.superuser, name="Unavailable Facility", is_public=True
+        )
+        self.create_doctor_availability(available_facility)
+
+        response = self.client.get(
+            self.base_url, {"has_doctor_availability": "false"}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result_ids = [result["id"] for result in response.data["results"]]
+        self.assertIn(str(unavailable_facility.external_id), result_ids)
+        self.assertNotIn(str(available_facility.external_id), result_ids)

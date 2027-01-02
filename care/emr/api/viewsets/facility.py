@@ -1,4 +1,4 @@
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils.decorators import method_decorator
 from django_filters import BooleanFilter, CharFilter, FilterSet, NumberFilter
 from django_filters import rest_framework as filters
@@ -12,7 +12,7 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from care.emr.api.viewsets.base import EMRModelReadOnlyViewSet, EMRModelViewSet
-from care.emr.models import Organization, SchedulableResource
+from care.emr.models import Availability, Organization, SchedulableResource
 from care.emr.models.facility_config import FacilityMonetoryConfig
 from care.emr.models.organization import FacilityOrganizationUser, OrganizationUser
 from care.emr.resources.facility.spec import (
@@ -22,6 +22,10 @@ from care.emr.resources.facility.spec import (
     FacilityMonetaryCodeSpec,
     FacilityReadSpec,
     FacilityRetrieveSpec,
+)
+from care.emr.resources.scheduling.schedule.spec import (
+    SchedulableResourceTypeOptions,
+    SlotTypeOptions,
 )
 from care.emr.resources.user.spec import PublicUserReadSpec, UserRetrieveSpec, UserSpec
 from care.facility.models import Facility
@@ -33,6 +37,7 @@ from care.utils.models.validators import (
     custom_image_extension_validator,
 )
 from care.utils.shortcuts import get_object_or_404
+from care.utils.time_util import care_now
 
 
 class FacilityImageUploadSerializer(serializers.ModelSerializer):
@@ -74,6 +79,30 @@ class FacilityFilters(filters.FilterSet):
     facility_type = NumberFilter(field_name="facility_type")
     organization = GeoOrganizationFilter()
     phone_number = CharFilter(field_name="phone_number", lookup_expr="iexact")
+    has_doctor_availability = BooleanFilter(method="filter_doctor_availability")
+
+    def filter_doctor_availability(self, queryset, name, value):
+        available_appointments = Availability.objects.filter(
+            schedule__resource__facility_id=OuterRef("pk"),
+            schedule__resource__resource_type=(
+                SchedulableResourceTypeOptions.practitioner.value
+            ),
+            schedule__resource__user__is_active=True,
+            schedule__resource__user__is_service_account=False,
+            schedule__resource__user__deleted=False,
+            schedule__resource__deleted=False,
+            schedule__deleted=False,
+            schedule__is_public=True,
+            schedule__valid_to__gte=care_now(),
+            deleted=False,
+            slot_type=SlotTypeOptions.appointment.value,
+            tokens_per_slot__gt=0,
+        ).exclude(availability=[])
+        return queryset.filter(
+            Exists(available_appointments)
+            if value
+            else ~Exists(available_appointments)
+        )
 
 
 class FacilityViewSet(EMRModelViewSet):
