@@ -1,4 +1,7 @@
+import datetime
+
 from django.db.models import Q
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django_filters import BooleanFilter, CharFilter, FilterSet, NumberFilter
 from django_filters import rest_framework as filters
@@ -12,9 +15,11 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 
 from care.emr.api.viewsets.base import EMRModelReadOnlyViewSet, EMRModelViewSet
-from care.emr.models import Organization, SchedulableResource
+from care.emr.models import Availability, Organization, SchedulableResource
 from care.emr.models.facility_config import FacilityMonetoryConfig
 from care.emr.models.organization import FacilityOrganizationUser, OrganizationUser
+from care.emr.models.scheduling.booking import TokenSlot
+from care.emr.models.scheduling.schedule import AvailabilityException
 from care.emr.resources.facility.spec import (
     FacilityCreateSpec,
     FacilityInvoiceExpressionSpec,
@@ -22,6 +27,10 @@ from care.emr.resources.facility.spec import (
     FacilityMonetaryCodeSpec,
     FacilityReadSpec,
     FacilityRetrieveSpec,
+)
+from care.emr.resources.scheduling.schedule.spec import (
+    SchedulableResourceTypeOptions,
+    SlotTypeOptions,
 )
 from care.emr.resources.user.spec import PublicUserReadSpec, UserRetrieveSpec, UserSpec
 from care.facility.models import Facility
@@ -33,6 +42,7 @@ from care.utils.models.validators import (
     custom_image_extension_validator,
 )
 from care.utils.shortcuts import get_object_or_404
+from care.utils.time_util import care_now
 
 
 class FacilityImageUploadSerializer(serializers.ModelSerializer):
@@ -74,6 +84,114 @@ class FacilityFilters(filters.FilterSet):
     facility_type = NumberFilter(field_name="facility_type")
     organization = GeoOrganizationFilter()
     phone_number = CharFilter(field_name="phone_number", lookup_expr="iexact")
+    has_doctor_availability = BooleanFilter(method="filter_doctor_availability")
+
+    def filter_doctor_availability(self, queryset, name, value):
+        facility_ids = list(queryset.values_list("id", flat=True))
+        available_appointments = Availability.objects.filter(
+            schedule__resource__facility_id__in=facility_ids,
+            schedule__resource__resource_type=(
+                SchedulableResourceTypeOptions.practitioner.value
+            ),
+            schedule__resource__user__is_active=True,
+            schedule__resource__user__is_service_account=False,
+            schedule__resource__user__deleted=False,
+            schedule__resource__deleted=False,
+            schedule__deleted=False,
+            schedule__is_public=True,
+            schedule__valid_from__lte=care_now(),
+            deleted=False,
+            slot_type=SlotTypeOptions.appointment.value,
+            tokens_per_slot__gt=0,
+        ).exclude(availability=[])
+
+        # Schedule rows can outlive facility membership, and availability JSON
+        # alone does not account for exceptions or slots that are already full.
+        # Resolve the recurring windows against the same rules used by slot
+        # lookup, then retain facilities with at least one bookable occurrence.
+        eligible = set()
+        now = timezone.localtime(care_now())
+        today = now.date()
+        local_now = now.replace(tzinfo=None)
+        availability_rows = available_appointments.select_related(
+            "schedule", "schedule__resource", "schedule__resource__user"
+        )
+
+        for availability in availability_rows:
+            schedule = availability.schedule
+            resource = schedule.resource
+            if not FacilityOrganizationUser.objects.filter(
+                user=resource.user,
+                organization__facility_id=resource.facility_id,
+                deleted=False,
+            ).exists():
+                continue
+
+            first_day = max(today, timezone.localtime(schedule.valid_from).date())
+            last_day = timezone.localtime(schedule.valid_to).date()
+            if first_day > last_day or not availability.slot_size_in_minutes:
+                continue
+
+            exceptions = list(
+                AvailabilityException.objects.filter(
+                    resource=resource,
+                    deleted=False,
+                    valid_from__lte=last_day,
+                    valid_to__gte=first_day,
+                )
+            )
+            windows_by_weekday = {}
+            for window in availability.availability:
+                windows_by_weekday.setdefault(window["day_of_week"], []).append(window)
+
+            for weekday, windows in windows_by_weekday.items():
+                day = first_day + datetime.timedelta(
+                    days=(weekday - first_day.weekday()) % 7
+                )
+                while day <= last_day:
+                    day_exceptions = [
+                        exception
+                        for exception in exceptions
+                        if exception.valid_from <= day <= exception.valid_to
+                    ]
+                    for window in windows:
+                        start = datetime.time.fromisoformat(window["start_time"])
+                        end = datetime.time.fromisoformat(window["end_time"])
+                        slot_start = datetime.datetime.combine(day, start)
+                        slot_end = slot_start + datetime.timedelta(
+                            minutes=availability.slot_size_in_minutes
+                        )
+                        window_end = datetime.datetime.combine(day, end)
+                        while slot_start < window_end:
+                            if slot_end >= local_now and not any(
+                                datetime.datetime.combine(day, exception.start_time)
+                                < slot_end
+                                and datetime.datetime.combine(day, exception.end_time)
+                                > slot_start
+                                for exception in day_exceptions
+                            ):
+                                slot = TokenSlot.objects.filter(
+                                    resource=resource,
+                                    availability=availability,
+                                    start_datetime=slot_start,
+                                ).first()
+                                if (
+                                    slot is None
+                                    or slot.allocated < availability.tokens_per_slot
+                                ):
+                                    eligible.add(resource.facility_id)
+                                    break
+                            slot_start = slot_end
+                            slot_end = slot_start + datetime.timedelta(
+                                minutes=availability.slot_size_in_minutes
+                            )
+                        if resource.facility_id in eligible:
+                            break
+                    if resource.facility_id in eligible:
+                        break
+                    day += datetime.timedelta(days=7)
+
+        return queryset.filter(id__in=eligible if value else set(facility_ids) - eligible)
 
 
 class FacilityViewSet(EMRModelViewSet):
