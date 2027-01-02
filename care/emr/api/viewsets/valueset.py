@@ -19,6 +19,8 @@ from care.emr.models.valueset import (
     UserValueSetPreference,
     ValueSet,
     ValueSetFacilityOrganization,
+    is_other_code,
+    preference_code_key,
 )
 from care.emr.resources.common.coding import Coding
 from care.emr.resources.facility_organization.spec import FacilityOrganizationReadSpec
@@ -406,14 +408,15 @@ class ValueSetViewSet(EMRModelViewSet):
         code_obj = MinimalCodeConcept(**request.data)
 
         valueset = self.get_object()
-        if not valueset.lookup(code_obj):
+        if not is_other_code(code_obj.model_dump()) and not valueset.lookup(code_obj):
             raise ValidationError("Invalid code value")
 
         pref, _ = UserValueSetPreference.objects.get_or_create(
             user=user, valueset=valueset, defaults={"favorite_codes": []}
         )
         favs = pref.favorite_codes
-        if not any(fav.get("code") == code_obj.code for fav in favs):
+        key = preference_code_key(code_obj.model_dump())
+        if not any(preference_code_key(fav) == key for fav in favs):
             favs.append(code_obj.model_dump())
             pref.favorite_codes = favs
             pref.save(update_fields=["favorite_codes", "modified_date"])
@@ -434,8 +437,10 @@ class ValueSetViewSet(EMRModelViewSet):
 
         try:
             pref = UserValueSetPreference.objects.get(user=user, valueset=valueset)
-            favs = pref.favorite_codes
-            new_favs = [fav for fav in favs if fav.get("code") != code_obj.code]
+            key = preference_code_key(code_obj.model_dump())
+            new_favs = [
+                fav for fav in pref.favorite_codes if preference_code_key(fav) != key
+            ]
             pref.favorite_codes = new_favs
             pref.save(update_fields=["favorite_codes", "modified_date"])
             cache.set(cache_key, new_favs)
@@ -469,7 +474,7 @@ class ValueSetViewSet(EMRModelViewSet):
         cache_key = self.get_recent_view_cache_key(valueset_uuid, user_id)
         code_obj = MinimalCodeConcept(**request.data)
         valueset = self.get_object()
-        if not valueset.lookup(code_obj):
+        if not is_other_code(code_obj.model_dump()) and not valueset.lookup(code_obj):
             raise ValidationError("Invalid code value")
         RecentViewsManager.add_recent_view(cache_key, code_obj.model_dump())
         return Response({"message": f"Code {code_obj.code} added to recent views"})

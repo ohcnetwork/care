@@ -601,6 +601,77 @@ class TestValueSetFavourites(ValueSetTestBase):
         response = self.client.post(url, payload, format="json")
         self.assertEqual(response.status_code, 200)
 
+    @patch.object(ValueSet, "lookup", return_value=False)
+    def test_add_favourite_other_code(self, mock_lookup):
+        url = self.get_action_url("add-favourite", self.valueset.external_id)
+        for display in ["Headache", "Fever"]:
+            payload = {
+                "code": "other",
+                "display": display,
+                "system": "http://ohc.network/codes",
+            }
+            response = self.client.post(url, payload, format="json")
+            self.assertEqual(response.status_code, 200)
+        mock_lookup.assert_not_called()
+        pref = UserValueSetPreference.objects.get(
+            user=self.user, valueset=self.valueset
+        )
+        self.assertEqual(
+            [fav["display"] for fav in pref.favorite_codes], ["Headache", "Fever"]
+        )
+
+    def test_add_favourite_other_code_duplicate_display(self):
+        UserValueSetPreference.objects.create(
+            user=self.user,
+            valueset=self.valueset,
+            favorite_codes=[
+                {
+                    "code": "other",
+                    "display": "Headache",
+                    "system": "http://ohc.network/codes",
+                }
+            ],
+        )
+        url = self.get_action_url("add-favourite", self.valueset.external_id)
+        payload = {
+            "code": "other",
+            "display": " headache ",
+            "system": "http://ohc.network/codes",
+        }
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("already exists", response.json()["message"])
+
+    def test_remove_favourite_other_code_keeps_other_displays(self):
+        UserValueSetPreference.objects.create(
+            user=self.user,
+            valueset=self.valueset,
+            favorite_codes=[
+                {
+                    "code": "other",
+                    "display": "Headache",
+                    "system": "http://ohc.network/codes",
+                },
+                {
+                    "code": "other",
+                    "display": "Fever",
+                    "system": "http://ohc.network/codes",
+                },
+            ],
+        )
+        url = self.get_action_url("remove-favourite", self.valueset.external_id)
+        payload = {
+            "code": "other",
+            "display": "Headache",
+            "system": "http://ohc.network/codes",
+        }
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 200)
+        pref = UserValueSetPreference.objects.get(
+            user=self.user, valueset=self.valueset
+        )
+        self.assertEqual([fav["display"] for fav in pref.favorite_codes], ["Fever"])
+
     def test_clear_favourites_existing(self):
         UserValueSetPreference.objects.create(
             user=self.user,
@@ -669,6 +740,24 @@ class TestValueSetRecentViews(ValueSetTestBase):
         }
         response = self.client.post(url, payload, format="json")
         self.assertEqual(response.status_code, 200)
+
+    @patch.object(ValueSet, "lookup", return_value=False)
+    def test_add_recent_view_other_code(self, mock_lookup):
+        url = self.get_action_url("add-recent-view", self.valueset.external_id)
+        for display in ["Headache", "Fever"]:
+            payload = {
+                "code": "other",
+                "display": display,
+                "system": "http://ohc.network/codes",
+            }
+            response = self.client.post(url, payload, format="json")
+            self.assertEqual(response.status_code, 200)
+        mock_lookup.assert_not_called()
+        url = self.get_action_url("recent-views", self.valueset.external_id)
+        response = self.client.get(url)
+        self.assertEqual(
+            [item["display"] for item in response.json()], ["Fever", "Headache"]
+        )
 
     def test_remove_recent_view(self):
         url = self.get_action_url("remove-recent-view", self.valueset.external_id)

@@ -10,6 +10,23 @@ from care.emr.models import EMRBaseModel
 from care.emr.models.organization import FacilityOrganization
 from care.emr.resources.common.valueset import ValueSetCompose
 
+OTHER_CODE_SYSTEM = "http://ohc.network/codes"
+OTHER_CODE = "other"
+
+
+def is_other_code(code_obj):
+    return (
+        code_obj.get("system") == OTHER_CODE_SYSTEM
+        and code_obj.get("code") == OTHER_CODE
+    )
+
+
+def preference_code_key(code_obj):
+    # Other codes share the same code, the display is what the user typed
+    if is_other_code(code_obj):
+        return OTHER_CODE, " ".join(code_obj.get("display", "").split()).lower()
+    return code_obj.get("code")
+
 
 class ValueSet(EMRBaseModel):
     facility = models.ForeignKey(
@@ -149,14 +166,14 @@ class RecentViewsManager:
         return cls._client
 
     @classmethod
-    def _remove_by_code(cls, cache_key, code):
+    def _remove_by_code(cls, cache_key, code_obj):
         client = cls.get_client()
         current_items = client.lrange(cache_key, 0, -1)
-
+        key = preference_code_key(code_obj)
         for item in current_items:
             try:
                 item_dict = json.loads(item)
-                if item_dict.get("code") == code:
+                if preference_code_key(item_dict) == key:
                     client.lrem(cache_key, 0, item)
             except Exception:  # noqa: S112
                 continue
@@ -173,7 +190,7 @@ class RecentViewsManager:
         if not code:
             return
 
-        cls._remove_by_code(cache_key, code)
+        cls._remove_by_code(cache_key, code_obj)
 
         client = cls.get_client()
         code_json = json.dumps(code_obj)
@@ -185,7 +202,7 @@ class RecentViewsManager:
         code = code_obj.get("code")
         if not code:
             return
-        cls._remove_by_code(cache_key, code)
+        cls._remove_by_code(cache_key, code_obj)
 
     @classmethod
     def clear_recent_views(cls, cache_key):
